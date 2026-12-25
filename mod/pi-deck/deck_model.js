@@ -1,0 +1,1327 @@
+// Pure logic module for the Herdr pi-deck mod (zero Herdr/GPUI dependencies).
+
+const KNOWN_ROLE_RE = /\b(scout|implementer|impl|reviewer|review)\b/i;
+const HUNK_HEADER_RE = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)/;
+const WIDE_GLYPH_RE =
+  /[\p{Ideographic}\p{Emoji_Presentation}\p{Extended_Pictographic}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\ufe10-\ufe19\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6]/gu;
+
+export function safeTerminalFileId(id) {
+  return String(id ?? "").replace(/[^a-zA-Z0-9._-]/g, "_");
+}
+
+export function isLiveTerminal(term) {
+  if (!term || !term.address) return false;
+  if (term.state === undefined || term.state === null) return true;
+  return term.state === "live";
+}
+
+function hasRoleArgv(term) {
+  const argv = term?.argv;
+  if (!Array.isArray(argv)) return false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--") break;
+    if (arg === "--role") return true;
+    if (typeof arg === "string" && arg.startsWith("--role=")) return true;
+  }
+  return false;
+}
+
+function isPiLike(term, pane) {
+  return (
+    term?.app === "pi" ||
+    term?.program?.key === "pi" ||
+    pane?.app === "pi" ||
+    pane?.program?.key === "pi"
+  );
+}
+
+export function isSubagentTerminal(term, pane, termByAddr = null, paneByTerm = null) {
+  if (!term) return false;
+  if (hasRoleArgv(term)) return true;
+
+  const parentAddr = typeof term.parent === "string" && term.parent.trim() ? term.parent.trim() : null;
+  if (parentAddr) {
+    if (termByAddr) {
+      const parentTerm = termByAddr.get(parentAddr);
+      const parentPane = paneByTerm ? paneByTerm.get(parentAddr) : null;
+      if (parentTerm && isLiveTerminal(parentTerm) && isPiLike(parentTerm, parentPane)) {
+        return true;
+      }
+      if (pane?.name && KNOWN_ROLE_RE.test(pane.name) && parentTerm && isLiveTerminal(parentTerm)) {
+        return true;
+      }
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isMainPiCandidate(addr, termByAddr, paneByTerm, telemetryMap) {
+  const term = termByAddr.get(addr);
+  if (!term || !isLiveTerminal(term)) return false;
+  const pane = paneByTerm.get(addr) ?? null;
+  const tel = telemetryMap ? telemetryMap[addr] : null;
+  if (tel) {
+    if (tel.isSubagent === true) return false;
+    if (tel.isSubagent === false) return true;
+  }
+  if (!isPiLike(term, pane)) return false;
+  if (isSubagentTerminal(term, pane, termByAddr, paneByTerm)) return false;
+  return true;
+}
+
+function normalizeTermStatus(raw) {
+  if (typeof raw === "string") return raw;
+  if (raw && typeof raw === "object" && typeof raw.state === "string") return raw.state;
+  return "idle";
+}
+
+function buildOrchestratorList(spacesList, panesList, termByAddr, paneByTerm, telemetryMap) {
+  const activeSpace = spacesList.find((s) => s.active) ?? null;
+  const spaceByTab = new Map();
+  const tabById = new Map();
+  for (const s of spacesList) {
+    for (const tab of s.tabs ?? []) {
+      spaceByTab.set(tab.id, s);
+      tabById.set(tab.id, tab);
+    }
+  }
+
+  const seen = new Set();
+  const list = [];
+
+  for (const [addr, term] of termByAddr.entries()) {
+    if (!isMainPiCandidate(addr, termByAddr, paneByTerm, telemetryMap)) continue;
+    seen.add(addr);
+    const pane = paneByTerm.get(addr) ?? null;
+    const space = pane ? spaceByTab.get(pane.tab) ?? null : null;
+    const tab = pane ? tabById.get(pane.tab) ?? null : null;
+    const tel = telemetryMap ? telemetryMap[addr] : null;
+    list.push({
+      address: addr,
+      name: term.name || pane?.name || tel?.sessionName || addr,
+      spaceId: space?.id ?? null,
+      spaceName: space?.name ?? "",
+      tabId: tab?.id ?? null,
+      tabName: tab?.name ?? "",
+      status: tel?.status || normalizeTermStatus(term.status),
+      inActiveSpace: Boolean(activeSpace && space && space.id === activeSpace.id),
+      cwd: tel?.cwd || pane?.cwd || term.cwd || "",
+    });
+  }
+
+  // Sort: active space first, then working before idle, then address order
+  list.sort((a, b) => {
+    if (a.inActiveSpace !== b.inActiveSpace) return a.inActiveSpace ? -1 : 1;
+    if (a.status === "working" && b.status !== "working") return -1;
+    if (b.status === "working" && a.status !== "working") return 1;
+    return a.address.localeCompare(b.address);
+  });
+
+  return list;
+}
+
+export function resolveTargetOrchestrator({
+  spaces = [],
+  panes = [],
+  focused = null,
+  terminals = [],
+  pinnedId = null,
+  telemetryMap = {},
+} = {}) {
+  const spacesList = Array.isArray(spaces) ? spaces : [];
+  const panesList = Array.isArray(panes) ? panes : [];
+  const termsList = Array.isArray(terminals) ? terminals : [];
+
+  const termByAddr = new Map();
+  for (const t of termsList) {
+    if (t && t.address) termByAddr.set(t.address, t);
+  }
+  const paneByTerm = new Map();
+  for (const p of panesList) {
+    if (p && p.terminal) paneByTerm.set(p.terminal, p);
+  }
+
+  const orchestrators = buildOrchestratorList(
+    spacesList,
+    panesList,
+    termByAddr,
+    paneByTerm,
+    telemetryMap,
+  );
+
+  // 1. Honor pinned terminal if it is still live
+  if (pinnedId && termByAddr.has(pinnedId) && isLiveTerminal(termByAddr.get(pinnedId))) {
+    return { targetId: pinnedId, pinned: true, orchestrators };
+  }
+
+  // 2. Walk up from focused terminal (or focused pane's terminal) along parent chain (max 8 hops)
+  const focusedPane = focused?.pane
+    ? panesList.find((p) => p.pane === focused.pane) ?? null
+    : null;
+  const focusAddr = focused?.terminal || focusedPane?.terminal || null;
+
+  if (focusAddr && termByAddr.has(focusAddr)) {
+    const visited = new Set();
+    let cur = focusAddr;
+    let topmostMainPi = null;
+    for (let depth = 0; depth < 8 && cur && !visited.has(cur); depth++) {
+      visited.add(cur);
+      const term = termByAddr.get(cur);
+      if (!term) break;
+      if (isMainPiCandidate(cur, termByAddr, paneByTerm, telemetryMap)) {
+        topmostMainPi = cur;
+      }
+      const parentAddr = typeof term.parent === "string" && term.parent.trim()
+        ? term.parent.trim()
+        : null;
+      if (!parentAddr) break;
+      cur = parentAddr;
+    }
+    if (topmostMainPi) {
+      return { targetId: topmostMainPi, pinned: false, orchestrators };
+    }
+  }
+
+  // 3. Fallback: main Pi in active tab
+  const activeSpace = spacesList.find((s) => s.active) ?? null;
+  const activeTab = (activeSpace?.tabs ?? []).find((t) => t.active) ?? null;
+  if (activeTab) {
+    for (const p of panesList) {
+      if (p.tab === activeTab.id && p.terminal) {
+        if (isMainPiCandidate(p.terminal, termByAddr, paneByTerm, telemetryMap)) {
+          return { targetId: p.terminal, pinned: false, orchestrators };
+        }
+      }
+    }
+  }
+
+  // 4. Fallback: main Pi in active space
+  if (activeSpace) {
+    const tabIds = new Set((activeSpace.tabs ?? []).map((t) => t.id));
+    for (const p of panesList) {
+      if (tabIds.has(p.tab) && p.terminal) {
+        if (isMainPiCandidate(p.terminal, termByAddr, paneByTerm, telemetryMap)) {
+          return { targetId: p.terminal, pinned: false, orchestrators };
+        }
+      }
+    }
+  }
+
+  return { targetId: null, pinned: false, orchestrators };
+}
+
+function mapLiveStatusToWorkerStatus(liveStatus, currentStatus) {
+  if (liveStatus === "working") return "working";
+  if (liveStatus === "blocked") return "blocked";
+  if (liveStatus === "error") return "error";
+  if (liveStatus === "done" && (currentStatus === "working" || currentStatus === "blocked")) {
+    return "completed";
+  }
+  return currentStatus;
+}
+
+function isActiveWorkerStatus(status) {
+  return status === "working" || status === "blocked";
+}
+
+function shouldReplaceWorkerOwner(candidate, candidateIdx, current, currentIdx) {
+  const candActive = isActiveWorkerStatus(candidate?.status);
+  const currActive = isActiveWorkerStatus(current?.status);
+  if (candActive !== currActive) return candActive;
+
+  const candStart =
+    typeof candidate?.startedAt === "number" && Number.isFinite(candidate.startedAt)
+      ? candidate.startedAt
+      : -Infinity;
+  const currStart =
+    typeof current?.startedAt === "number" && Number.isFinite(current.startedAt)
+      ? current.startedAt
+      : -Infinity;
+  if (candStart !== currStart) return candStart > currStart;
+
+  const candFin =
+    typeof candidate?.finishedAt === "number" && Number.isFinite(candidate.finishedAt)
+      ? candidate.finishedAt
+      : candidate?.finishedAt == null
+        ? Infinity
+        : -Infinity;
+  const currFin =
+    typeof current?.finishedAt === "number" && Number.isFinite(current.finishedAt)
+      ? current.finishedAt
+      : current?.finishedAt == null
+        ? Infinity
+        : -Infinity;
+  if (candFin !== currFin) return candFin > currFin;
+
+  return candidateIdx < currentIdx;
+}
+
+export function mergeWorkersWithLive({
+  telemetry = null,
+  orchestratorId = null,
+  terminals = [],
+  panes = [],
+  subTelemetryMap = {},
+} = {}) {
+  const termsList = Array.isArray(terminals) ? terminals : [];
+  const panesList = Array.isArray(panes) ? panes : [];
+
+  const termByAddr = new Map();
+  for (const t of termsList) {
+    if (t && t.address) termByAddr.set(t.address, t);
+  }
+  const paneAddrSet = new Set();
+  for (const p of panesList) {
+    if (p && p.terminal) paneAddrSet.add(p.terminal);
+  }
+
+  const knownAddrs = new Set();
+  const baseWorkers = Array.isArray(telemetry?.workers) ? telemetry.workers : [];
+  const ownerIndexByAddr = new Map();
+  baseWorkers.forEach((w, idx) => {
+    const addr = typeof w?.address === "string" && w.address ? w.address : null;
+    if (!addr) return;
+    if (!ownerIndexByAddr.has(addr)) {
+      ownerIndexByAddr.set(addr, idx);
+      return;
+    }
+    const curIdx = ownerIndexByAddr.get(addr);
+    if (shouldReplaceWorkerOwner(w, idx, baseWorkers[curIdx], curIdx)) {
+      ownerIndexByAddr.set(addr, idx);
+    }
+  });
+
+  const merged = baseWorkers.map((w, idx) => {
+    const addr = typeof w.address === "string" && w.address ? w.address : null;
+    if (addr) knownAddrs.add(addr);
+    const liveTerm = addr ? termByAddr.get(addr) ?? null : null;
+    const isTermLive = Boolean(liveTerm && isLiveTerminal(liveTerm));
+    const isOwner = Boolean(addr && ownerIndexByAddr.get(addr) === idx);
+    const isLive = Boolean(isOwner && isTermLive);
+    const liveStatus = isLive ? normalizeTermStatus(liveTerm.status) : null;
+    const subTel = addr && subTelemetryMap && isOwner ? subTelemetryMap[addr] ?? null : null;
+
+    let status = w.status || "completed";
+    if (isLive && liveStatus) {
+      status = mapLiveStatusToWorkerStatus(liveStatus, status);
+    } else if (!isLive && (status === "working" || status === "blocked") && liveTerm) {
+      status = "completed";
+    }
+
+    const livePane = Boolean(isLive && paneAddrSet.has(addr));
+    const subModel = subTel?.model?.id || null;
+    const subThinking = subTel?.model?.thinking || null;
+    const subTurns = typeof subTel?.turns === "number" ? subTel.turns : null;
+    const subContextPercent = typeof subTel?.context?.percent === "number" ? subTel.context.percent : null;
+    const subContextTokens = typeof subTel?.context?.tokens === "number" ? subTel.context.tokens : null;
+    const subContextWindow = typeof subTel?.context?.contextWindow === "number" ? subTel.context.contextWindow : null;
+    const subExtra = extractSubTelemetryExtra(subTel);
+
+    return {
+      ...w,
+      status,
+      isLive,
+      livePane,
+      liveStatus,
+      turn: subTurns !== null && subTurns > (w.turn ?? 0) ? subTurns : (w.turn ?? 0),
+      subTurns,
+      subContextPercent,
+      subContextTokens,
+      subContextWindow,
+      subModel,
+      subThinking,
+      subStatus: subTel?.status ?? null,
+      ...subExtra,
+      taskFullResolved: w.taskFullResolved || w.taskFull || "",
+    };
+  });
+
+  // Append any live child terminals with parent === orchestratorId not yet in telemetry.workers
+  if (orchestratorId) {
+    for (const t of termsList) {
+      if (!isLiveTerminal(t)) continue;
+      if (t.parent !== orchestratorId) continue;
+      if (knownAddrs.has(t.address)) continue;
+
+      const subTel = subTelemetryMap ? subTelemetryMap[t.address] ?? null : null;
+      const role = subTel?.role?.roleId || t.labels?.role || (KNOWN_ROLE_RE.exec(t.name || "")?.[1]?.toLowerCase() ?? "worker");
+      const rawLiveStatus = subTel?.status || normalizeTermStatus(t.status);
+      const status =
+        rawLiveStatus === "working"
+          ? "working"
+          : rawLiveStatus === "blocked"
+            ? "blocked"
+            : rawLiveStatus === "error"
+              ? "error"
+              : "completed";
+
+      merged.push({
+        id: `child:${t.address}`,
+        callId: "",
+        role,
+        termName: t.name || t.address,
+        address: t.address,
+        writable: Boolean(subTel?.role?.writable || t.labels?.writable === "true"),
+        tier: subTel?.role?.tierId || "",
+        model: subTel?.model ? `${subTel.model.provider}/${subTel.model.id}:${subTel.model.thinking}` : "",
+        reused: false,
+        status,
+        isLive: true,
+        livePane: paneAddrSet.has(t.address),
+        liveStatus: rawLiveStatus,
+        turn: typeof subTel?.turns === "number" ? subTel.turns : (typeof t.turn === "number" ? t.turn : 0),
+        maxTurnsHint: subTel?.role?.maxTurnsHint,
+        startedAt: typeof t.started_at === "number" ? t.started_at : Date.now(),
+        finishedAt: status === "working" || status === "blocked" ? null : Date.now(),
+        durationMs: null,
+        taskPreview: t.title || `${role} (${t.address})`,
+        taskFull: "",
+        taskFullResolved: "",
+        taskFile: null,
+        reportText: "",
+        subTurns: typeof subTel?.turns === "number" ? subTel.turns : null,
+        subContextPercent: typeof subTel?.context?.percent === "number" ? subTel.context.percent : null,
+        subContextTokens: typeof subTel?.context?.tokens === "number" ? subTel.context.tokens : null,
+        subContextWindow: typeof subTel?.context?.contextWindow === "number" ? subTel.context.contextWindow : null,
+        subModel: subTel?.model?.id || null,
+        subThinking: subTel?.model?.thinking || null,
+        subStatus: subTel?.status ?? null,
+        ...extractSubTelemetryExtra(subTel),
+        syntheticChild: true,
+      });
+    }
+  }
+
+  // Active/blocked first, then settled
+  const active = merged.filter((w) => w.status === "working" || w.status === "blocked");
+  const settled = merged.filter((w) => w.status !== "working" && w.status !== "blocked");
+  return [...active, ...settled];
+}
+
+export function displayColumns(text) {
+  const str = String(text ?? "");
+  let columns = str.length;
+  for (const glyph of str.match(WIDE_GLYPH_RE) ?? []) {
+    if (glyph.length === 1) columns++;
+  }
+  return columns;
+}
+
+export function untab(text) {
+  return String(text ?? "").replace(/[^\t]*\t/g, (s) =>
+    s.slice(0, -1).padEnd((s.length - 1) - ((s.length - 1) % 4) + 4),
+  );
+}
+
+export function parseUnifiedDiff(
+  patchText,
+  { maxLines = 2500, maxLineChars = 4000 } = {},
+) {
+  if (typeof patchText !== "string" || !patchText.trim()) {
+    return { rows: [], longest: 0, gutterChars: 4 };
+  }
+
+  const normalized = patchText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n$/, "");
+  if (!normalized) return { rows: [], longest: 0, gutterChars: 4 };
+
+  const allLines = normalized.split("\n").slice(0, maxLines);
+  let oldLine = 0;
+  let newLine = 0;
+  const rows = [];
+
+  for (const raw of allLines) {
+    const line = raw.length > maxLineChars ? `${raw.slice(0, maxLineChars)}… (line truncated)` : raw;
+
+    if (
+      line.startsWith("=== ") ||
+      line.startsWith("====") ||
+      line.startsWith("diff --git ") ||
+      line.startsWith("--- ") ||
+      line.startsWith("+++ ")
+    ) {
+      rows.push({ kind: "file", text: untab(line) });
+      continue;
+    }
+
+    const match = HUNK_HEADER_RE.exec(line);
+    if (match) {
+      oldLine = Number(match[1]);
+      newLine = Number(match[2]);
+      rows.push({ kind: "@", text: untab(line) });
+      continue;
+    }
+
+    const ch = line[0];
+    if (ch === "-") {
+      rows.push({ kind: "-", number: oldLine++, text: untab(line.slice(1)) || " " });
+    } else if (ch === "+") {
+      rows.push({ kind: "+", number: newLine++, text: untab(line.slice(1)) || " " });
+    } else if (ch === " ") {
+      oldLine++;
+      rows.push({ kind: " ", number: newLine++, text: untab(line.slice(1)) || " " });
+    } else {
+      rows.push({ kind: "", text: untab(line) });
+    }
+  }
+
+  const longest = Math.max(0, ...rows.map((r) => displayColumns(r.text)));
+  const maxNumber = Math.max(0, ...rows.map((r) => r.number ?? 0));
+  const gutterChars = Math.max(4, String(maxNumber).length);
+  return { rows, longest, gutterChars };
+}
+
+export function formatCompactNum(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num) || num < 0) return "0";
+  if (num < 1000) return String(Math.round(num));
+  if (num < 10_000) return `${(num / 1000).toFixed(1)}k`;
+  return `${Math.round(num / 1000)}k`;
+}
+
+export function formatCompactTokens(n) {
+  if (n === null || n === undefined || !Number.isFinite(Number(n))) return "—";
+  const num = Number(n);
+  if (num < 0) return "—";
+  if (num < 1000) return String(Math.round(num));
+  if (num < 1_000_000) {
+    const k = num / 1000;
+    return k < 10 ? `${k.toFixed(1)}k` : `${Math.round(k)}k`;
+  }
+  const m = num / 1_000_000;
+  if (m < 10) {
+    const rounded1 = Math.round(m * 10) / 10;
+    const rounded2 = Math.round(m * 100) / 100;
+    return `${Math.abs(rounded2 - rounded1) >= 0.005 ? m.toFixed(2) : m.toFixed(1)}M`;
+  }
+  return `${m.toFixed(0)}M`;
+}
+
+export function formatDuration(ms) {
+  if (ms === null || ms === undefined || !Number.isFinite(Number(ms)) || Number(ms) < 0) {
+    return "—";
+  }
+  const sec = Math.max(0, Math.floor(Number(ms) / 1000));
+  if (sec < 60) return `0:${String(sec).padStart(2, "0")}`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return `${h}h${String(m).padStart(2, "0")}m`;
+}
+
+export function formatCost(cost) {
+  if (cost === null || cost === undefined || !Number.isFinite(Number(cost)) || Number(cost) < 0) {
+    return null;
+  }
+  const num = Number(cost);
+  if (num === 0) return "$0.00";
+  if (num < 0.01) return `$${num.toFixed(4)}`;
+  if (num < 1) return `$${num.toFixed(3)}`;
+  return `$${num.toFixed(2)}`;
+}
+
+export function computeSessionCostRollup(mainCost, workers = [], subTelemetryMap = null) {
+  const safeMain =
+    mainCost !== null && mainCost !== undefined && typeof mainCost === "number" && Number.isFinite(mainCost) && mainCost >= 0
+      ? mainCost
+      : null;
+
+  const costByKey = new Map();
+  const list = Array.isArray(workers) ? workers : [];
+  for (let i = 0; i < list.length; i++) {
+    const w = list[i];
+    if (!w) continue;
+    const addr = typeof w.address === "string" && w.address.trim() ? w.address.trim() : null;
+    const rawSubCost =
+      typeof w.subCost === "number" && Number.isFinite(w.subCost) && w.subCost >= 0
+        ? w.subCost
+        : addr &&
+            subTelemetryMap &&
+            typeof subTelemetryMap[addr]?.context?.cost === "number" &&
+            Number.isFinite(subTelemetryMap[addr].context.cost) &&
+            subTelemetryMap[addr].context.cost >= 0
+          ? subTelemetryMap[addr].context.cost
+          : null;
+    if (rawSubCost === null) continue;
+    const key = addr ? `addr:${addr}` : `id:${w.id || i}`;
+    const prev = costByKey.get(key);
+    if (prev === undefined || rawSubCost > prev) {
+      costByKey.set(key, rawSubCost);
+    }
+  }
+
+  let subCost = 0;
+  for (const v of costByKey.values()) {
+    subCost += v;
+  }
+  const subCount = costByKey.size;
+  const totalCost = safeMain === null && subCount === 0 ? null : (safeMain ?? 0) + subCost;
+
+  return {
+    mainCost: safeMain,
+    subCost,
+    subCount,
+    totalCost,
+  };
+}
+
+const CUSTOM_ROLE_COLORS = ["ansi2", "ansi3", "ansi4", "ansi5", "ansi6", "accent"];
+
+export function roleVisual(role) {
+  const r = String(role ?? "").trim().toLowerCase();
+  if (!r) return { glyph: "◈", short: "worker", colorKey: "muted" };
+  if (r === "scout") return { glyph: "◇", short: "scout", colorKey: "ansi6" };
+  if (r === "implementer" || r === "impl") return { glyph: "◆", short: "impl", colorKey: "accent" };
+  if (r === "reviewer" || r === "review") return { glyph: "◈", short: "rev", colorKey: "ansi5" };
+  let hash = 0;
+  for (let i = 0; i < r.length; i++) {
+    hash = ((hash << 5) - hash + r.charCodeAt(i)) | 0;
+  }
+  const colorKey = CUSTOM_ROLE_COLORS[Math.abs(hash) % CUSTOM_ROLE_COLORS.length];
+  return { glyph: "◈", short: r, colorKey };
+}
+
+export function partitionWorkers(workers = []) {
+  const list = Array.isArray(workers) ? workers : [];
+  const live = [];
+  const settled = [];
+  let working = 0;
+  let blocked = 0;
+  let completed = 0;
+  let failed = 0;
+
+  for (const w of list) {
+    if (!w) continue;
+    const status = w.status;
+    if (status === "working" || status === "blocked") {
+      live.push(w);
+      if (status === "working") working++;
+      else blocked++;
+    } else {
+      settled.push(w);
+      if (status === "completed" || status === "done") completed++;
+      else if (status === "error" || status === "timeout" || status === "aborted") failed++;
+    }
+  }
+
+  return {
+    live,
+    settled,
+    counts: {
+      total: live.length + settled.length,
+      live: live.length,
+      working,
+      blocked,
+      settled: settled.length,
+      completed,
+      failed,
+    },
+  };
+}
+
+function canonicalTouchedKey(file) {
+  return String(file?.key || file?.absPath || file?.relPath || "")
+    .replace(/\\/g, "/")
+    .toLowerCase();
+}
+
+function normalizeNonNegCount(value) {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function normalizeTouchedMark(mark) {
+  return mark === "N" || mark === "D" ? mark : "M";
+}
+
+function normalizeTouchedEntry(file) {
+  if (!file) return null;
+  const key = canonicalTouchedKey(file);
+  if (!key) return null;
+  return {
+    ...file,
+    key,
+    added: normalizeNonNegCount(file.added),
+    removed: normalizeNonNegCount(file.removed),
+    mark: normalizeTouchedMark(file.mark),
+    editCount: Math.max(1, Math.floor(normalizeNonNegCount(file.editCount) || 1)),
+  };
+}
+
+function extractSubTelemetryExtra(subTel) {
+  const subProvider = subTel?.model?.provider || null;
+  const subCost =
+    typeof subTel?.context?.cost === "number" && Number.isFinite(subTel.context.cost)
+      ? subTel.context.cost
+      : null;
+  const subUpdatedAt =
+    typeof subTel?.updatedAt === "number" && Number.isFinite(subTel.updatedAt)
+      ? subTel.updatedAt
+      : null;
+
+  const rawFiles = Array.isArray(subTel?.touched?.files) ? subTel.touched.files : [];
+  const subTouchedFiles = [];
+  let added = 0;
+  let removed = 0;
+  for (const f of rawFiles) {
+    const normalized = normalizeTouchedEntry(f);
+    if (!normalized) continue;
+    subTouchedFiles.push(normalized);
+    added += normalized.added;
+    removed += normalized.removed;
+  }
+
+  let subTouchedTotals;
+  if (subTouchedFiles.length > 0) {
+    subTouchedTotals = { files: subTouchedFiles.length, added, removed };
+  } else {
+    const rt = subTel?.touched?.totals;
+    if (
+      rt &&
+      typeof rt.files === "number" &&
+      Number.isFinite(rt.files) &&
+      typeof rt.added === "number" &&
+      Number.isFinite(rt.added) &&
+      typeof rt.removed === "number" &&
+      Number.isFinite(rt.removed)
+    ) {
+      subTouchedTotals = {
+        files: Math.max(0, rt.files),
+        added: Math.max(0, rt.added),
+        removed: Math.max(0, rt.removed),
+      };
+    } else {
+      subTouchedTotals = { files: 0, added: 0, removed: 0 };
+    }
+  }
+
+  return { subProvider, subCost, subUpdatedAt, subTouchedFiles, subTouchedTotals };
+}
+
+function hasNonEmptyNetPatch(file) {
+  return typeof file?.netPatch === "string" && file.netPatch.trim().length > 0;
+}
+
+function pickNonEmptyPatch(primary, fallback) {
+  if (typeof primary === "string" && primary.trim().length > 0) return primary;
+  if (typeof fallback === "string" && fallback.trim().length > 0) return fallback;
+  return "";
+}
+
+export function collectWorkerFiles({ worker = null, subTelemetry = null, mainTouched = null } = {}) {
+  const map = new Map();
+
+  const mergeEntry = (raw) => {
+    const next = normalizeTouchedEntry(raw);
+    if (!next) return;
+    const existing = map.get(next.key);
+    if (!existing) {
+      map.set(next.key, next);
+      return;
+    }
+    const maxEditCount = Math.max(existing.editCount, next.editCount);
+    const nextTime = Number(next.updatedAt) || 0;
+    const prevTime = Number(existing.updatedAt) || 0;
+    let winner = existing;
+    if (nextTime > prevTime) {
+      winner = next;
+    } else if (nextTime === prevTime && hasNonEmptyNetPatch(next) && !hasNonEmptyNetPatch(existing)) {
+      winner = next;
+    }
+    const other = winner === existing ? next : existing;
+    map.set(next.key, {
+      ...winner,
+      key: winner.key,
+      added: winner.added,
+      removed: winner.removed,
+      mark: winner.mark,
+      editCount: maxEditCount,
+      netPatch: pickNonEmptyPatch(winner.netPatch, other.netPatch),
+      latestPatch: pickNonEmptyPatch(winner.latestPatch, other.latestPatch),
+    });
+  };
+
+  // Sources (a) subTelemetry?.touched?.files, or (b) worker?.subTouchedFiles if subTelemetry wasn't passed
+  const primaryFiles = subTelemetry
+    ? (Array.isArray(subTelemetry?.touched?.files) ? subTelemetry.touched.files : [])
+    : (Array.isArray(worker?.subTouchedFiles) ? worker.subTouchedFiles : []);
+  for (const f of primaryFiles) {
+    mergeEntry(f);
+  }
+
+  // Source (c) mainTouched?.files attributed to worker.address
+  const workerAddr = typeof worker?.address === "string" && worker.address.trim() ? worker.address : null;
+  if (workerAddr && Array.isArray(mainTouched?.files)) {
+    for (const f of mainTouched.files) {
+      if (f && f.workerAddress === workerAddr) {
+        mergeEntry(f);
+      }
+    }
+  }
+
+  const files = [...map.values()].sort((a, b) => {
+    const timeDiff = (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+    if (timeDiff !== 0) return timeDiff;
+    const seqDiff = (Number(b.seq) || 0) - (Number(a.seq) || 0);
+    if (seqDiff !== 0) return seqDiff;
+    const labelA = String(a.relPath || a.basename || a.key || "");
+    const labelB = String(b.relPath || b.basename || b.key || "");
+    return labelA.localeCompare(labelB);
+  });
+
+  let added = 0;
+  let removed = 0;
+  for (const f of files) {
+    added += f.added;
+    removed += f.removed;
+  }
+
+  return {
+    files,
+    totals: { files: files.length, added, removed },
+  };
+}
+
+export function computeTelemetryFreshness(updatedAt, status, now = Date.now()) {
+  if (typeof updatedAt !== "number" || !Number.isFinite(updatedAt) || updatedAt <= 0) {
+    return { ageMs: null, label: "", stale: false };
+  }
+  const ageMs = Math.max(0, now - updatedAt);
+  let label;
+  if (ageMs < 5000) {
+    label = "now";
+  } else if (ageMs < 60_000) {
+    label = `${Math.floor(ageMs / 1000)}s`;
+  } else if (ageMs < 3_600_000) {
+    label = `${Math.floor(ageMs / 60_000)}m`;
+  } else {
+    label = `${Math.floor(ageMs / 3_600_000)}h`;
+  }
+  const stale = Boolean(status === "working" && ageMs >= 60_000);
+  return { ageMs, label, stale };
+}
+
+export function computeDiffRatio(added, removed, segments = 5) {
+  const add = normalizeNonNegCount(added);
+  const rem = normalizeNonNegCount(removed);
+  const segs = Math.max(1, Math.floor(Number.isFinite(Number(segments)) ? Number(segments) : 5));
+  const total = add + rem;
+  if (total === 0) {
+    return { addedSegs: 0, removedSegs: 0, neutralSegs: segs, addPct: 0, remPct: 0, total: 0 };
+  }
+  const addPct = (add / total) * 100;
+  const remPct = (rem / total) * 100;
+  if (add > 0 && rem === 0) {
+    return { addedSegs: segs, removedSegs: 0, neutralSegs: 0, addPct, remPct, total };
+  }
+  if (rem > 0 && add === 0) {
+    return { addedSegs: 0, removedSegs: segs, neutralSegs: 0, addPct, remPct, total };
+  }
+  if (segs === 1) {
+    const addedSegs = add >= rem ? 1 : 0;
+    return { addedSegs, removedSegs: 1 - addedSegs, neutralSegs: 0, addPct, remPct, total };
+  }
+  const addedSegs = Math.max(1, Math.min(segs - 1, Math.round((add / total) * segs)));
+  const removedSegs = segs - addedSegs;
+  return { addedSegs, removedSegs, neutralSegs: 0, addPct, remPct, total };
+}
+
+export function buildWorkerTimeline(workers = [], now = Date.now()) {
+  const list = Array.isArray(workers) ? workers : [];
+  const entries = [];
+  for (let i = 0; i < list.length; i++) {
+    const w = list[i];
+    if (!w || typeof w.startedAt !== "number" || !Number.isFinite(w.startedAt) || w.startedAt <= 0) {
+      continue;
+    }
+    const startedAt = w.startedAt;
+    const status = w.status || "completed";
+    let endAt;
+    if (status === "working" || status === "blocked") {
+      endAt = Math.max(startedAt, now);
+    } else if (typeof w.finishedAt === "number" && Number.isFinite(w.finishedAt) && w.finishedAt >= startedAt) {
+      endAt = w.finishedAt;
+    } else if (typeof w.durationMs === "number" && Number.isFinite(w.durationMs) && w.durationMs >= 0) {
+      endAt = startedAt + w.durationMs;
+    } else {
+      endAt = startedAt;
+    }
+    entries.push({ worker: w, idx: i, status, startedAt, endAt });
+  }
+
+  if (entries.length < 1) {
+    return { items: [], minStart: 0, maxEnd: 0, spanMs: 0 };
+  }
+
+  let minStart = entries[0].startedAt;
+  let maxEnd = entries[0].endAt;
+  for (let i = 1; i < entries.length; i++) {
+    if (entries[i].startedAt < minStart) minStart = entries[i].startedAt;
+    if (entries[i].endAt > maxEnd) maxEnd = entries[i].endAt;
+  }
+  const spanMs = Math.max(1000, maxEnd - minStart);
+
+  entries.sort((a, b) => a.startedAt - b.startedAt || a.idx - b.idx);
+
+  const items = entries.map((e) => {
+    const w = e.worker;
+    const rawLeft = ((e.startedAt - minStart) / spanMs) * 100;
+    const leftPct = Math.max(0, Math.min(96, rawLeft));
+    const rawWidth = ((e.endAt - e.startedAt) / spanMs) * 100;
+    const widthPct = Math.max(4, Math.min(100 - leftPct, rawWidth));
+    return {
+      id: w.id || w.address || w.termName,
+      role: w.role || "worker",
+      termName: w.termName || w.role || "worker",
+      address: w.address || null,
+      status: e.status,
+      startedAt: e.startedAt,
+      endAt: e.endAt,
+      durationMs: Math.max(0, e.endAt - e.startedAt),
+      leftPct,
+      widthPct,
+    };
+  });
+
+  return { items, minStart, maxEnd, spanMs };
+}
+
+export function formatClockTime(ts) {
+  if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "";
+  const d = new Date(ts);
+  if (!Number.isFinite(d.getTime())) return "";
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const ss = String(d.getSeconds()).padStart(2, "0");
+  return `${hh}:${mm}:${ss}`;
+}
+
+export function formatPathTail(cwd, maxParts = 2) {
+  const fullPath = String(cwd ?? "").trim();
+  if (!fullPath) return { name: "", shortPath: "", fullPath: "" };
+  let norm = fullPath.replace(/\\/g, "/");
+  if (norm !== "/" && !/^[A-Za-z]:\/$/.test(norm)) {
+    norm = norm.replace(/\/+$/, "");
+  }
+  if (norm === "/" || /^[A-Za-z]:\/$/.test(norm)) {
+    return { name: norm, shortPath: norm, fullPath };
+  }
+  const parts = norm.split("/").filter(Boolean);
+  if (parts.length === 0) return { name: "/", shortPath: "/", fullPath };
+  const count = Math.max(1, Math.floor(Number.isFinite(Number(maxParts)) ? Number(maxParts) : 2));
+  const name = parts[parts.length - 1];
+  const shortPath = parts.slice(-count).join("/");
+  return { name, shortPath, fullPath };
+}
+
+export function sampleArcPoints({ cx, cy, radius, startDeg = -90, sweepDeg = 360, steps = 28 } = {}) {
+  if (!(sweepDeg > 0) || !(radius > 0)) return [];
+  const clampedSweep = Math.min(360, sweepDeg);
+  const n = Math.max(2, Math.round((Math.abs(clampedSweep) / 360) * steps));
+  const points = [];
+  for (let i = 0; i <= n; i++) {
+    const rad = ((startDeg + (clampedSweep * i) / n) * Math.PI) / 180;
+    points.push([cx + Math.cos(rad) * radius, cy + Math.sin(rad) * radius]);
+  }
+  return points;
+}
+
+export function mergeTouchedWithSubagents({
+  mainTouched = null,
+  subTelemetryMap = {},
+  orchestratorId = null,
+  workers = [],
+} = {}) {
+  const map = new Map();
+  const currentTurn = Number(mainTouched?.currentTurn) || 0;
+
+  for (const f of mainTouched?.files ?? []) {
+    if (!f) continue;
+    const key = canonicalTouchedKey(f);
+    if (!key) continue;
+    map.set(key, {
+      ...f,
+      key,
+      added: Number(f.added) || 0,
+      removed: Number(f.removed) || 0,
+      mark: f.mark === "N" || f.mark === "D" ? f.mark : "M",
+    });
+  }
+
+  const subAddrs = new Set();
+  for (const w of Array.isArray(workers) ? workers : []) {
+    if (typeof w?.address === "string" && w.address) {
+      subAddrs.add(w.address);
+    }
+  }
+  const subMap = subTelemetryMap && typeof subTelemetryMap === "object" ? subTelemetryMap : {};
+  if (orchestratorId) {
+    for (const [addr, subTel] of Object.entries(subMap)) {
+      if (subTel?.parentAddress === orchestratorId) {
+        subAddrs.add(addr);
+      }
+    }
+  }
+
+  for (const addr of subAddrs) {
+    const subTel = subMap[addr];
+    const subFiles = subTel?.touched?.files;
+    if (!Array.isArray(subFiles)) continue;
+    for (const f of subFiles) {
+      if (!f) continue;
+      const key = canonicalTouchedKey(f);
+      if (!key) continue;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, {
+          ...f,
+          key,
+          added: Number(f.added) || 0,
+          removed: Number(f.removed) || 0,
+          mark: f.mark === "N" || f.mark === "D" ? f.mark : "M",
+          byWorker: true,
+          workerAddress: f.workerAddress || addr,
+          workerRole: f.workerRole || subTel?.role?.roleId || null,
+          workerName: f.workerName || subTel?.role?.roleId || addr,
+          lastTurn: Math.max(Number(f.lastTurn) || 0, currentTurn),
+        });
+      } else if ((Number(f.updatedAt) || 0) > (Number(existing.updatedAt) || 0)) {
+        map.set(key, {
+          ...existing,
+          ...f,
+          key,
+          added: Number(f.added) || 0,
+          removed: Number(f.removed) || 0,
+          mark: f.mark === "N" || f.mark === "D" ? f.mark : "M",
+          byWorker: true,
+          editCount: Math.max(Number(existing.editCount) || 1, Number(f.editCount) || 1),
+          workerAddress: f.workerAddress || existing.workerAddress || addr,
+          workerRole: f.workerRole || existing.workerRole || subTel?.role?.roleId || null,
+          workerName: f.workerName || existing.workerName || subTel?.role?.roleId || addr,
+          lastTurn: Math.max(Number(existing.lastTurn) || 0, Number(f.lastTurn) || 0, currentTurn),
+        });
+      }
+    }
+  }
+
+  const files = [...map.values()].sort((a, b) => {
+    const turnDiff = (Number(b.lastTurn) || 0) - (Number(a.lastTurn) || 0);
+    if (turnDiff !== 0) return turnDiff;
+    const timeDiff = (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0);
+    if (timeDiff !== 0) return timeDiff;
+    return (Number(b.seq) || 0) - (Number(a.seq) || 0);
+  });
+
+  let added = 0;
+  let removed = 0;
+  for (const f of files) {
+    added += Number(f.added) || 0;
+    removed += Number(f.removed) || 0;
+  }
+
+  return {
+    currentTurn,
+    totals: { files: files.length, added, removed },
+    files,
+  };
+}
+
+const AGENT_STATUS_RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
+const AGENT_SECTIONS = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
+
+function agentUrgency(status) {
+  return AGENT_STATUS_RANK[status] ?? 0;
+}
+
+export function formatAgeShort(ms) {
+  const num = Number(ms);
+  const clamped = Number.isFinite(num) && num > 0 ? num : 0;
+  const minutes = Math.floor(clamped / 60000);
+  if (minutes < 1) return "<1m";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+}
+
+export function cleanAgentTitle(s) {
+  return String(s ?? "")
+    .replace(
+      /^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u,
+      "",
+    )
+    .replace(/^(?:π|pi)\s*[-–—·]\s*/iu, "")
+    .trim();
+}
+
+function buildAgentLabels(list, panesList, spacesList, spaceById) {
+  const leads = new Map();
+  for (const pane of panesList) {
+    if (!pane?.terminal) continue;
+    const lead = leads.get(pane.tab);
+    if (!lead || (!lead.program?.agent && (pane.program?.agent || (!lead.focused && pane.focused)))) {
+      leads.set(pane.tab, pane);
+    }
+  }
+  const tabs = new Map();
+  for (const s of spacesList) {
+    for (const tab of s?.tabs ?? []) {
+      if (tab?.id) tabs.set(tab.id, tab);
+    }
+  }
+  const counts = new Map();
+  for (const a of list) {
+    if (a.tab) counts.set(a.tab, (counts.get(a.tab) ?? 0) + 1);
+  }
+  const labels = new Map();
+  const seen = new Map();
+  for (const a of list) {
+    const spaceName = a.space_name || spaceById.get(a.space)?.name || "";
+    const tab = tabs.get(a.tab);
+    const many = (counts.get(a.tab) ?? 0) > 1;
+    const lead = many ? a : leads.get(a.tab);
+    const program = lead?.program?.name ?? a.program?.name;
+    const rawTitle = lead?.title ?? a.title ?? "";
+    const live = cleanAgentTitle(rawTitle);
+    const isPath = /^[~/]|^[A-Za-z]:\\/.test(String(rawTitle).replace(/^[^\p{L}\p{N}~/]+/u, ""));
+    const leadId = lead?.terminal ?? lead?.address ?? a.address;
+    const leadKey = lead?.program?.key ?? a.program?.key;
+    const telling =
+      Boolean(live) &&
+      live !== leadId &&
+      live !== program &&
+      !isPath &&
+      !live.includes("@") &&
+      live.toLowerCase() !== leadKey;
+    const label = tab
+      ? (tab.name === program || !tab.named || many) && telling
+        ? live
+        : tab.name
+      : cleanAgentTitle(a.title) || a.program?.name || a.address || "";
+    const detail = /^\d+$/.test(label) ? null : label;
+    const key = JSON.stringify([spaceName, detail]);
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+    labels.set(a.address, { spaceName, label, detail, key });
+  }
+  for (const entry of labels.values()) {
+    if (entry.detail === null && seen.get(entry.key) > 1) {
+      entry.detail = entry.label;
+    }
+  }
+  return labels;
+}
+
+export function buildGlobalAgentGroups({
+  agents = [],
+  terminals = [],
+  panes = [],
+  spaces = [],
+  sortMode = "priority",
+  changedMap = {},
+} = {}) {
+  const agentsList = Array.isArray(agents) ? agents.filter((a) => a && a.address) : [];
+  const termsList = Array.isArray(terminals) ? terminals : [];
+  const panesList = Array.isArray(panes) ? panes : [];
+  const spacesList = Array.isArray(spaces) ? spaces : [];
+  const changes = changedMap && typeof changedMap === "object" ? changedMap : {};
+
+  const spaceById = new Map();
+  for (const s of spacesList) {
+    if (s?.id) spaceById.set(s.id, s);
+  }
+
+  const listedStatus = new Map();
+  for (const a of agentsList) {
+    listedStatus.set(a.address, normalizeTermStatus(a.status));
+  }
+
+  // Build parent -> live child terminals mapping
+  const childrenByParent = new Map();
+  for (const k of termsList) {
+    if (!isLiveTerminal(k)) continue;
+    const parentAddr = typeof k.parent === "string" && k.parent.trim() ? k.parent.trim() : null;
+    if (!parentAddr) continue;
+    if (!childrenByParent.has(parentAddr)) childrenByParent.set(parentAddr, []);
+    childrenByParent.get(parentAddr).push(k);
+  }
+
+  const collectDescendants = (rootAddr) => {
+    const out = [];
+    const visited = new Set([rootAddr]);
+    const walk = (parentAddr) => {
+      const kids = childrenByParent.get(parentAddr) ?? [];
+      for (const k of kids) {
+        if (!k?.address || visited.has(k.address)) continue;
+        visited.add(k.address);
+        const rawStatus = listedStatus.get(k.address) ?? normalizeTermStatus(k.status);
+        const bubbleStatus = rawStatus === "error" ? "blocked" : rawStatus === "done" ? "idle" : rawStatus;
+        out.push({ terminal: k, rawStatus, bubbleStatus });
+        walk(k.address);
+      }
+    };
+    walk(rootAddr);
+    return out;
+  };
+
+  const descendantsByAgent = new Map();
+  const nested = new Set();
+  for (const a of agentsList) {
+    const kids = collectDescendants(a.address);
+    descendantsByAgent.set(a.address, kids);
+    for (const k of kids) {
+      nested.add(k.terminal.address);
+    }
+  }
+
+  const agentByAddr = new Map();
+  for (const a of agentsList) {
+    agentByAddr.set(a.address, a);
+  }
+  const parentByAddr = new Map();
+  for (const k of termsList) {
+    if (!isLiveTerminal(k)) continue;
+    const parentAddr = typeof k.parent === "string" && k.parent.trim() ? k.parent.trim() : null;
+    if (parentAddr) parentByAddr.set(k.address, parentAddr);
+  }
+
+  // Break non-pinned parent cycles so members do not all mark each other nested and vanish
+  const forcedTopLevel = new Set();
+  const checkedCycleNodes = new Set();
+  for (const a of agentsList) {
+    if (a.pinned || !nested.has(a.address) || checkedCycleNodes.has(a.address)) continue;
+    const path = [];
+    const indexByAddr = new Map();
+    let cur = a.address;
+    while (cur && !checkedCycleNodes.has(cur)) {
+      if (indexByAddr.has(cur)) {
+        const cycleAgents = path
+          .slice(indexByAddr.get(cur))
+          .filter((addr) => agentByAddr.has(addr));
+        const hasTopOrPinned = cycleAgents.some(
+          (addr) => agentByAddr.get(addr).pinned || !nested.has(addr),
+        );
+        if (cycleAgents.length > 0 && !hasTopOrPinned) {
+          cycleAgents.sort((x, y) => x.localeCompare(y));
+          forcedTopLevel.add(cycleAgents[0]);
+        }
+        break;
+      }
+      indexByAddr.set(cur, path.length);
+      path.push(cur);
+      cur = parentByAddr.get(cur) ?? null;
+    }
+    for (const addr of path) checkedCycleNodes.add(addr);
+  }
+
+  const labels = buildAgentLabels(agentsList, panesList, spacesList, spaceById);
+
+  // Top-level filter: never duplicate nested subagents unless explicitly pinned or cycle representative
+  const top = agentsList
+    .filter((a) => a.pinned || forcedTopLevel.has(a.address) || !nested.has(a.address))
+    .map((a) => {
+      const kids = descendantsByAgent.get(a.address) ?? [];
+      const rawSelfStatus = normalizeTermStatus(a.status);
+      const selfStatus = rawSelfStatus === "error" ? "blocked" : rawSelfStatus;
+      let activeChildCount = 0;
+      let blockedChildCount = 0;
+      let topChildStatus = null;
+      let effectiveStatus = selfStatus;
+
+      for (const k of kids) {
+        if (k.rawStatus === "working" || k.rawStatus === "blocked" || k.rawStatus === "error") {
+          activeChildCount++;
+        }
+        if (k.rawStatus === "blocked" || k.rawStatus === "error") {
+          blockedChildCount++;
+        }
+        if (!topChildStatus || agentUrgency(k.bubbleStatus) > agentUrgency(topChildStatus)) {
+          topChildStatus = k.bubbleStatus;
+        }
+        if (agentUrgency(k.bubbleStatus) > agentUrgency(effectiveStatus)) {
+          effectiveStatus = k.bubbleStatus;
+        }
+      }
+
+      const info = labels.get(a.address) ?? { spaceName: a.space_name || "", label: a.address, detail: null };
+      const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+      const isPi = a.app === "pi" || a.program?.key === "pi";
+
+      return {
+        agent: a,
+        children: kids.map((k) => k.terminal),
+        liveChildCount: kids.length,
+        activeChildCount,
+        blockedChildCount,
+        topChildStatus,
+        effectiveStatus,
+        spaceName: info.spaceName,
+        label: info.label,
+        detail: info.detail,
+        machine,
+        isPi,
+      };
+    });
+
+  const byPriority = sortMode !== "grouped";
+  const changedAt = (addr) => {
+    const at = changes[addr]?.at;
+    return typeof at === "number" && Number.isFinite(at) ? at : 0;
+  };
+  const comparePriority = (x, y) =>
+    agentUrgency(y.effectiveStatus) - agentUrgency(x.effectiveStatus) ||
+    changedAt(y.agent.address) - changedAt(x.agent.address) ||
+    (y.agent.seq ?? 0) - (x.agent.seq ?? 0);
+
+  if (byPriority) {
+    top.sort(comparePriority);
+  }
+
+  const pinned = top.filter((item) => item.agent.pinned);
+  const rest = top.filter((item) => !item.agent.pinned);
+
+  const groups = [];
+  if (pinned.length > 0) {
+    groups.push({ id: "pinned", label: "Pinned", state: null, members: pinned });
+  }
+
+  let orderedRest;
+  if (byPriority) {
+    for (const item of rest) {
+      const section = item.effectiveStatus in AGENT_SECTIONS ? item.effectiveStatus : "idle";
+      const id = `status-${section}`;
+      if (groups.at(-1)?.id === id) {
+        groups.at(-1).members.push(item);
+      } else {
+        groups.push({ id, label: AGENT_SECTIONS[section], state: section, members: [item] });
+      }
+    }
+    orderedRest = rest;
+  } else {
+    const spaceBuckets = new Map();
+    for (const item of rest) {
+      const spaceKey = item.agent.space ?? (item.spaceName || "default");
+      const id = `space-${spaceKey}`;
+      if (!spaceBuckets.has(id)) {
+        spaceBuckets.set(id, { id, label: item.spaceName || "Space", state: null, members: [] });
+      }
+      spaceBuckets.get(id).members.push(item);
+    }
+    orderedRest = [];
+    for (const group of spaceBuckets.values()) {
+      groups.push(group);
+      orderedRest.push(...group.members);
+    }
+  }
+
+  const ordered = [...pinned, ...orderedRest];
+  const summary = { total: ordered.length, blocked: 0, working: 0, done: 0, idle: 0 };
+  for (const item of ordered) {
+    if (item.effectiveStatus === "blocked") summary.blocked++;
+    else if (item.effectiveStatus === "working") summary.working++;
+    else if (item.effectiveStatus === "done") summary.done++;
+    else summary.idle++;
+  }
+
+  return { ordered, groups, summary };
+}

@@ -1,0 +1,160 @@
+# pi-deck
+
+A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired with a lightweight telemetry bridge extension for [Pi](https://github.com/earendil-works/pi).
+
+面向 **Herdr** 的侧栏驾驶舱 Mod，搭配 **Pi** 轻量级遥测桥接扩展使用：集中展示多会话状态、主/子会话上下文与总花费、子 agent 时间轴与实时详情、以及本次会话改动的统一 Diff。
+
+<p align="center">
+  <img src="assets/deck-sidebar.png" alt="pi-deck sidebar" width="320" />
+</p>
+
+---
+
+## Features / 功能亮点
+
+### English
+- **Multi-Session AGENTS List**: Priority or grouped view with compact terminal ID badges (`t39`, `t40`), duplicate title cleanup, live child counts, pin-to-top, and status highlighting.
+- **SESSION Cockpit Card**:
+  - Provider eyebrow, model ID, thinking badge, and `custom` model indicator when outside configured tiers.
+  - Project folder basename, session name, telemetry freshness clock, and **stale detection** (warns when `working` stops updating for ≥60s).
+  - GPUI-drawn **Context Donut Ring** (`PathBuilder` + `paint_path`) with exact `tokens / window` and remaining capacity.
+  - **Total Cost Roll-up (`Σ`)**: Sums the main session cost plus deduplicated subagent costs (handles reused singleton terminals without double-counting), rendered with a **Main vs Sub cost breakdown bar** and detailed hover tooltip.
+  - Configured **ROLES color legend** and interactive **Tier switcher** (`/plan`, `/deep`, `/exec`, etc.).
+- **HARNESS Orchestration View**:
+  - **Mini Gantt Timeline**: Shows up to 6 recent worker runs aligned newest-first with the Settled list, short terminal labels, and reused run markers (`*`).
+  - Live worker cards with `R/W` / `R/O` badges, turn progress pips, mini context bar, touched file count, and Focus / Peek / Kill (2-click confirm) actions.
+  - Settled worker rows showing role badge, summary, file count, cost, and duration.
+- **Live Worker Dossier Modal** (click any worker):
+  - Auto-refreshes via `watchFolder` + 1s live timer.
+  - **Two-layer structured header**: identity & actions bar + 4 telemetry tiles (`MODEL`, `CONTEXT`, `TURNS`, `TIMING`).
+  - **3 Tabs**: `Report` (Markdown + one-click Copy), `Task` (spec Markdown + Open Spec), and **`Files`** (master-detail list of files modified by that worker + virtualized `Net`/`Latest` diff viewer).
+  - Keyboard shortcuts: `Esc` close, `1`/`2`/`3` switch tabs, `[`/`]` prev/next worker.
+- **TOUCHED Unified Ledger**:
+  - Merges main session and subagent file edits with role attribution dots, `×N` edit count chips, GitHub-style proportional diffstat bars, and inline/modal unified diff viewing.
+- **Zero External Icon Dependencies**: All required SVG icons are bundled in `mod/pi-deck/icons/`.
+
+### 中文
+- **AGENTS 多会话列表**：支持按优先级/按空间分组，显示短终端地址徽标（`t39` / `t40`）、清理冗余前缀、活跃子会话徽标、置顶与状态高亮。
+- **SESSION 驾驶舱卡片**：
+  - 展示 provider 眉标、模型 ID、thinking 档位、自定义模型（`custom`）徽标。
+  - 展示项目目录、会话名、遥测新鲜度及 **stale 告警**（`working` 状态超过 60s 未更新自动提醒）。
+  - 基于 GPUI `PathBuilder` + `paint_path` 绘制 **上下文环形进度图**，并精确对齐 `tokens / window` 与剩余容量。
+  - **主/子总花费汇总（`Σ`）**：自动累加主会话与子会话花费（对复用终端去重避免重复计算），配合 **Main vs Sub 成本占比条** 与悬停明细 tooltip。
+  - **ROLES 角色色点图例** 与可点击的 **Tier 档位切换栏**。
+- **HARNESS 编排视图**：
+  - **迷你 Gantt 时间轴**：展示最近 6 次 worker 运行，按最新在前与 Settled 列表一一对应，带短终端标与复用标记（`*`）。
+  - 实时 worker 卡片包含 `R/W` / `R/O` 权限标、轮次进度点、迷你上下文条、改动文件数及 `Focus / Peek / Kill（二次确认）` 操作。
+  - Settled 列表同时展示角色、摘要、改动文件数、花费与耗时。
+- **实时 Worker 二级窗口**（点击任意 worker）：
+  - 基于 `watchFolder` + 1s 走表实时更新，内置请求序号防竞态。
+  - **双层结构化头部**：身份与操作栏 + 4 格指标卡（`MODEL` / `CONTEXT` / `TURNS` / `TIMING`）。
+  - **3 个标签页**：`Report`（Markdown + 一键复制）、`Task`（任务全文 + 打开 Spec 文件）、**`Files`**（该子 agent 的改动文件清单 + 虚拟列表 `Net`/`Latest` Diff 视图）。
+  - 快捷键：`Esc` 关闭、`1`/`2`/`3` 切标签、`[`/`]` 切换上/下一个 worker。
+- **TOUCHED 统一改动账本**：
+  - 自动合并主会话与子会话的文件改动，带角色归属色点、`×N` 编辑次数、比例 diffstat 条与内联/弹窗 Diff 浏览。
+- **零外部图标依赖**：所需 SVG 图标已内置在 `mod/pi-deck/icons/`。
+
+---
+
+## Repository Structure / 目录结构
+
+```text
+pi-deck/
+├── mod/pi-deck/                 # Herdr GPUI mod (with bundled icons/)
+├── extension/pi-deck-bridge/    # Pi telemetry & command bridge extension
+├── examples/
+│   ├── layout-snippet.json      # Minimal Herdr sidebar block snippet
+│   └── harness.example.json     # Optional tiers/roles config template
+├── tests/
+│   ├── pi-deck.test.mjs         # Pure model unit tests
+│   └── pi-deck-bridge.test.mjs  # Bridge & touched-store unit tests
+├── scripts/
+│   ├── install.sh               # macOS / Linux installer (--link for symlink)
+│   └── install.ps1              # Windows PowerShell installer (-Link for symlink)
+└── assets/
+    └── deck-sidebar.png
+```
+
+---
+
+## Installation / 安装步骤
+
+### Prerequisites / 前置要求
+- **Herdr** (`herdr-app`)
+- **Pi** coding agent (`@earendil-works/pi-coding-agent`)
+- Telemetry is exchanged via local JSON files under `~/.pi/agent/herdr-telemetry/` (no background server or port required).
+
+### 1. Install Mod + Bridge Extension / 安装 Mod 与扩展
+
+**macOS / Linux:**
+```bash
+git clone https://github.com/Los-Vic/pi-deck.git
+cd pi-deck
+bash scripts/install.sh          # copy mode
+# or: bash scripts/install.sh --link   # symlink mode for development
+```
+
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/Los-Vic/pi-deck.git
+cd pi-deck
+.\scripts\install.ps1            # copy mode
+# or: .\scripts\install.ps1 -Link      # symlink mode for development
+```
+
+This installs:
+- Mod → `~/.config/herdr-app/mods/pi-deck`
+- Extension → `~/.pi/agent/extensions/pi-deck-bridge` (or `$PI_CODING_AGENT_DIR/extensions/pi-deck-bridge`)
+
+### 2. Mount `pi-deck` in Your Herdr Layout / 在 Herdr 布局中挂载侧栏
+
+Add the block from [`examples/layout-snippet.json`](examples/layout-snippet.json) into your personal Herdr layout sidebar (if you use a shipped layout, clone it first with `herdr-app do layout.clone --name main --as my-layout`):
+
+```json
+{
+  "id": "deck",
+  "type": "block",
+  "content": {
+    "mod": "pi-deck",
+    "props": {
+      "bare": true,
+      "sidebar": true
+    }
+  },
+  "size": {
+    "weight": 3
+  },
+  "min": 180
+}
+```
+
+> Note: Sidebar collapse-to-rail expects the sidebar container node ID in your layout to be `"sidebar"` (falls back gracefully if absent).
+>
+> 说明：侧栏折叠依赖布局中侧栏容器节点的 id 为 `"sidebar"`（不存在时也会安全回退）。
+
+### 3. (Optional) Configure Tiers & Roles / （可选）配置档位与角色
+
+Copy [`examples/harness.example.json`](examples/harness.example.json) to `~/.pi/agent/harness.json` (or `<project>/.pi/harness.json`) and customize your provider/model/thinking tiers and role definitions.
+
+Restart Pi (or reload extensions) and Herdr reloads the mod automatically.
+
+---
+
+## Development & Tests / 开发与测试
+
+```bash
+# Run pure model + bridge tests (Node 22+)
+node --test tests/pi-deck.test.mjs && node tests/pi-deck-bridge.test.mjs
+
+# Validate mod against your local Herdr app
+herdr-app check ~/.config/herdr-app/mods/pi-deck
+herdr-app status
+```
+
+> Note on compatibility: `pi-deck-bridge` keeps the historical session entry types `slate-dock-harness` and `slate-dock-touched` to preserve existing branch history.
+
+---
+
+## License
+
+[MIT](LICENSE)

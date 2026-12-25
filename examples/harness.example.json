@@ -1,0 +1,51 @@
+{
+  "tiers": {
+    "plan": {
+      "provider": "your-provider",
+      "model": "your-planning-model",
+      "thinking": "medium"
+    },
+    "deep": {
+      "provider": "your-provider",
+      "model": "your-reasoning-model",
+      "thinking": "high"
+    },
+    "fast": {
+      "provider": "your-provider",
+      "model": "your-fast-model",
+      "thinking": "high"
+    },
+    "lite": {
+      "provider": "your-provider",
+      "model": "your-lite-model",
+      "thinking": "low"
+    }
+  },
+  "commands": [
+    { "cmdName": "plan", "tierId": "plan", "description": "Switch to planning/review tier" },
+    { "cmdName": "deep", "tierId": "deep", "description": "Switch to deep reasoning tier" },
+    { "cmdName": "exec", "tierId": "fast", "description": "Switch to fast execution tier" }
+  ],
+  "roles": {
+    "scout": {
+      "tier": "lite",
+      "terminal": "scout",
+      "writable": false,
+      "singleton": false,
+      "maxTurnsHint": 12
+    },
+    "implementer": {
+      "tier": "fast",
+      "terminal": "impl",
+      "writable": true,
+      "singleton": true
+    },
+    "reviewer": {
+      "tier": "plan",
+      "terminal": "review",
+      "writable": false,
+      "singleton": true,
+      "maxTurnsHint": 12
+    }
+  }
+}

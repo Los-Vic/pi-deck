@@ -1,0 +1,1312 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+
+const modelUrl = new URL("../mod/pi-deck/deck_model.js", import.meta.url).href;
+const {
+  safeTerminalFileId,
+  isSubagentTerminal,
+  resolveTargetOrchestrator,
+  mergeWorkersWithLive,
+  collectWorkerFiles,
+  computeTelemetryFreshness,
+  computeDiffRatio,
+  buildWorkerTimeline,
+  formatClockTime,
+  formatPathTail,
+  sampleArcPoints,
+  partitionWorkers,
+  mergeTouchedWithSubagents,
+  parseUnifiedDiff,
+  formatCompactTokens,
+  formatCompactNum,
+  formatDuration,
+  formatCost,
+  computeSessionCostRollup,
+  roleVisual,
+  formatAgeShort,
+  cleanAgentTitle,
+  buildGlobalAgentGroups,
+} = await import(modelUrl);
+
+test("safeTerminalFileId sanitizes unsafe filename chars", () => {
+  assert.equal(safeTerminalFileId("t37"), "t37");
+  assert.equal(safeTerminalFileId("remote/box:t9?a=b"), "remote_box_t9_a_b");
+  assert.equal(safeTerminalFileId("node-1.sub_2"), "node-1.sub_2");
+});
+
+test("isSubagentTerminal detects --role argv, parent chain, and role pane names", () => {
+  const parent = { address: "t1", state: "live", app: "pi" };
+  const termByAddr = new Map([["t1", parent]]);
+  assert.equal(isSubagentTerminal({ address: "t2", argv: ["pi", "--role", "scout"] }, null, termByAddr), true);
+  assert.equal(isSubagentTerminal({ address: "t3", argv: ["pi", "--role=impl"] }, null, termByAddr), true);
+  assert.equal(isSubagentTerminal({ address: "t4", argv: ["pi", "--", "--role", "ignored"] }, null, termByAddr), false);
+  assert.equal(isSubagentTerminal({ address: "t5", parent: "t1" }, null, termByAddr), true);
+  assert.equal(isSubagentTerminal({ address: "t6", parent: "t1" }, { name: "scout" }, termByAddr), true);
+  assert.equal(isSubagentTerminal(parent, null, termByAddr), false);
+});
+
+test("resolveTargetOrchestrator walks parent chain, respects pin, and falls back by tab/space", () => {
+  const spaces = [
+    { id: "s1", name: "Space1", active: true, tabs: [{ id: "tab1", name: "1", active: true }, { id: "tab2", name: "2", active: false }] },
+    { id: "s2", name: "Space2", active: false, tabs: [{ id: "tab3", name: "1", active: true }] },
+  ];
+  const panes = [
+    { pane: "p1", terminal: "t1", tab: "tab1", app: "pi", name: "main" },
+    { pane: "p2", terminal: "t2", tab: "tab1", app: "pi", name: "scout" },
+    { pane: "p3", terminal: "t3", tab: "tab2", app: "pi", name: "other-main" },
+    { pane: "p4", terminal: "t4", tab: "tab3", app: "pi", name: "space2-main" },
+  ];
+  const terminals = [
+    { address: "t1", state: "live", app: "pi", status: "idle" },
+    { address: "t2", state: "live", app: "pi", parent: "t1", argv: ["pi", "--role", "scout"] },
+    { address: "t2b", state: "live", app: "pi", parent: "t2", argv: ["pi", "--role", "implementer"] },
+    { address: "t3", state: "live", app: "pi", status: "working" },
+    { address: "t4", state: "live", app: "pi", status: "idle" },
+    { address: "t5", state: "live", app: "shell" },
+  ];
+
+  // Focusing grandchild subagent locks topmost main Pi t1
+  const r1 = resolveTargetOrchestrator({ spaces, panes, focused: { terminal: "t2b", pane: null }, terminals });
+  assert.equal(r1.targetId, "t1");
+  assert.equal(r1.pinned, false);
+  assert.equal(r1.orchestrators.length, 3);
+
+  // Pinning t3 overrides focus
+  const r2 = resolveTargetOrchestrator({ spaces, panes, focused: { terminal: "t1", pane: "p1" }, terminals, pinnedId: "t3" });
+  assert.equal(r2.targetId, "t3");
+  assert.equal(r2.pinned, true);
+
+  // Cycle protection
+  const cyclicTerms = [
+    { address: "c1", state: "live", parent: "c2" },
+    { address: "c2", state: "live", parent: "c1" },
+  ];
+  const r3 = resolveTargetOrchestrator({ spaces: [], panes: [], focused: { terminal: "c1" }, terminals: cyclicTerms });
+  assert.equal(r3.targetId, null);
+
+  // Non-Pi focus falls back to active tab main Pi
+  const r4 = resolveTargetOrchestrator({ spaces, panes, focused: { terminal: "t5" }, terminals });
+  assert.equal(r4.targetId, "t1");
+
+  // No main Pi in active tab falls back to active space main Pi
+  const r5 = resolveTargetOrchestrator({
+    spaces,
+    panes: panes.filter((p) => p.terminal !== "t1" && p.terminal !== "t2"),
+    focused: { terminal: "t5" },
+    terminals: terminals.filter((t) => t.address !== "t1" && t.address !== "t2" && t.address !== "t2b"),
+  });
+  assert.equal(r5.targetId, "t3");
+
+  // Telemetry isSubagent:false marks orchestrator even without app="pi"
+  const r6 = resolveTargetOrchestrator({
+    spaces,
+    panes: [{ pane: "px", terminal: "tx", tab: "tab1" }],
+    focused: { terminal: "tx" },
+    terminals: [{ address: "tx", state: "live" }],
+    telemetryMap: { tx: { isSubagent: false, status: "working" } },
+  });
+  assert.equal(r6.targetId, "tx");
+});
+
+test("mergeWorkersWithLive merges subagent telemetry, live status, and appends extra children", () => {
+  const telemetry = {
+    workers: [
+      {
+        id: "call1:0",
+        role: "scout",
+        termName: "scout",
+        address: "t2",
+        status: "working",
+        turn: 1,
+        startedAt: 1000,
+        taskFull: "find files",
+        reportText: "",
+      },
+      {
+        id: "call2:0",
+        role: "reviewer",
+        termName: "review",
+        address: "t9",
+        status: "completed",
+        turn: 2,
+        startedAt: 1000,
+        finishedAt: 2000,
+        reportText: "ok",
+      },
+    ],
+  };
+  const terminals = [
+    { address: "t1", state: "live", app: "pi" },
+    { address: "t2", state: "live", app: "pi", parent: "t1", status: "blocked" },
+    { address: "t3", state: "live", app: "pi", parent: "t1", name: "impl", status: "working", labels: { role: "implementer", writable: "true" } },
+  ];
+  const panes = [{ pane: "p2", terminal: "t2" }];
+  const subTelemetryMap = {
+    t2: {
+      isSubagent: true,
+      turns: 4,
+      context: { percent: 6.25, tokens: 62500, contextWindow: 1000000 },
+      model: { provider: "google-vertex", id: "gemini-helium", thinking: "low" },
+      status: "working",
+    },
+    t3: {
+      isSubagent: true,
+      role: { roleId: "implementer", writable: true, tierId: "fast" },
+      turns: 2,
+      context: { percent: 10.5, tokens: 105000, contextWindow: 1000000 },
+      model: { provider: "google-vertex", id: "gemini-fast", thinking: "high" },
+      status: "working",
+    },
+  };
+
+  const merged = mergeWorkersWithLive({
+    telemetry,
+    orchestratorId: "t1",
+    terminals,
+    panes,
+    subTelemetryMap,
+  });
+
+  assert.equal(merged.length, 3);
+  const scout = merged.find((w) => w.address === "t2");
+  assert.equal(scout.status, "blocked");
+  assert.equal(scout.livePane, true);
+  assert.equal(scout.turn, 4);
+  assert.equal(scout.subTurns, 4);
+  assert.equal(scout.subContextPercent, 6.25);
+  assert.equal(scout.subModel, "gemini-helium");
+  assert.equal(scout.subThinking, "low");
+
+  const impl = merged.find((w) => w.address === "t3");
+  assert.ok(impl);
+  assert.equal(impl.syntheticChild, true);
+  assert.equal(impl.role, "implementer");
+  assert.equal(impl.writable, true);
+  assert.equal(impl.livePane, false);
+  assert.equal(impl.subModel, "gemini-fast");
+
+  const rev = merged.find((w) => w.address === "t9");
+  assert.equal(rev.isLive, false);
+  assert.equal(rev.status, "completed");
+});
+
+test("parseUnifiedDiff handles multi-file combined diffs and untab", () => {
+  const patch = [
+    "=== a.js (M +1 -1) ===",
+    "diff --git a/a.js b/a.js",
+    "--- a/a.js",
+    "+++ b/a.js",
+    "@@ -1,3 +1,3 @@",
+    " line1",
+    "-\told",
+    "+\tnew",
+    "=== b.js (N +1 -0) ===",
+    "@@ -0,0 +1,1 @@",
+    "+added",
+  ].join("\n");
+
+  const parsed = parseUnifiedDiff(patch);
+  assert.equal(parsed.rows.filter((r) => r.kind === "file").length, 5);
+  assert.equal(parsed.rows.filter((r) => r.kind === "@").length, 2);
+  const removed = parsed.rows.find((r) => r.kind === "-");
+  assert.equal(removed.number, 2);
+  assert.equal(removed.text, "    old");
+  const added = parsed.rows.find((r) => r.kind === "+");
+  assert.equal(added.number, 2);
+  assert.equal(added.text, "    new");
+  assert.ok(parsed.gutterChars >= 4);
+  assert.ok(parsed.longest > 0);
+});
+
+test("formatting helpers and roleVisual", () => {
+  assert.equal(formatCompactNum(999), "999");
+  assert.equal(formatCompactNum(1500), "1.5k");
+  assert.equal(formatCompactNum(24500), "25k");
+  assert.equal(formatCompactTokens(null), "—");
+  assert.equal(formatCompactTokens(128000), "128k");
+  assert.equal(formatCompactTokens(1000000), "1.0M");
+  assert.equal(formatCompactTokens(1048576), "1.05M");
+  assert.equal(formatDuration(5000), "0:05");
+  assert.equal(formatDuration(125000), "2:05");
+  assert.equal(formatDuration(3660000), "1h01m");
+  assert.equal(formatCost(null), null);
+  assert.equal(formatCost(0.0023), "$0.0023");
+  assert.equal(formatCost(0.1234), "$0.123");
+  assert.equal(formatCost(2.5), "$2.50");
+  assert.equal(roleVisual("scout").glyph, "◇");
+  assert.equal(roleVisual("implementer").glyph, "◆");
+  assert.equal(roleVisual("reviewer").glyph, "◈");
+});
+
+test("roleVisual assigns deterministic non-muted colors for custom roles and muted for empty", () => {
+  const palette = new Set(["ansi2", "ansi3", "ansi4", "ansi5", "ansi6", "accent"]);
+  const empty = roleVisual("");
+  assert.deepEqual(empty, { glyph: "◈", short: "worker", colorKey: "muted" });
+  assert.deepEqual(roleVisual(null), { glyph: "◈", short: "worker", colorKey: "muted" });
+
+  const c1 = roleVisual("  Planner ");
+  const c2 = roleVisual("planner");
+  assert.deepEqual(c1, c2);
+  assert.equal(c1.glyph, "◈");
+  assert.equal(c1.short, "planner");
+  assert.ok(palette.has(c1.colorKey), `Expected non-muted color, got ${c1.colorKey}`);
+
+  const c3 = roleVisual("architect");
+  assert.ok(palette.has(c3.colorKey));
+  const c4 = roleVisual("tester");
+  assert.ok(palette.has(c4.colorKey));
+  // Determinism check across repeated calls
+  assert.equal(roleVisual("tester").colorKey, c4.colorKey);
+  assert.equal(roleVisual("architect").colorKey, c3.colorKey);
+});
+
+test("partitionWorkers splits live vs settled and tallies all status counts", () => {
+  const workers = [
+    { id: "w1", status: "working" },
+    { id: "w2", status: "blocked" },
+    { id: "w3", status: "completed" },
+    { id: "w4", status: "done" },
+    { id: "w5", status: "error" },
+    { id: "w6", status: "timeout" },
+    { id: "w7", status: "aborted" },
+  ];
+  const res = partitionWorkers(workers);
+  assert.deepEqual(
+    res.live.map((w) => w.id),
+    ["w1", "w2"],
+  );
+  assert.deepEqual(
+    res.settled.map((w) => w.id),
+    ["w3", "w4", "w5", "w6", "w7"],
+  );
+  assert.deepEqual(res.counts, {
+    total: 7,
+    live: 2,
+    working: 1,
+    blocked: 1,
+    settled: 5,
+    completed: 2,
+    failed: 3,
+  });
+});
+
+test("mergeTouchedWithSubagents merges missing subagent files, updates newer edits, and recomputes totals", () => {
+  const mainTouched = {
+    currentTurn: 3,
+    totals: { files: 2, added: 10, removed: 2 },
+    files: [
+      {
+        key: "c:/repo/a.js",
+        absPath: "C:\\repo\\a.js",
+        relPath: "a.js",
+        mark: "M",
+        added: 4,
+        removed: 1,
+        editCount: 1,
+        lastTurn: 2,
+        updatedAt: 1000,
+        seq: 1,
+        byWorker: false,
+      },
+      {
+        key: "c:/repo/b.js",
+        absPath: "C:\\repo\\b.js",
+        relPath: "b.js",
+        mark: "M",
+        added: 6,
+        removed: 1,
+        editCount: 2,
+        lastTurn: 3,
+        updatedAt: 3000,
+        seq: 2,
+        byWorker: true,
+        workerAddress: "t2",
+        workerRole: "implementer",
+      },
+    ],
+  };
+
+  const subTelemetryMap = {
+    t2: {
+      parentAddress: "t1",
+      role: { roleId: "implementer" },
+      touched: {
+        files: [
+          // Newer update for a.js
+          {
+            key: "C:\\repo\\a.js",
+            absPath: "C:\\repo\\a.js",
+            relPath: "a.js",
+            mark: "M",
+            added: 7,
+            removed: 2,
+            editCount: 3,
+            lastTurn: 1,
+            updatedAt: 2500,
+            seq: 10,
+          },
+          // Older update for b.js -> MUST be ignored
+          {
+            key: "c:/repo/b.js",
+            absPath: "C:\\repo\\b.js",
+            relPath: "b.js",
+            mark: "M",
+            added: 1,
+            removed: 0,
+            editCount: 1,
+            lastTurn: 1,
+            updatedAt: 2000,
+            seq: 1,
+          },
+        ],
+      },
+    },
+    t3: {
+      parentAddress: "t1",
+      role: { roleId: "scout" },
+      touched: {
+        files: [
+          // New file only in subagent telemetry discovered via parentAddress
+          {
+            key: "c:/repo/c.js",
+            absPath: "C:\\repo\\c.js",
+            relPath: "c.js",
+            mark: "N",
+            added: 12,
+            removed: 0,
+            editCount: 1,
+            lastTurn: 1,
+            updatedAt: 4000,
+            seq: 1,
+          },
+        ],
+      },
+    },
+    // Different orchestrator -> MUST be excluded
+    t9: {
+      parentAddress: "other-orch",
+      role: { roleId: "implementer" },
+      touched: {
+        files: [
+          {
+            key: "c:/repo/ignored.js",
+            absPath: "C:\\repo\\ignored.js",
+            relPath: "ignored.js",
+            mark: "N",
+            added: 99,
+            removed: 0,
+            editCount: 1,
+            lastTurn: 1,
+            updatedAt: 5000,
+            seq: 1,
+          },
+        ],
+      },
+    },
+  };
+
+  const merged = mergeTouchedWithSubagents({
+    mainTouched,
+    subTelemetryMap,
+    orchestratorId: "t1",
+    workers: [{ address: "t2" }],
+  });
+
+  assert.equal(merged.currentTurn, 3);
+  assert.equal(merged.files.length, 3);
+  assert.deepEqual(
+    merged.files.map((f) => f.relPath),
+    ["c.js", "b.js", "a.js"],
+  );
+  assert.deepEqual(merged.totals, { files: 3, added: 25, removed: 3 });
+
+  const fileA = merged.files.find((f) => f.relPath === "a.js");
+  assert.equal(fileA.added, 7);
+  assert.equal(fileA.removed, 2);
+  assert.equal(fileA.editCount, 3);
+  assert.equal(fileA.byWorker, true);
+  assert.equal(fileA.workerAddress, "t2");
+  assert.equal(fileA.workerRole, "implementer");
+  assert.equal(fileA.lastTurn, 3);
+
+  const fileB = merged.files.find((f) => f.relPath === "b.js");
+  assert.equal(fileB.added, 6);
+  assert.equal(fileB.editCount, 2);
+
+  const fileC = merged.files.find((f) => f.relPath === "c.js");
+  assert.equal(fileC.byWorker, true);
+  assert.equal(fileC.workerAddress, "t3");
+  assert.equal(fileC.workerRole, "scout");
+  assert.equal(fileC.workerName, "scout");
+  assert.equal(fileC.lastTurn, 3);
+});
+
+test("formatAgeShort formats sub-minute, minutes, hours, and days", () => {
+  assert.equal(formatAgeShort(-100), "<1m");
+  assert.equal(formatAgeShort(0), "<1m");
+  assert.equal(formatAgeShort(59_999), "<1m");
+  assert.equal(formatAgeShort(60_000), "1m");
+  assert.equal(formatAgeShort(5 * 60_000), "5m");
+  assert.equal(formatAgeShort(2 * 3_600_000 + 30 * 60_000), "2h");
+  assert.equal(formatAgeShort(3 * 86_400_000 + 5 * 3_600_000), "3d");
+});
+
+test("cleanAgentTitle removes status glyphs and spinner prefixes", () => {
+  assert.equal(cleanAgentTitle("⠋ Working on fix"), "Working on fix");
+  assert.equal(cleanAgentTitle("[ ! ] Needs approval"), "Needs approval");
+  assert.equal(cleanAgentTitle("✋ Waiting for input"), "Waiting for input");
+  assert.equal(cleanAgentTitle("⏳ Building"), "Building");
+  assert.equal(cleanAgentTitle("  (draft) PR review  "), "(draft) PR review");
+  assert.equal(cleanAgentTitle("π - demo"), "demo");
+  assert.equal(cleanAgentTitle("Pi – repo"), "repo");
+});
+
+test("buildGlobalAgentGroups handles priority sort, bubbling, dedup, pins, and space groups", () => {
+  const spaces = [
+    {
+      id: "s1",
+      name: "Core",
+      tabs: [
+        { id: "tab1", name: "1", named: false },
+        { id: "tab2", name: "Refactor", named: true },
+      ],
+    },
+    {
+      id: "s2",
+      name: "Docs",
+      tabs: [
+        { id: "tab3", name: "2", named: false },
+        { id: "tab4", name: "Guide", named: true },
+      ],
+    },
+  ];
+  const panes = [
+    { pane: "p1", terminal: "t1", tab: "tab1", app: "pi", program: { key: "pi", name: "Pi", agent: true }, title: "⠋ Main Orchestrator" },
+    { pane: "p2", terminal: "t2", tab: "tab1", app: "pi", program: { key: "pi", name: "Pi", agent: true }, title: "Scout" },
+    { pane: "p3", terminal: "t3", tab: "tab2", app: "claude", program: { key: "claude", name: "Claude", agent: true }, title: "Claude Code" },
+    { pane: "p4", terminal: "t4", tab: "tab3", app: "pi", program: { key: "pi", name: "Pi", agent: true }, title: "~/docs" },
+    { pane: "p5", terminal: "t5", tab: "tab4", app: "codex", program: { key: "codex", name: "Codex", agent: true }, title: "Codex CLI" },
+  ];
+  const terminals = [
+    { address: "t1", state: "live", status: "working" },
+    // Grandchild error under t2 -> bubbles to t1 as blocked!
+    { address: "t2", state: "live", parent: "t1", status: "working" },
+    { address: "t2b", state: "live", parent: "t2", status: "error" },
+    // Subagent done under t3 (working) -> must NOT pull t3 out of working
+    { address: "t3", state: "live", status: "working" },
+    { address: "t3b", state: "live", parent: "t3", status: "done" },
+    // Subagent done under t4 (idle) -> must NOT promote t4 to done
+    { address: "t4", state: "live", status: "idle" },
+    { address: "t4b", state: "live", parent: "t4", status: "done" },
+    // Remote pinned agent
+    { address: "box1/t5", state: "live", status: "idle" },
+    // Dead child should be ignored
+    { address: "t3-dead", state: "exited", parent: "t3", status: "error" },
+  ];
+  const agents = [
+    { address: "t1", pane: "p1", space: "s1", space_name: "Core", tab: "tab1", app: "pi", program: { key: "pi", name: "Pi" }, status: "working", seq: 10 },
+    // Nested subagent t2 is NOT pinned, must be deduped out of top level
+    { address: "t2", pane: "p2", space: "s1", space_name: "Core", tab: "tab1", app: "pi", program: { key: "pi", name: "Pi" }, status: "working", seq: 11 },
+    { address: "t3", pane: "p3", space: "s1", space_name: "Core", tab: "tab2", app: "claude", program: { key: "claude", name: "Claude" }, status: "working", seq: 12 },
+    { address: "t4", pane: "p4", space: "s2", space_name: "Docs", tab: "tab3", app: "pi", program: { key: "pi", name: "Pi" }, status: "idle", seq: 20 },
+    { address: "box1/t5", pane: "p5", space: "s2", space_name: "Docs", tab: "tab4", app: "codex", program: { key: "codex", name: "Codex" }, status: "idle", pinned: true, seq: 5 },
+  ];
+  const changedMap = {
+    t1: { s: "working", at: 1000 },
+    t3: { s: "working", at: 2000 },
+    t4: { s: "idle", at: 500 },
+    "box1/t5": { s: "idle", at: 100 },
+  };
+
+  // Priority mode
+  const pri = buildGlobalAgentGroups({ agents, terminals, panes, spaces, sortMode: "priority", changedMap });
+  assert.deepEqual(
+    pri.ordered.map((x) => x.agent.address),
+    ["box1/t5", "t1", "t3", "t4"],
+  );
+  assert.equal(pri.summary.total, 4);
+  assert.equal(pri.summary.blocked, 1);
+  assert.equal(pri.summary.working, 1);
+  assert.equal(pri.summary.done, 0);
+  assert.equal(pri.summary.idle, 2);
+
+  const pinnedItem = pri.ordered[0];
+  assert.equal(pinnedItem.machine, "box1");
+  assert.equal(pinnedItem.isPi, false);
+  assert.equal(pinnedItem.detail, "Guide");
+
+  const t1Item = pri.ordered[1];
+  assert.equal(t1Item.isPi, true);
+  assert.equal(t1Item.liveChildCount, 2);
+  assert.equal(t1Item.activeChildCount, 2);
+  assert.equal(t1Item.blockedChildCount, 1);
+  assert.equal(t1Item.topChildStatus, "blocked");
+  assert.equal(t1Item.effectiveStatus, "blocked");
+
+  const t3Item = pri.ordered[2];
+  assert.equal(t3Item.effectiveStatus, "working");
+  assert.equal(t3Item.liveChildCount, 1);
+  assert.equal(t3Item.blockedChildCount, 0);
+  assert.equal(t3Item.topChildStatus, "idle");
+
+  const t4Item = pri.ordered[3];
+  assert.equal(t4Item.effectiveStatus, "idle");
+  assert.equal(t4Item.detail, null); // numeric tab "2" avoided
+
+  assert.deepEqual(
+    pri.groups.map((g) => g.label),
+    ["Pinned", "Needs you", "Working", "Idle"],
+  );
+
+  // Grouped-by-space mode with interleaved spaces
+  const interleavedAgents = [
+    { ...agents[0], pinned: false }, // Core
+    { ...agents[3], pinned: false }, // Docs
+    { ...agents[2], pinned: false }, // Core
+    agents[4], // Docs, pinned
+  ];
+  const grp = buildGlobalAgentGroups({
+    agents: interleavedAgents,
+    terminals,
+    panes,
+    spaces,
+    sortMode: "grouped",
+    changedMap,
+  });
+  assert.deepEqual(
+    grp.groups.map((g) => ({ label: g.label, ids: g.members.map((m) => m.agent.address) })),
+    [
+      { label: "Pinned", ids: ["box1/t5"] },
+      { label: "Core", ids: ["t1", "t3"] },
+      { label: "Docs", ids: ["t4"] },
+    ],
+  );
+  assert.deepEqual(
+    grp.ordered.map((x) => x.agent.address),
+    ["box1/t5", "t1", "t3", "t4"],
+  );
+});
+
+test("buildGlobalAgentGroups keeps pinned nested subagent at top level and guards cycles", () => {
+  const terminals = [
+    { address: "a", state: "live", parent: "b", status: "working" },
+    { address: "b", state: "live", parent: "a", status: "idle" },
+    { address: "c", state: "live", parent: "a", status: "idle" },
+  ];
+  const agents = [
+    { address: "a", status: "working", pinned: true, seq: 1 },
+    { address: "b", status: "idle", seq: 2 },
+    { address: "c", status: "idle", pinned: true, seq: 3 },
+  ];
+  const res = buildGlobalAgentGroups({ agents, terminals, sortMode: "priority" });
+  // Pinned a and c must stay at top level; cycle must not hang
+  const addrs = res.ordered.map((x) => x.agent.address);
+  assert.ok(addrs.includes("a"));
+  assert.ok(addrs.includes("c"));
+  assert.equal(addrs.includes("b"), false);
+});
+
+test("buildGlobalAgentGroups normalizes top-level error status to blocked", () => {
+  const terminals = [{ address: "err1", state: "live", status: "error" }];
+  const agents = [{ address: "err1", status: "error", seq: 1 }];
+  const res = buildGlobalAgentGroups({ agents, terminals, sortMode: "priority" });
+  assert.equal(res.ordered.length, 1);
+  assert.equal(res.ordered[0].effectiveStatus, "blocked");
+  assert.equal(res.summary.blocked, 1);
+  assert.equal(res.summary.idle, 0);
+  assert.deepEqual(res.groups.map((g) => g.label), ["Needs you"]);
+});
+
+test("buildGlobalAgentGroups retains a deterministic representative for unpinned parent cycles", () => {
+  const terminals = [
+    { address: "y", state: "live", parent: "x", status: "error" },
+    { address: "x", state: "live", parent: "y", status: "idle" },
+  ];
+  const agents = [
+    { address: "y", status: "error", seq: 2 },
+    { address: "x", status: "idle", seq: 1 },
+  ];
+  const res = buildGlobalAgentGroups({ agents, terminals, sortMode: "priority" });
+  assert.equal(res.ordered.length, 1);
+  assert.equal(res.ordered[0].agent.address, "x");
+  assert.equal(res.ordered[0].effectiveStatus, "blocked");
+  assert.equal(res.ordered[0].liveChildCount, 1);
+  assert.equal(res.summary.blocked, 1);
+});
+
+test("mergeTouchedWithSubagents normalizes missing key, numeric stats, and mark", () => {
+  const merged = mergeTouchedWithSubagents({
+    mainTouched: {
+      currentTurn: 1,
+      files: [
+        {
+          absPath: "C:\\repo\\main-no-key.js",
+          relPath: "main-no-key.js",
+          mark: "?",
+          added: "bad",
+          removed: null,
+          updatedAt: 1000,
+        },
+        {
+          relPath: "shared-no-key.js",
+          mark: "M",
+          added: 2,
+          removed: 1,
+          updatedAt: 1000,
+        },
+      ],
+    },
+    subTelemetryMap: {
+      t2: {
+        parentAddress: "t1",
+        role: { roleId: "implementer" },
+        touched: {
+          files: [
+            {
+              absPath: "C:\\repo\\sub-no-key.js",
+              relPath: "sub-no-key.js",
+              mark: "X",
+              added: undefined,
+              removed: "NaN",
+              updatedAt: 3000,
+            },
+            {
+              relPath: "shared-no-key.js",
+              mark: "D",
+              added: "3",
+              removed: 0,
+              updatedAt: 2000,
+            },
+          ],
+        },
+      },
+    },
+    orchestratorId: "t1",
+    workers: [{ address: "t2" }],
+  });
+
+  assert.equal(merged.files.length, 3);
+  const keys = merged.files.map((f) => f.key);
+  assert.equal(new Set(keys).size, 3);
+  assert.ok(keys.every((k) => typeof k === "string" && k.length > 0 && !k.includes("undefined")));
+
+  const mainFile = merged.files.find((f) => f.relPath === "main-no-key.js");
+  assert.equal(mainFile.key, "c:/repo/main-no-key.js");
+  assert.equal(mainFile.mark, "M");
+  assert.equal(mainFile.added, 0);
+  assert.equal(mainFile.removed, 0);
+
+  const subFile = merged.files.find((f) => f.relPath === "sub-no-key.js");
+  assert.equal(subFile.key, "c:/repo/sub-no-key.js");
+  assert.equal(subFile.mark, "M");
+  assert.equal(subFile.added, 0);
+  assert.equal(subFile.removed, 0);
+
+  const sharedFile = merged.files.find((f) => f.relPath === "shared-no-key.js");
+  assert.equal(sharedFile.key, "shared-no-key.js");
+  assert.equal(sharedFile.mark, "D");
+  assert.equal(sharedFile.added, 3);
+  assert.equal(sharedFile.removed, 0);
+
+  assert.deepEqual(merged.totals, { files: 3, added: 3, removed: 0 });
+});
+
+test("mergeWorkersWithLive enriches subProvider, subCost, subUpdatedAt, subTouchedFiles, and subTouchedTotals", () => {
+  const telemetry = {
+    workers: [
+      { id: "w1", role: "implementer", termName: "impl", address: "t2", status: "working", turn: 1, startedAt: 1000 },
+      { id: "w2", role: "scout", termName: "scout", address: "t4", status: "completed", turn: 1, startedAt: 1000 },
+    ],
+  };
+  const terminals = [
+    { address: "t1", state: "live", app: "pi" },
+    { address: "t2", state: "live", app: "pi", parent: "t1", status: "working" },
+    { address: "t3", state: "live", app: "pi", parent: "t1", name: "review", status: "working" },
+  ];
+  const subTelemetryMap = {
+    t2: {
+      model: { provider: "google-vertex", id: "gemini-pro", thinking: "high" },
+      context: { cost: 0.042, percent: 12, tokens: 12000, contextWindow: 100000 },
+      updatedAt: 1700000005000,
+      touched: {
+        files: [
+          {
+            absPath: "C:\\repo\\src\\a.js",
+            relPath: "src/a.js",
+            basename: "a.js",
+            displayLabel: "src/a.js",
+            added: "10",
+            removed: -3,
+            mark: "X",
+            editCount: 2,
+            netPatch: "@@ -1 +1 @@\n-old\n+new",
+            latestPatch: "+new",
+            updatedAt: 1700000004000,
+            seq: 5,
+            byWorker: true,
+            workerAddress: "t2",
+            workerRole: "implementer",
+            workerName: "impl",
+          },
+          {
+            absPath: "C:\\repo\\src\\b.js",
+            relPath: "src/b.js",
+            added: 4,
+            removed: 2,
+            mark: "N",
+          },
+        ],
+        totals: { files: 99, added: 999, removed: 999 },
+      },
+    },
+    t3: {
+      model: { provider: "anthropic", id: "claude-sonnet", thinking: "medium" },
+      context: { cost: Number.NaN, percent: 5 },
+      updatedAt: 1700000006000,
+      touched: {
+        files: [],
+        totals: { files: 2, added: 7, removed: 1 },
+      },
+    },
+  };
+
+  const merged = mergeWorkersWithLive({
+    telemetry,
+    orchestratorId: "t1",
+    terminals,
+    panes: [],
+    subTelemetryMap,
+  });
+
+  const impl = merged.find((w) => w.address === "t2");
+  assert.equal(impl.subProvider, "google-vertex");
+  assert.equal(impl.subCost, 0.042);
+  assert.equal(impl.subUpdatedAt, 1700000005000);
+  assert.equal(impl.subTouchedFiles.length, 2);
+  assert.equal(impl.subTouchedFiles[0].key, "c:/repo/src/a.js");
+  assert.equal(impl.subTouchedFiles[0].added, 10);
+  assert.equal(impl.subTouchedFiles[0].removed, 0);
+  assert.equal(impl.subTouchedFiles[0].mark, "M");
+  assert.equal(impl.subTouchedFiles[0].editCount, 2);
+  assert.equal(impl.subTouchedFiles[0].netPatch, "@@ -1 +1 @@\n-old\n+new");
+  assert.equal(impl.subTouchedFiles[0].latestPatch, "+new");
+  assert.equal(impl.subTouchedFiles[0].basename, "a.js");
+  assert.equal(impl.subTouchedFiles[0].displayLabel, "src/a.js");
+  assert.equal(impl.subTouchedFiles[0].seq, 5);
+  assert.equal(impl.subTouchedFiles[0].workerAddress, "t2");
+  assert.deepEqual(impl.subTouchedTotals, { files: 2, added: 14, removed: 2 });
+
+  const child = merged.find((w) => w.address === "t3");
+  assert.equal(child.syntheticChild, true);
+  assert.equal(child.subProvider, "anthropic");
+  assert.equal(child.subCost, null);
+  assert.equal(child.subUpdatedAt, 1700000006000);
+  assert.deepEqual(child.subTouchedFiles, []);
+  assert.deepEqual(child.subTouchedTotals, { files: 2, added: 7, removed: 1 });
+
+  const settled = merged.find((w) => w.address === "t4");
+  assert.equal(settled.subProvider, null);
+  assert.equal(settled.subCost, null);
+  assert.equal(settled.subUpdatedAt, null);
+  assert.deepEqual(settled.subTouchedFiles, []);
+  assert.deepEqual(settled.subTouchedTotals, { files: 0, added: 0, removed: 0 });
+});
+
+test("collectWorkerFiles handles priority, fallback to worker.subTouchedFiles and mainTouched, dedup, sorting, and empty case", () => {
+  assert.deepEqual(collectWorkerFiles({}), {
+    files: [],
+    totals: { files: 0, added: 0, removed: 0 },
+  });
+
+  // subTelemetry takes priority over worker.subTouchedFiles; ties broken by non-empty netPatch; max editCount preserved
+  const r1 = collectWorkerFiles({
+    worker: {
+      address: "t2",
+      subTouchedFiles: [
+        { key: "c:/repo/stale.js", relPath: "stale.js", added: 99, removed: 0, updatedAt: 9000 },
+      ],
+    },
+    subTelemetry: {
+      touched: {
+        files: [
+          {
+            absPath: "C:\\repo\\a.js",
+            relPath: "a.js",
+            added: 5,
+            removed: 1,
+            mark: "M",
+            editCount: 2,
+            netPatch: "",
+            updatedAt: 2000,
+            seq: 1,
+          },
+          {
+            absPath: "C:\\repo\\b.js",
+            relPath: "b.js",
+            added: 3,
+            removed: 0,
+            mark: "N",
+            editCount: 1,
+            updatedAt: 3000,
+            seq: 2,
+          },
+          {
+            absPath: "C:\\repo\\c.js",
+            relPath: "c.js",
+            added: 1,
+            removed: 1,
+            mark: "?",
+            editCount: 1,
+            updatedAt: 3000,
+            seq: 2,
+          },
+        ],
+      },
+    },
+    mainTouched: {
+      files: [
+        // Same key and same updatedAt as a.js, but has non-empty netPatch & higher editCount -> wins patch & editCount
+        {
+          key: "c:/repo/a.js",
+          relPath: "a.js",
+          added: 6,
+          removed: 2,
+          mark: "M",
+          editCount: 4,
+          netPatch: "@@ -1 +1 @@\n+x",
+          updatedAt: 2000,
+          seq: 1,
+          workerAddress: "t2",
+        },
+        // Same key as b.js, older updatedAt -> keeps b.js stats but preserves max editCount (5)
+        {
+          key: "c:/repo/b.js",
+          relPath: "b.js",
+          added: 1,
+          removed: 1,
+          mark: "M",
+          editCount: 5,
+          updatedAt: 1000,
+          seq: 1,
+          workerAddress: "t2",
+        },
+        // Attributed only in mainTouched to t2
+        {
+          key: "c:/repo/d.js",
+          relPath: "d.js",
+          added: 8,
+          removed: 3,
+          mark: "D",
+          editCount: 1,
+          updatedAt: 4000,
+          seq: 1,
+          workerAddress: "t2",
+        },
+        // Belongs to another worker -> excluded
+        {
+          key: "c:/repo/other.js",
+          relPath: "other.js",
+          added: 50,
+          removed: 50,
+          updatedAt: 9999,
+          workerAddress: "t9",
+        },
+      ],
+    },
+  });
+
+  assert.deepEqual(
+    r1.files.map((f) => f.relPath),
+    ["d.js", "b.js", "c.js", "a.js"],
+  );
+  assert.deepEqual(r1.totals, { files: 4, added: 18, removed: 6 });
+
+  const fileA = r1.files.find((f) => f.relPath === "a.js");
+  assert.equal(fileA.netPatch, "@@ -1 +1 @@\n+x");
+  assert.equal(fileA.added, 6);
+  assert.equal(fileA.removed, 2);
+  assert.equal(fileA.editCount, 4);
+
+  const fileB = r1.files.find((f) => f.relPath === "b.js");
+  assert.equal(fileB.added, 3);
+  assert.equal(fileB.removed, 0);
+  assert.equal(fileB.editCount, 5);
+
+  const fileC = r1.files.find((f) => f.relPath === "c.js");
+  assert.equal(fileC.mark, "M");
+
+  // When subTelemetry is not passed, falls back to worker.subTouchedFiles
+  const r2 = collectWorkerFiles({
+    worker: {
+      address: "t2",
+      subTouchedFiles: [
+        { absPath: "C:\\repo\\cached.js", relPath: "cached.js", added: 2, removed: 1, updatedAt: 1000 },
+      ],
+    },
+  });
+  assert.deepEqual(r2.files.map((f) => f.relPath), ["cached.js"]);
+  assert.deepEqual(r2.totals, { files: 1, added: 2, removed: 1 });
+});
+
+test("computeTelemetryFreshness formats labels and marks stale only when working and >=60s", () => {
+  const now = 10_000_000;
+  assert.deepEqual(computeTelemetryFreshness(null, "working", now), { ageMs: null, label: "", stale: false });
+  assert.deepEqual(computeTelemetryFreshness(0, "working", now), { ageMs: null, label: "", stale: false });
+  assert.deepEqual(computeTelemetryFreshness(Number.NaN, "working", now), { ageMs: null, label: "", stale: false });
+  assert.deepEqual(computeTelemetryFreshness(now + 5000, "working", now), { ageMs: 0, label: "now", stale: false });
+  assert.deepEqual(computeTelemetryFreshness(now - 4999, "working", now), { ageMs: 4999, label: "now", stale: false });
+  assert.deepEqual(computeTelemetryFreshness(now - 5000, "working", now), { ageMs: 5000, label: "5s", stale: false });
+  assert.deepEqual(computeTelemetryFreshness(now - 59_999, "working", now), { ageMs: 59_999, label: "59s", stale: false });
+  assert.deepEqual(computeTelemetryFreshness(now - 60_000, "working", now), { ageMs: 60_000, label: "1m", stale: true });
+  assert.deepEqual(computeTelemetryFreshness(now - 60_000, "completed", now), { ageMs: 60_000, label: "1m", stale: false });
+  assert.deepEqual(computeTelemetryFreshness(now - 7_200_000, "working", now), { ageMs: 7_200_000, label: "2h", stale: true });
+});
+
+test("computeDiffRatio handles zero, add-only, remove-only, mixed clamping, and segments bounds", () => {
+  assert.deepEqual(computeDiffRatio(0, 0), {
+    addedSegs: 0,
+    removedSegs: 0,
+    neutralSegs: 5,
+    addPct: 0,
+    remPct: 0,
+    total: 0,
+  });
+  assert.deepEqual(computeDiffRatio(-5, Number.NaN, 0), {
+    addedSegs: 0,
+    removedSegs: 0,
+    neutralSegs: 1,
+    addPct: 0,
+    remPct: 0,
+    total: 0,
+  });
+  assert.deepEqual(computeDiffRatio(10, 0, 5), {
+    addedSegs: 5,
+    removedSegs: 0,
+    neutralSegs: 0,
+    addPct: 100,
+    remPct: 0,
+    total: 10,
+  });
+  assert.deepEqual(computeDiffRatio(0, 8, 5), {
+    addedSegs: 0,
+    removedSegs: 5,
+    neutralSegs: 0,
+    addPct: 0,
+    remPct: 100,
+    total: 8,
+  });
+  // Mixed with extreme ratio still clamps to at least 1 segment each
+  const heavyAdd = computeDiffRatio(99, 1, 5);
+  assert.equal(heavyAdd.addedSegs, 4);
+  assert.equal(heavyAdd.removedSegs, 1);
+  assert.equal(heavyAdd.neutralSegs, 0);
+  assert.equal(heavyAdd.addPct, 99);
+  assert.equal(heavyAdd.remPct, 1);
+  assert.equal(heavyAdd.total, 100);
+
+  const heavyRem = computeDiffRatio(1, 99, 5);
+  assert.equal(heavyRem.addedSegs, 1);
+  assert.equal(heavyRem.removedSegs, 4);
+  assert.equal(heavyRem.neutralSegs, 0);
+
+  const balanced = computeDiffRatio(3, 2, 5);
+  assert.equal(balanced.addedSegs, 3);
+  assert.equal(balanced.removedSegs, 2);
+});
+
+test("buildWorkerTimeline handles empty, single, multi-worker spans, live workers, and 4% min width", () => {
+  assert.deepEqual(buildWorkerTimeline([], 10_000), { items: [], minStart: 0, maxEnd: 0, spanMs: 0 });
+  assert.deepEqual(buildWorkerTimeline([{ id: "bad", startedAt: 0 }], 10_000), {
+    items: [],
+    minStart: 0,
+    maxEnd: 0,
+    spanMs: 0,
+  });
+
+  // Single worker with zero duration clamps spanMs to 1000 and widthPct to 4%
+  const single = buildWorkerTimeline([{ id: "s1", role: "scout", startedAt: 5000, status: "completed" }], 6000);
+  assert.equal(single.items.length, 1);
+  assert.equal(single.minStart, 5000);
+  assert.equal(single.maxEnd, 5000);
+  assert.equal(single.spanMs, 1000);
+  assert.equal(single.items[0].leftPct, 0);
+  assert.equal(single.items[0].widthPct, 4);
+
+  // Multi-worker timeline sorted chronologically, live worker extending to now, tiny bar clamped to 4%
+  const now = 101_000;
+  const multi = buildWorkerTimeline(
+    [
+      { id: "late", role: "reviewer", startedAt: 100_000, durationMs: 100, status: "completed" },
+      { id: "live", role: "implementer", address: "t2", startedAt: 51_000, status: "working" },
+      { id: "first", role: "scout", termName: "scout-1", startedAt: 1_000, finishedAt: 21_000, status: "completed" },
+      { id: "ignored", startedAt: null },
+    ],
+    now,
+  );
+  assert.equal(multi.minStart, 1_000);
+  assert.equal(multi.maxEnd, 101_000);
+  assert.equal(multi.spanMs, 100_000);
+  assert.deepEqual(
+    multi.items.map((x) => x.id),
+    ["first", "live", "late"],
+  );
+  assert.equal(multi.items[0].leftPct, 0);
+  assert.equal(multi.items[0].widthPct, 20);
+  assert.equal(multi.items[0].durationMs, 20_000);
+  assert.equal(multi.items[1].leftPct, 50);
+  assert.equal(multi.items[1].widthPct, 50);
+  assert.equal(multi.items[1].endAt, now);
+  assert.equal(multi.items[2].leftPct, 96); // clamped to <= 96
+  assert.equal(multi.items[2].widthPct, 4); // clamped to >= 4 and <= 100 - leftPct
+});
+
+test("formatClockTime, formatPathTail, and sampleArcPoints", () => {
+  assert.equal(formatClockTime(null), "");
+  assert.equal(formatClockTime(0), "");
+  assert.equal(formatClockTime(Number.NaN), "");
+  const ts = new Date(2025, 0, 2, 9, 5, 7).getTime();
+  assert.equal(formatClockTime(ts), "09:05:07");
+
+  assert.deepEqual(formatPathTail(""), { name: "", shortPath: "", fullPath: "" });
+  assert.deepEqual(formatPathTail("C:\\Users\\demo"), {
+    name: "demo",
+    shortPath: "Users/demo",
+    fullPath: "C:\\Users\\demo",
+  });
+  assert.deepEqual(formatPathTail("C:\\Users\\demo\\proj\\", 3), {
+    name: "proj",
+    shortPath: "Users/demo/proj",
+    fullPath: "C:\\Users\\demo\\proj\\",
+  });
+  assert.deepEqual(formatPathTail("/home/alice/repo/"), {
+    name: "repo",
+    shortPath: "alice/repo",
+    fullPath: "/home/alice/repo/",
+  });
+  assert.deepEqual(formatPathTail("/"), { name: "/", shortPath: "/", fullPath: "/" });
+  assert.deepEqual(formatPathTail("C:\\"), { name: "C:/", shortPath: "C:/", fullPath: "C:\\" });
+
+  assert.deepEqual(sampleArcPoints({ cx: 10, cy: 10, radius: 5, sweepDeg: 0 }), []);
+  assert.deepEqual(sampleArcPoints({ cx: 10, cy: 10, radius: 0, sweepDeg: 180 }), []);
+
+  const q = sampleArcPoints({ cx: 0, cy: 0, radius: 10, startDeg: -90, sweepDeg: 90, steps: 28 });
+  assert.equal(q.length, Math.max(2, Math.round((90 / 360) * 28)) + 1);
+  assert.ok(Math.abs(q[0][0] - 0) < 1e-9);
+  assert.ok(Math.abs(q[0][1] - -10) < 1e-9);
+  assert.ok(Math.abs(q.at(-1)[0] - 10) < 1e-9);
+  assert.ok(Math.abs(q.at(-1)[1] - 0) < 1e-9);
+
+  const full = sampleArcPoints({ cx: 5, cy: 5, radius: 10, startDeg: 0, sweepDeg: 400, steps: 16 });
+  assert.equal(full.length, 17);
+  assert.ok(Math.abs(full[0][0] - 15) < 1e-9);
+  assert.ok(Math.abs(full[0][1] - 5) < 1e-9);
+  assert.ok(Math.abs(full.at(-1)[0] - 15) < 1e-9);
+  assert.ok(Math.abs(full.at(-1)[1] - 5) < 1e-9);
+});
+
+test("mergeWorkersWithLive attributes live reused singleton terminal only to the active/newest owner", () => {
+  const telemetry = {
+    workers: [
+      {
+        id: "run-new",
+        role: "implementer",
+        termName: "impl",
+        address: "t7",
+        reused: true,
+        status: "working",
+        turn: 1,
+        startedAt: 5000,
+        finishedAt: null,
+        durationMs: null,
+        reportText: "",
+      },
+      {
+        id: "run-old",
+        role: "implementer",
+        termName: "impl",
+        address: "t7",
+        reused: false,
+        status: "completed",
+        turn: 3,
+        startedAt: 1000,
+        finishedAt: 3000,
+        durationMs: 2000,
+        reportText: "first run report",
+      },
+      {
+        id: "run-oldest",
+        role: "implementer",
+        termName: "impl",
+        address: "t7",
+        reused: false,
+        status: "error",
+        turn: 2,
+        startedAt: 500,
+        finishedAt: 900,
+        durationMs: 400,
+        reportText: "failed early run",
+      },
+    ],
+  };
+  const terminals = [
+    { address: "t1", state: "live", app: "pi" },
+    { address: "t7", state: "live", app: "pi", parent: "t1", status: "blocked" },
+  ];
+  const panes = [{ pane: "p7", terminal: "t7" }];
+  const subTelemetryMap = {
+    t7: {
+      isSubagent: true,
+      turns: 6,
+      context: { percent: 25, tokens: 25000, contextWindow: 100000, cost: 0.12 },
+      model: { provider: "google-vertex", id: "gemini-new", thinking: "high" },
+      status: "working",
+      updatedAt: 9999,
+      touched: {
+        files: [{ absPath: "C:\\repo\\new.js", relPath: "new.js", added: 3, removed: 0, mark: "M" }],
+      },
+    },
+  };
+
+  const merged = mergeWorkersWithLive({ telemetry, orchestratorId: "t1", terminals, panes, subTelemetryMap });
+  assert.equal(merged.length, 3);
+
+  const newest = merged.find((w) => w.id === "run-new");
+  assert.equal(newest.isLive, true);
+  assert.equal(newest.livePane, true);
+  assert.equal(newest.liveStatus, "blocked");
+  assert.equal(newest.status, "blocked");
+  assert.equal(newest.turn, 6);
+  assert.equal(newest.subModel, "gemini-new");
+  assert.equal(newest.subTouchedTotals.files, 1);
+
+  const old = merged.find((w) => w.id === "run-old");
+  assert.equal(old.isLive, false);
+  assert.equal(old.livePane, false);
+  assert.equal(old.liveStatus, null);
+  assert.equal(old.status, "completed");
+  assert.equal(old.turn, 3);
+  assert.equal(old.durationMs, 2000);
+  assert.equal(old.reportText, "first run report");
+  assert.equal(old.subModel, null);
+  assert.equal(old.subCost, null);
+  assert.equal(old.subTouchedTotals.files, 0);
+
+  const oldest = merged.find((w) => w.id === "run-oldest");
+  assert.equal(oldest.isLive, false);
+  assert.equal(oldest.livePane, false);
+  assert.equal(oldest.liveStatus, null);
+  assert.equal(oldest.status, "error");
+  assert.equal(oldest.turn, 2);
+  assert.equal(oldest.durationMs, 400);
+  assert.equal(oldest.reportText, "failed early run");
+  assert.equal(oldest.subModel, null);
+
+  // When no record is active, owner is chosen by highest startedAt (tie-break by finishedAt desc)
+  const settledOnly = mergeWorkersWithLive({
+    telemetry: {
+      workers: [
+        { id: "s-old", address: "t8", status: "completed", startedAt: 1000, finishedAt: 2000, turn: 1 },
+        { id: "s-mid", address: "t8", status: "completed", startedAt: 3000, finishedAt: 4000, turn: 2 },
+        { id: "s-tie-new", address: "t8", status: "completed", startedAt: 3000, finishedAt: 5000, turn: 3 },
+      ],
+    },
+    orchestratorId: "t1",
+    terminals: [{ address: "t8", state: "live", app: "pi", parent: "t1", status: "working" }],
+    panes: [{ pane: "p8", terminal: "t8" }],
+    subTelemetryMap: {},
+  });
+  assert.equal(settledOnly.find((w) => w.id === "s-tie-new").isLive, true);
+  assert.equal(settledOnly.find((w) => w.id === "s-tie-new").status, "working");
+  assert.equal(settledOnly.find((w) => w.id === "s-mid").isLive, false);
+  assert.equal(settledOnly.find((w) => w.id === "s-mid").status, "completed");
+  assert.equal(settledOnly.find((w) => w.id === "s-old").isLive, false);
+  assert.equal(settledOnly.find((w) => w.id === "s-old").status, "completed");
+});
+
+test("collectWorkerFiles preserves non-empty netPatch and latestPatch when newer entry has empty patch", () => {
+  const res = collectWorkerFiles({
+    worker: { address: "t2" },
+    subTelemetry: {
+      touched: {
+        files: [
+          {
+            key: "c:/repo/file.js",
+            relPath: "file.js",
+            added: 2,
+            removed: 1,
+            mark: "M",
+            editCount: 1,
+            netPatch: "@@ -1 +1 @@\n-old\n+new",
+            latestPatch: "@@ -1 +1 @@\n-v1\n+v2",
+            updatedAt: 1000,
+          },
+        ],
+      },
+    },
+    mainTouched: {
+      files: [
+        {
+          key: "c:/repo/file.js",
+          relPath: "file.js",
+          added: 5,
+          removed: 2,
+          mark: "M",
+          editCount: 2,
+          netPatch: "",
+          latestPatch: "   ",
+          updatedAt: 2000,
+          workerAddress: "t2",
+        },
+      ],
+    },
+  });
+
+  assert.equal(res.files.length, 1);
+  assert.equal(res.files[0].added, 5);
+  assert.equal(res.files[0].removed, 2);
+  assert.equal(res.files[0].editCount, 2);
+  assert.equal(res.files[0].netPatch, "@@ -1 +1 @@\n-old\n+new");
+  assert.equal(res.files[0].latestPatch, "@@ -1 +1 @@\n-v1\n+v2");
+});
+
+test("computeSessionCostRollup sums main cost and deduplicated subagent costs", () => {
+  const workers = [
+    { id: "w1", address: "t2", subCost: 0.5 },
+    // Reused singleton terminal sharing address t2: must not double-count
+    { id: "w2", address: "t2", subCost: 0.5 },
+    // Higher cumulative cost on same address wins
+    { id: "w3", address: "t3", subCost: 0.25 },
+    { id: "w4", address: "t3", subCost: 0.75 },
+    // Fallback to subTelemetryMap when worker.subCost is null
+    { id: "w5", address: "t4", subCost: null },
+    // Worker without address uses id key
+    { id: "w6", address: null, subCost: 0.1 },
+    // Invalid costs are ignored
+    { id: "w7", address: "t5", subCost: Number.NaN },
+  ];
+  const subTelemetryMap = {
+    t4: { context: { cost: 0.4 } },
+    // Unrelated orphaned entry not in workers must not be included
+    t99: { context: { cost: 99 } },
+  };
+
+  const r = computeSessionCostRollup(10.5, workers, subTelemetryMap);
+  assert.equal(r.mainCost, 10.5);
+  assert.equal(r.subCount, 4);
+  assert.ok(Math.abs(r.subCost - 1.75) < 1e-9);
+  assert.ok(Math.abs(r.totalCost - 12.25) < 1e-9);
+
+  // Handles missing main cost and empty workers
+  const empty = computeSessionCostRollup(null, [], {});
+  assert.equal(empty.mainCost, null);
+  assert.equal(empty.subCount, 0);
+  assert.equal(empty.subCost, 0);
+  assert.equal(empty.totalCost, null);
+
+  // Handles subagent-only cost when main cost is missing
+  const subOnly = computeSessionCostRollup(undefined, [{ id: "w1", address: "t2", subCost: 0.3 }], {});
+  assert.equal(subOnly.mainCost, null);
+  assert.equal(subOnly.subCount, 1);
+  assert.ok(Math.abs(subOnly.totalCost - 0.3) < 1e-9);
+});

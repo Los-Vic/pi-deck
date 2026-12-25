@@ -1,0 +1,10 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Pi Deck: Refresh",
+      "command": "pi-deck.refresh",
+      "words": "pi deck harness workers touched context"
+    }
+  ]
+}

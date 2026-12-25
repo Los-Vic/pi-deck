@@ -1,0 +1,15 @@
+{
+  "id": "deck",
+  "type": "block",
+  "content": {
+    "mod": "pi-deck",
+    "props": {
+      "bare": true,
+      "sidebar": true
+    }
+  },
+  "size": {
+    "weight": 3
+  },
+  "min": 180
+}
