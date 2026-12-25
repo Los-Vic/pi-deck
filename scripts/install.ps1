@@ -15,11 +15,22 @@ New-Item -ItemType Directory -Force -Path $PiExtDir | Out-Null
 function Install-Dir {
   param([string]$Src, [string]$Dst)
   if (Test-Path $Dst) {
-    Remove-Item -Recurse -Force $Dst
+    $item = Get-Item -LiteralPath $Dst -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      # Remove link only without traversing into target directory
+      [System.IO.Directory]::Delete($Dst)
+    } else {
+      Remove-Item -Recurse -Force -LiteralPath $Dst
+    }
   }
   if ($Link) {
-    New-Item -ItemType SymbolicLink -Path $Dst -Target $Src | Out-Null
-    Write-Host "Linked: $Dst -> $Src"
+    try {
+      New-Item -ItemType SymbolicLink -Path $Dst -Target $Src -ErrorAction Stop | Out-Null
+      Write-Host "Linked (symlink): $Dst -> $Src"
+    } catch {
+      New-Item -ItemType Junction -Path $Dst -Target $Src -ErrorAction Stop | Out-Null
+      Write-Host "Linked (junction): $Dst -> $Src"
+    }
   } else {
     Copy-Item -Recurse -Force -Path $Src -Destination $Dst
     Write-Host "Copied: $Src -> $Dst"
