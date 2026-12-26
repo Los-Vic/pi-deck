@@ -29,6 +29,12 @@ const {
   buildGlobalAgentGroups,
   applyDetailToWorker,
   applyDetailToFiles,
+  formatTokPerSec,
+  formatTtft,
+  computeContextTone,
+  cockpitPhaseMeta,
+  splitMetricParts,
+  buildOscilloscopeSeries,
 } = await import(modelUrl);
 
 test("safeTerminalFileId sanitizes unsafe filename chars", () => {
@@ -1356,4 +1362,59 @@ test("applyDetailToWorker and applyDetailToFiles hydrate split detail snapshots 
   assert.equal(hydratedFiles[0].latestPatch, "@@ -1 +1 @@\n+latest");
   assert.equal(hydratedFiles[1].netPatch, "+keep");
   assert.equal(hydratedFiles[1].latestPatch, "+keep-latest");
+});
+
+test("cockpit formatting and phase helpers handle live phases, thresholds, and missing values", () => {
+  assert.equal(formatTokPerSec(null), "—");
+  assert.equal(formatTokPerSec(0), "—");
+  assert.equal(formatTokPerSec(6.44), "6.4/s");
+  assert.equal(formatTokPerSec(68.7), "69/s");
+
+  assert.equal(formatTtft(null), "—");
+  assert.equal(formatTtft(420), "420ms");
+  assert.equal(formatTtft(1340), "1.3s");
+  assert.equal(formatTtft(12400), "12s");
+
+  assert.equal(computeContextTone(30), "accent");
+  assert.equal(computeContextTone(65), "working");
+  assert.equal(computeContextTone(85), "blocked");
+
+  assert.deepEqual(cockpitPhaseMeta(null, false, 0), { key: "idle", label: "IDLE", colorKey: "dim" });
+  assert.deepEqual(cockpitPhaseMeta(null, false, 2), {
+    key: "waiting_sub",
+    label: "WAIT SUB · 2",
+    colorKey: "accent",
+  });
+  assert.deepEqual(cockpitPhaseMeta({ phase: "streaming" }, true, 0), {
+    key: "streaming",
+    label: "STREAM",
+    colorKey: "working",
+  });
+  assert.deepEqual(cockpitPhaseMeta({ phase: "tool", activeTool: { name: "bash" } }, true, 0), {
+    key: "tool",
+    label: "TOOL · bash",
+    colorKey: "working",
+  });
+
+  assert.deepEqual(splitMetricParts("speed", null), { num: "—", unit: "" });
+  assert.deepEqual(splitMetricParts("speed", 339.4), { num: "339", unit: "tok/s" });
+  assert.deepEqual(splitMetricParts("ttft", 420), { num: "420", unit: "ms" });
+  assert.deepEqual(splitMetricParts("ttft", 4410), { num: "4.4", unit: "s" });
+  assert.deepEqual(splitMetricParts("pct", 98.7), { num: "99", unit: "%" });
+
+  const oscEmpty = buildOscilloscopeSeries([], null);
+  assert.equal(oscEmpty.hasSignal, false);
+  assert.equal(oscEmpty.peak, null);
+  assert.equal(oscEmpty.normalized.length, 6);
+
+  const oscSingle = buildOscilloscopeSeries([200], null);
+  assert.equal(oscSingle.hasSignal, true);
+  assert.equal(oscSingle.peak, 200);
+  assert.equal(oscSingle.normalized.length, 5);
+  assert.equal(oscSingle.normalized[4], 1);
+
+  const oscMulti = buildOscilloscopeSeries([100, 300, 150], 400);
+  assert.equal(oscMulti.hasSignal, true);
+  assert.equal(oscMulti.peak, 400);
+  assert.equal(oscMulti.normalized.length, 4);
 });

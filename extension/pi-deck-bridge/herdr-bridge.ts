@@ -66,6 +66,29 @@ export interface TelemetryDetailSnapshot {
   touched: Record<string, TouchedFileDetailPayload>;
 }
 
+export type CockpitPhase = "idle" | "thinking" | "streaming" | "tool" | "waiting_sub";
+
+export interface CockpitActiveTool {
+  name: string;
+  target: string | null;
+  startedAt: number;
+}
+
+export interface TelemetryCockpitMetrics {
+  phase: CockpitPhase;
+  phaseStartedAt: number | null;
+  turnStartedAt: number | null;
+  tokPerSec: number | null;
+  tokPerSecLive: boolean;
+  ttftMs: number | null;
+  cacheHitPct: number | null;
+  sessionCacheHitPct: number | null;
+  toolCalls: number;
+  toolErrors: number;
+  activeTool: CockpitActiveTool | null;
+  speedHistory: number[];
+}
+
 export interface MainTelemetrySnapshot {
   version: 1;
   terminalId: string;
@@ -82,6 +105,7 @@ export interface MainTelemetrySnapshot {
   model: TelemetryModelInfo | null;
   context: TelemetryContextInfo;
   turns: number;
+  cockpit?: TelemetryCockpitMetrics;
   tierBar: { items: TierCommandView[]; isCustomModel: boolean };
   configuredRoles: string[];
   workers: Array<

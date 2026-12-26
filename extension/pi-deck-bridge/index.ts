@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { HARNESS_ENTRY_TYPE, HarnessStore } from "./harness-store.ts";
 import {
@@ -9,6 +10,9 @@ import {
   TELEMETRY_VERSION,
   writeSubagentTouchedSpool,
   type BridgeCommand,
+  type CockpitActiveTool,
+  type CockpitPhase,
+  type TelemetryCockpitMetrics,
   type TelemetrySnapshot,
 } from "./herdr-bridge.ts";
 import {
@@ -20,6 +24,52 @@ import {
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 const VALID_THINKING = new Set<string>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const HC_POLL_INTERVAL_MS = 1800;
+const STREAM_PUBLISH_THROTTLE_MS = 450;
+const MAX_SPEED_HISTORY = 10;
+
+function extractToolTarget(toolName: string, args: unknown): string | null {
+  if (!args || typeof args !== "object") return null;
+  const a = args as Record<string, unknown>;
+  if (typeof a.path === "string" && a.path.trim()) {
+    return path.basename(a.path.trim()) || a.path.trim().slice(0, 32);
+  }
+  if (typeof a.command === "string" && a.command.trim()) {
+    const firstLine = a.command.trim().split(/\r?\n/)[0].trim();
+    return firstLine.length > 36 ? `${firstLine.slice(0, 35)}…` : firstLine;
+  }
+  if (toolName === "herdr_dispatch") {
+    if (Array.isArray(a.workers) && a.workers.length > 0) {
+      return `${a.workers.length} workers`;
+    }
+    if (typeof a.role === "string" && a.role.trim()) return a.role.trim();
+  }
+  if (typeof a.query === "string" && a.query.trim()) {
+    const q = a.query.trim();
+    return q.length > 32 ? `${q.slice(0, 31)}…` : q;
+  }
+  if (typeof a.url === "string" && a.url.trim()) {
+    const u = a.url.trim();
+    return u.length > 32 ? `${u.slice(0, 31)}…` : u;
+  }
+  return null;
+}
+
+function computeCacheHitPct(usage: unknown): { pct: number | null; cacheRead: number; promptTotal: number } {
+  if (!usage || typeof usage !== "object") return { pct: null, cacheRead: 0, promptTotal: 0 };
+  const u = usage as { input?: unknown; cacheRead?: unknown; cacheWrite?: unknown };
+  const input = typeof u.input === "number" && Number.isFinite(u.input) && u.input > 0 ? u.input : 0;
+  const cacheRead =
+    typeof u.cacheRead === "number" && Number.isFinite(u.cacheRead) && u.cacheRead > 0 ? u.cacheRead : 0;
+  const cacheWrite =
+    typeof u.cacheWrite === "number" && Number.isFinite(u.cacheWrite) && u.cacheWrite > 0 ? u.cacheWrite : 0;
+  const promptTotal = input + cacheRead + cacheWrite;
+  if (promptTotal <= 0) return { pct: null, cacheRead: 0, promptTotal: 0 };
+  return {
+    pct: Math.max(0, Math.min(100, Math.round((cacheRead / promptTotal) * 100))),
+    cacheRead,
+    promptTotal,
+  };
+}
 
 function extractMessageText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -52,6 +102,110 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   let currentCtx: ExtensionContext | undefined;
   let hcPollTimer: ReturnType<typeof setInterval> | undefined;
   let herdrBridge: HerdrBridge | undefined;
+
+  const cockpit = {
+    phase: "idle" as CockpitPhase,
+    phaseStartedAt: null as number | null,
+    turnStartedAt: null as number | null,
+    streamRequestAt: null as number | null,
+    firstTokenAt: null as number | null,
+    streamChars: 0,
+    tokPerSec: null as number | null,
+    tokPerSecLive: false,
+    ttftMs: null as number | null,
+    cacheHitPct: null as number | null,
+    sessionCacheRead: 0,
+    sessionPromptTotal: 0,
+    toolCalls: 0,
+    toolErrors: 0,
+    activeTools: new Map<string, CockpitActiveTool>(),
+    speedHistory: [] as number[],
+    lastStreamPublishAt: 0,
+  };
+
+  const setCockpitPhase = (nextPhase: CockpitPhase, now = Date.now()): boolean => {
+    if (cockpit.phase === nextPhase) return false;
+    cockpit.phase = nextPhase;
+    cockpit.phaseStartedAt = nextPhase === "idle" ? null : now;
+    return true;
+  };
+
+  const resetCockpit = (): void => {
+    cockpit.phase = "idle";
+    cockpit.phaseStartedAt = null;
+    cockpit.turnStartedAt = null;
+    cockpit.streamRequestAt = null;
+    cockpit.firstTokenAt = null;
+    cockpit.streamChars = 0;
+    cockpit.tokPerSec = null;
+    cockpit.tokPerSecLive = false;
+    cockpit.ttftMs = null;
+    cockpit.cacheHitPct = null;
+    cockpit.sessionCacheRead = 0;
+    cockpit.sessionPromptTotal = 0;
+    cockpit.toolCalls = 0;
+    cockpit.toolErrors = 0;
+    cockpit.activeTools.clear();
+    cockpit.speedHistory = [];
+    cockpit.lastStreamPublishAt = 0;
+  };
+
+  const restoreCockpitFromBranch = (branch: readonly unknown[]): void => {
+    resetCockpit();
+    for (const raw of branch) {
+      if (!raw || typeof raw !== "object") continue;
+      const entry = raw as { type?: unknown; message?: unknown; usage?: unknown };
+      if (entry.type === "message" && entry.message && typeof entry.message === "object") {
+        const msg = entry.message as { role?: unknown; usage?: unknown; isError?: unknown };
+        if (msg.role === "assistant" && msg.usage) {
+          const { pct, cacheRead, promptTotal } = computeCacheHitPct(msg.usage);
+          if (promptTotal > 0) {
+            cockpit.sessionCacheRead += cacheRead;
+            cockpit.sessionPromptTotal += promptTotal;
+            cockpit.cacheHitPct = pct;
+          }
+        } else if (msg.role === "toolResult") {
+          cockpit.toolCalls += 1;
+          if (msg.isError === true) cockpit.toolErrors += 1;
+        }
+      } else if (entry.type === "usage" && entry.usage) {
+        const { pct, cacheRead, promptTotal } = computeCacheHitPct(entry.usage);
+        if (promptTotal > 0) {
+          cockpit.sessionCacheRead += cacheRead;
+          cockpit.sessionPromptTotal += promptTotal;
+          cockpit.cacheHitPct = pct;
+        }
+      }
+    }
+  };
+
+  const buildCockpitMetrics = (): TelemetryCockpitMetrics => {
+    let activeTool: CockpitActiveTool | null = null;
+    for (const tool of cockpit.activeTools.values()) {
+      activeTool = tool;
+    }
+    const sessionCacheHitPct =
+      cockpit.sessionPromptTotal > 0
+        ? Math.max(
+            0,
+            Math.min(100, Math.round((cockpit.sessionCacheRead / cockpit.sessionPromptTotal) * 100)),
+          )
+        : null;
+    return {
+      phase: cockpit.phase,
+      phaseStartedAt: cockpit.phaseStartedAt,
+      turnStartedAt: cockpit.turnStartedAt,
+      tokPerSec: cockpit.tokPerSec,
+      tokPerSecLive: cockpit.tokPerSecLive,
+      ttftMs: cockpit.ttftMs,
+      cacheHitPct: cockpit.cacheHitPct,
+      sessionCacheHitPct,
+      toolCalls: cockpit.toolCalls,
+      toolErrors: cockpit.toolErrors,
+      activeTool,
+      speedHistory: cockpit.speedHistory.slice(-MAX_SPEED_HISTORY),
+    };
+  };
 
   const liveContext = (): ExtensionContext | undefined => {
     const ctx = currentCtx;
@@ -191,6 +345,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       model,
       context,
       turns: harnessStore.selfTurns,
+      cockpit: buildCockpitMetrics(),
       tierBar,
       configuredRoles: Object.keys(cfg.roles),
       workers,
@@ -383,6 +538,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     const branch = ctx.sessionManager.getBranch();
     touchedStore.restoreFromBranch(branch, ctx.cwd);
     harnessStore.restoreFromBranch(branch, ctx.cwd, trusted);
+    restoreCockpitFromBranch(branch);
     ensureHerdrBridge();
     herdrBridge?.publishNow();
 
@@ -402,25 +558,131 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   pi.on("agent_start", (_event, ctx) => {
     currentCtx = ctx;
     isWorking = true;
+    if (!isSubagent) {
+      const now = Date.now();
+      cockpit.turnStartedAt = now;
+      cockpit.streamRequestAt = now;
+      cockpit.firstTokenAt = null;
+      cockpit.streamChars = 0;
+      cockpit.tokPerSecLive = false;
+      setCockpitPhase("thinking", now);
+    }
     herdrBridge?.schedulePublish();
   });
 
   pi.on("turn_start", (_event, ctx) => {
     currentCtx = ctx;
     isWorking = true;
+    if (!isSubagent) {
+      const now = Date.now();
+      cockpit.turnStartedAt = now;
+      cockpit.streamRequestAt = now;
+      cockpit.firstTokenAt = null;
+      cockpit.streamChars = 0;
+      cockpit.tokPerSecLive = false;
+      if (cockpit.activeTools.size === 0) setCockpitPhase("thinking", now);
+    }
     herdrBridge?.schedulePublish();
   });
 
   pi.on("turn_end", (_event, ctx) => {
     currentCtx = ctx;
+    if (!isSubagent) {
+      cockpit.tokPerSecLive = false;
+    }
     herdrBridge?.schedulePublish();
   });
 
   pi.on("agent_end", (_event, ctx) => {
     currentCtx = ctx;
     isWorking = false;
-    if (isSubagent) flushSubagentTouchedSpool(true);
+    if (isSubagent) {
+      flushSubagentTouchedSpool(true);
+    } else {
+      cockpit.activeTools.clear();
+      cockpit.tokPerSecLive = false;
+      cockpit.turnStartedAt = null;
+      setCockpitPhase("idle");
+    }
     herdrBridge?.schedulePublish();
+  });
+
+  pi.on("message_start", (event, ctx) => {
+    currentCtx = ctx;
+    if (isSubagent) return;
+    if (event.message?.role === "assistant") {
+      const now = Date.now();
+      if (cockpit.streamRequestAt === null) {
+        cockpit.streamRequestAt = now;
+      }
+      cockpit.firstTokenAt = null;
+      cockpit.streamChars = 0;
+      cockpit.tokPerSecLive = false;
+      setCockpitPhase("thinking", now);
+      herdrBridge?.schedulePublish();
+    }
+  });
+
+  pi.on("message_update", (event, ctx) => {
+    currentCtx = ctx;
+    if (isSubagent) return;
+    const ev = event.assistantMessageEvent;
+    if (!ev) return;
+    const now = Date.now();
+    let phaseChanged = false;
+
+    if (ev.type === "thinking_start" || ev.type === "thinking_delta") {
+      if (cockpit.firstTokenAt === null) {
+        cockpit.firstTokenAt = now;
+        if (cockpit.streamRequestAt !== null) {
+          cockpit.ttftMs = Math.max(0, now - cockpit.streamRequestAt);
+        }
+      }
+      if (ev.type === "thinking_delta" && typeof ev.delta === "string") {
+        cockpit.streamChars += ev.delta.length;
+      }
+      phaseChanged = setCockpitPhase("thinking", now);
+    } else if (
+      ev.type === "text_start" ||
+      ev.type === "text_delta" ||
+      ev.type === "toolcall_start" ||
+      ev.type === "toolcall_delta"
+    ) {
+      if (cockpit.firstTokenAt === null) {
+        cockpit.firstTokenAt = now;
+        if (cockpit.streamRequestAt !== null) {
+          cockpit.ttftMs = Math.max(0, now - cockpit.streamRequestAt);
+        }
+      }
+      if ((ev.type === "text_delta" || ev.type === "toolcall_delta") && typeof ev.delta === "string") {
+        cockpit.streamChars += ev.delta.length;
+      }
+      phaseChanged = setCockpitPhase("streaming", now);
+    }
+
+    if (cockpit.firstTokenAt !== null) {
+      const streamSec = (now - cockpit.firstTokenAt) / 1000;
+      const streamedEst = Math.round(cockpit.streamChars / 4);
+      const rawPartialOut =
+        typeof ev.partial?.usage?.output === "number" && ev.partial.usage.output > 0
+          ? ev.partial.usage.output
+          : 0;
+      const hasBufferedReasoning =
+        rawPartialOut > 0 && streamedEst < rawPartialOut * 0.5 && cockpit.streamRequestAt !== null;
+      const elapsedSec = hasBufferedReasoning
+        ? (now - cockpit.streamRequestAt!) / 1000
+        : streamSec;
+      const partialOut = rawPartialOut > 0 ? rawPartialOut : streamedEst;
+      if (elapsedSec >= 0.25 && partialOut > 0) {
+        cockpit.tokPerSec = Math.round((partialOut / elapsedSec) * 10) / 10;
+        cockpit.tokPerSecLive = true;
+      }
+    }
+
+    if (phaseChanged || now - cockpit.lastStreamPublishAt >= STREAM_PUBLISH_THROTTLE_MS) {
+      cockpit.lastStreamPublishAt = now;
+      herdrBridge?.schedulePublish();
+    }
   });
 
   pi.on("before_agent_start", (event, ctx) => {
@@ -446,6 +708,47 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       herdrBridge?.schedulePublish();
       return;
     }
+    if (event.message.role === "assistant") {
+      const now = Date.now();
+      const usage = (event.message as { usage?: unknown }).usage as
+        | { output?: unknown; input?: unknown; cacheRead?: unknown; cacheWrite?: unknown }
+        | undefined;
+      if (usage) {
+        const { pct, cacheRead, promptTotal } = computeCacheHitPct(usage);
+        if (promptTotal > 0) {
+          cockpit.sessionCacheRead += cacheRead;
+          cockpit.sessionPromptTotal += promptTotal;
+          cockpit.cacheHitPct = pct;
+        }
+        const outTokens =
+          typeof usage.output === "number" && Number.isFinite(usage.output) && usage.output > 0
+            ? usage.output
+            : 0;
+        const streamedEst = Math.round(cockpit.streamChars / 4);
+        const hasBufferedReasoning =
+          streamedEst < outTokens * 0.5 && cockpit.streamRequestAt !== null;
+        const startAnchor = hasBufferedReasoning
+          ? cockpit.streamRequestAt
+          : (cockpit.firstTokenAt ?? cockpit.streamRequestAt);
+        if (outTokens > 0 && startAnchor !== null) {
+          const elapsedSec = Math.max(0.25, (now - startAnchor) / 1000);
+          const rate = Math.round((outTokens / elapsedSec) * 10) / 10;
+          if (Number.isFinite(rate) && rate > 0 && rate < 2000) {
+            cockpit.tokPerSec = rate;
+            cockpit.speedHistory.push(rate);
+            if (cockpit.speedHistory.length > MAX_SPEED_HISTORY) {
+              cockpit.speedHistory.shift();
+            }
+          }
+        }
+      }
+      cockpit.tokPerSecLive = false;
+      cockpit.streamRequestAt = null;
+      cockpit.firstTokenAt = null;
+      cockpit.streamChars = 0;
+      herdrBridge?.schedulePublish();
+      return;
+    }
     if (event.message.role === "user") {
       const text = extractMessageText(event.message.content);
       const inbound = harnessStore.observeInboundText(text);
@@ -460,8 +763,19 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
 
   pi.on("tool_execution_start", (event, ctx) => {
     currentCtx = ctx;
+    if (!isSubagent) {
+      const now = Date.now();
+      cockpit.toolCalls += 1;
+      cockpit.activeTools.set(event.toolCallId, {
+        name: event.toolName,
+        target: extractToolTarget(event.toolName, event.args),
+        startedAt: now,
+      });
+      setCockpitPhase(event.toolName === "herdr_dispatch" ? "waiting_sub" : "tool", now);
+    }
     if (event.toolName === "edit" || event.toolName === "write") {
       touchedStore.captureBeforeTool(event.toolCallId, event.toolName, event.args, ctx.cwd);
+      if (!isSubagent) herdrBridge?.schedulePublish();
       return;
     }
     if (isSubagent) return;
@@ -475,7 +789,9 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         );
       }
       publish(true);
+      return;
     }
+    herdrBridge?.schedulePublish();
   });
 
   pi.on("tool_execution_update", (event, ctx) => {
@@ -490,6 +806,21 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
 
   pi.on("tool_execution_end", (event, ctx) => {
     currentCtx = ctx;
+    if (!isSubagent) {
+      cockpit.activeTools.delete(event.toolCallId);
+      if (event.isError) cockpit.toolErrors += 1;
+      if (cockpit.activeTools.size > 0) {
+        let lastToolName = "";
+        for (const t of cockpit.activeTools.values()) lastToolName = t.name;
+        setCockpitPhase(lastToolName === "herdr_dispatch" ? "waiting_sub" : "tool");
+      } else if (isWorking) {
+        const now = Date.now();
+        cockpit.streamRequestAt = now;
+        cockpit.firstTokenAt = null;
+        cockpit.streamChars = 0;
+        setCockpitPhase("thinking", now);
+      }
+    }
     if (event.toolName === "edit" || event.toolName === "write") {
       if (touchedStore.finalizeAfterTool(event.toolCallId, event.isError)) {
         if (isSubagent) {
@@ -498,6 +829,8 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         } else {
           publish();
         }
+      } else if (!isSubagent) {
+        herdrBridge?.schedulePublish();
       }
       return;
     }
@@ -537,6 +870,8 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
           })
           .catch(() => {});
       }
+    } else {
+      herdrBridge?.schedulePublish();
     }
   });
 
@@ -556,6 +891,10 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     if (isSubagent) {
       flushSubagentTouchedSpool(true);
     } else {
+      cockpit.activeTools.clear();
+      cockpit.tokPerSecLive = false;
+      cockpit.turnStartedAt = null;
+      setCockpitPhase("idle");
       flushPersistence();
     }
     publish(true);
@@ -590,6 +929,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     const branch = ctx.sessionManager.getBranch();
     touchedStore.restoreFromBranch(branch, ctx.cwd);
     harnessStore.restoreFromBranch(branch, ctx.cwd, trusted);
+    restoreCockpitFromBranch(branch);
     if (ctx.mode === "tui") {
       startPoller(epoch);
     } else {
@@ -616,6 +956,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       pendingWritableByWorker.clear();
       harnessStore.reset();
       touchedStore.reset();
+      resetCockpit();
     }
   });
 }

@@ -1387,3 +1387,117 @@ export function buildGlobalAgentGroups({
 
   return { ordered, groups, summary };
 }
+
+export function formatTokPerSec(val) {
+  if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) return "—";
+  if (val >= 100) return `${Math.round(val)}/s`;
+  if (val >= 10) return `${Math.round(val)}/s`;
+  return `${val.toFixed(1)}/s`;
+}
+
+export function formatTtft(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  return sec >= 10 ? `${Math.round(sec)}s` : `${sec.toFixed(1)}s`;
+}
+
+export function computeContextTone(pct) {
+  if (typeof pct !== "number" || !Number.isFinite(pct)) return "accent";
+  if (pct >= 80) return "blocked";
+  if (pct >= 60) return "working";
+  return "accent";
+}
+
+export function cockpitPhaseMeta(cockpit, isWorking, liveWorkingSubs = 0) {
+  const phase = cockpit?.phase || (isWorking ? "thinking" : "idle");
+  if (!isWorking) {
+    if (liveWorkingSubs > 0) {
+      return { key: "waiting_sub", label: `WAIT SUB · ${liveWorkingSubs}`, colorKey: "accent" };
+    }
+    return { key: "idle", label: "IDLE", colorKey: "dim" };
+  }
+  switch (phase) {
+    case "streaming":
+      return { key: "streaming", label: "STREAM", colorKey: "working" };
+    case "tool": {
+      const toolName = cockpit?.activeTool?.name;
+      return {
+        key: "tool",
+        label: toolName ? `TOOL · ${toolName}` : "TOOL",
+        colorKey: "working",
+      };
+    }
+    case "waiting_sub":
+      return {
+        key: "waiting_sub",
+        label: liveWorkingSubs > 0 ? `SUB · ${liveWorkingSubs}` : "WAIT SUB",
+        colorKey: "accent",
+      };
+    case "thinking":
+    default:
+      return { key: "thinking", label: "THINKING", colorKey: "accent" };
+  }
+}
+
+export function splitMetricParts(kind, val) {
+  if (typeof val !== "number" || !Number.isFinite(val)) {
+    return { num: "—", unit: "" };
+  }
+  if (kind === "speed") {
+    if (val <= 0) return { num: "—", unit: "" };
+    return {
+      num: val >= 10 ? String(Math.round(val)) : val.toFixed(1),
+      unit: "tok/s",
+    };
+  }
+  if (kind === "ttft") {
+    if (val < 0) return { num: "—", unit: "" };
+    if (val < 1000) return { num: String(Math.round(val)), unit: "ms" };
+    const sec = val / 1000;
+    return {
+      num: sec >= 10 ? String(Math.round(sec)) : sec.toFixed(1),
+      unit: "s",
+    };
+  }
+  if (kind === "pct") {
+    const clamped = Math.max(0, Math.min(100, Math.round(val)));
+    return { num: String(clamped), unit: "%" };
+  }
+  return { num: String(val), unit: "" };
+}
+
+export function buildOscilloscopeSeries(history, liveVal = null, maxPoints = 10) {
+  const clean = Array.isArray(history)
+    ? history.filter((v) => typeof v === "number" && Number.isFinite(v) && v > 0)
+    : [];
+  const raw = clean.slice(-maxPoints);
+  if (typeof liveVal === "number" && Number.isFinite(liveVal) && liveVal > 0) {
+    raw.push(liveVal);
+    if (raw.length > maxPoints) raw.shift();
+  }
+
+  if (raw.length === 0) {
+    return {
+      values: [],
+      normalized: [0.14, 0.18, 0.15, 0.2, 0.16, 0.18],
+      peak: null,
+      hasSignal: false,
+    };
+  }
+
+  let series = raw;
+  if (raw.length === 1) {
+    const v = raw[0];
+    series = [v * 0.28, v * 0.52, v * 0.44, v * 0.78, v];
+  }
+
+  const peak = Math.max(...raw, 1);
+  const normalized = series.map((v) => Math.max(0.08, Math.min(1, v / peak)));
+  return {
+    values: raw,
+    normalized,
+    peak,
+    hasSignal: true,
+  };
+}
