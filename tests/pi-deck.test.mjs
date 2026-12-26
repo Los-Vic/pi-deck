@@ -27,6 +27,8 @@ const {
   formatAgeShort,
   cleanAgentTitle,
   buildGlobalAgentGroups,
+  applyDetailToWorker,
+  applyDetailToFiles,
 } = await import(modelUrl);
 
 test("safeTerminalFileId sanitizes unsafe filename chars", () => {
@@ -1309,4 +1311,49 @@ test("computeSessionCostRollup sums main cost and deduplicated subagent costs", 
   assert.equal(subOnly.mainCost, null);
   assert.equal(subOnly.subCount, 1);
   assert.ok(Math.abs(subOnly.totalCost - 0.3) < 1e-9);
+});
+
+test("applyDetailToWorker and applyDetailToFiles hydrate split detail snapshots without overwriting existing text", () => {
+  const summaryWorker = {
+    id: "w1",
+    role: "scout",
+    taskFull: "",
+    taskFullResolved: "",
+    reportText: "",
+    hasReport: true,
+    hasTaskFull: true,
+  };
+  const detail = {
+    version: 1,
+    workers: {
+      w1: {
+        taskFull: "raw task",
+        taskFullResolved: "resolved task",
+        reportText: "full report body",
+      },
+    },
+    touched: {
+      "src/app.ts": {
+        netPatch: "@@ -1 +1 @@\n+net",
+        latestPatch: "@@ -1 +1 @@\n+latest",
+      },
+    },
+  };
+
+  const hydratedWorker = applyDetailToWorker(summaryWorker, detail);
+  assert.equal(hydratedWorker.taskFull, "raw task");
+  assert.equal(hydratedWorker.taskFullResolved, "resolved task");
+  assert.equal(hydratedWorker.reportText, "full report body");
+  assert.equal(hydratedWorker.hasReport, true);
+  assert.equal(hydratedWorker.hasTaskFull, true);
+
+  const files = [
+    { key: "src/app.ts", relPath: "src/app.ts", netPatch: "", latestPatch: "", hasPatch: true },
+    { key: "src/legacy.ts", relPath: "src/legacy.ts", netPatch: "+keep", latestPatch: "+keep-latest" },
+  ];
+  const hydratedFiles = applyDetailToFiles(files, [detail]);
+  assert.equal(hydratedFiles[0].netPatch, "@@ -1 +1 @@\n+net");
+  assert.equal(hydratedFiles[0].latestPatch, "@@ -1 +1 @@\n+latest");
+  assert.equal(hydratedFiles[1].netPatch, "+keep");
+  assert.equal(hydratedFiles[1].latestPatch, "+keep-latest");
 });

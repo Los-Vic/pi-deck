@@ -336,6 +336,12 @@ export function mergeWorkersWithLive({
       subStatus: subTel?.status ?? null,
       ...subExtra,
       taskFullResolved: w.taskFullResolved || w.taskFull || "",
+      hasReport: Boolean(w.hasReport || (typeof w.reportText === "string" && w.reportText.trim())),
+      hasTaskFull: Boolean(
+        w.hasTaskFull ||
+          (typeof w.taskFullResolved === "string" && w.taskFullResolved.trim()) ||
+          (typeof w.taskFull === "string" && w.taskFull.trim()),
+      ),
     };
   });
 
@@ -382,6 +388,8 @@ export function mergeWorkersWithLive({
         taskFullResolved: "",
         taskFile: null,
         reportText: "",
+        hasReport: false,
+        hasTaskFull: false,
         subTurns: typeof subTel?.turns === "number" ? subTel.turns : null,
         subContextPercent: typeof subTel?.context?.percent === "number" ? subTel.context.percent : null,
         subContextTokens: typeof subTel?.context?.tokens === "number" ? subTel.context.tokens : null,
@@ -708,6 +716,60 @@ function pickNonEmptyPatch(primary, fallback) {
   if (typeof primary === "string" && primary.trim().length > 0) return primary;
   if (typeof fallback === "string" && fallback.trim().length > 0) return fallback;
   return "";
+}
+
+export function applyDetailToWorker(worker, detail) {
+  if (!worker || !detail || typeof detail !== "object") return worker;
+  const entry = worker.id && detail.workers ? detail.workers[worker.id] : null;
+  if (!entry || typeof entry !== "object") return worker;
+  const taskFull = pickNonEmptyPatch(entry.taskFull, worker.taskFull);
+  const taskFullResolved = pickNonEmptyPatch(
+    entry.taskFullResolved,
+    pickNonEmptyPatch(worker.taskFullResolved, taskFull),
+  );
+  const reportText = pickNonEmptyPatch(entry.reportText, worker.reportText);
+  return {
+    ...worker,
+    taskFull,
+    taskFullResolved,
+    reportText,
+    hasReport: Boolean(worker.hasReport || reportText.trim()),
+    hasTaskFull: Boolean(worker.hasTaskFull || taskFullResolved.trim() || taskFull.trim()),
+  };
+}
+
+export function applyDetailToFiles(files = [], detailSources = []) {
+  const list = Array.isArray(files) ? files : [];
+  const sources = Array.isArray(detailSources) ? detailSources.filter((d) => d && typeof d === "object") : [];
+  if (list.length === 0 || sources.length === 0) return list;
+
+  return list.map((file) => {
+    if (!file) return file;
+    const key = canonicalTouchedKey(file);
+    if (!key) return file;
+    let netPatch = file.netPatch || "";
+    let latestPatch = file.latestPatch || "";
+    for (const src of sources) {
+      const entry = src.touched ? src.touched[key] : null;
+      if (!entry || typeof entry !== "object") continue;
+      if (!netPatch.trim() && typeof entry.netPatch === "string" && entry.netPatch.trim()) {
+        netPatch = entry.netPatch;
+      }
+      if (!latestPatch.trim() && typeof entry.latestPatch === "string" && entry.latestPatch.trim()) {
+        latestPatch = entry.latestPatch;
+      }
+      if (netPatch.trim() && latestPatch.trim()) break;
+    }
+    if (netPatch === (file.netPatch || "") && latestPatch === (file.latestPatch || "")) {
+      return file;
+    }
+    return {
+      ...file,
+      netPatch,
+      latestPatch,
+      hasPatch: Boolean(file.hasPatch || netPatch.trim() || latestPatch.trim()),
+    };
+  });
 }
 
 export function collectWorkerFiles({ worker = null, subTelemetry = null, mainTouched = null } = {}) {

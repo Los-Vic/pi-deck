@@ -49,6 +49,8 @@ import {
   roleVisual,
   formatAgeShort,
   buildGlobalAgentGroups,
+  applyDetailToWorker,
+  applyDetailToFiles,
 } from "./deck_model.js";
 
 const FOLDS_STORAGE_KEY = "pi-deck.folds";
@@ -57,6 +59,7 @@ const TICK_INTERVAL_MS = 1000;
 const AGENTS_AGE_TICK_MS = 30000;
 const CONFIRM_KILL_MS = 3500;
 const MAX_READ_SUBAGENTS = 24;
+const TELEMETRY_RETRY_DELAYS_MS = [250, 600, 1500, 3000];
 
 const rowHeight = (size) => Math.ceil(size * 1.8);
 const charWidth = (size) => size * 0.64;
@@ -433,11 +436,13 @@ export default class PiDeck extends View {
         subTelemetry: this.modalSubTelemetry,
         mainTouched: this.modalMainTouched,
       });
-      this.workerTab = this.worker?.reportText
-        ? "report"
-        : this.workerFilesData.files.length > 0
-          ? "files"
-          : "task";
+      this.workerTab =
+        this.worker?.reportText || this.worker?.hasReport
+          ? "report"
+          : this.workerFilesData.files.length > 0
+            ? "files"
+            : "task";
+      this.modalDetailCache = {};
       this.modalSelectedFileKey = null;
       this.modalFileDiffMode = "net";
       this.modalFileDiffParsed = { rows: [], longest: 0, gutterChars: 4 };
@@ -479,11 +484,57 @@ export default class PiDeck extends View {
       this.diffNetPatch = props()?.netPatch ?? "";
       this.diffLatestPatch = props()?.latestPatch ?? this.diffNetPatch;
       this.diffMode = props()?.diffMode === "latest" ? "latest" : "net";
+      this.diffLoading = false;
       this.modalDiffParsed = parseUnifiedDiff(
         this.diffMode === "latest" ? this.diffLatestPatch : this.diffNetPatch,
       );
       this.modalFocus = cx.focus_handle();
       this.modalFocus.focus();
+
+      const detailTargets = Array.isArray(props()?.detailTargets) ? props().detailTargets : [];
+      const combinedFiles = Array.isArray(props()?.combinedFiles) ? props().combinedFiles : null;
+      const fileMeta = props()?.fileMeta ?? null;
+      const needsHydrate =
+        !checking() &&
+        detailTargets.length > 0 &&
+        !this.diffNetPatch.trim() &&
+        !this.diffLatestPatch.trim() &&
+        (Boolean(fileMeta) || Boolean(combinedFiles && combinedFiles.length > 0));
+      if (needsHydrate) {
+        this.diffLoading = true;
+        cx.spawn(async (cx) => {
+          try {
+            const dir = telemetryDir();
+            const details = (
+              await Promise.all(
+                detailTargets.map((id) =>
+                  readTextFile(`${dir}/${safeTerminalFileId(id)}.detail.json`)
+                    .then(parseJsonSafe)
+                    .catch(() => null),
+                ),
+              )
+            ).filter((d) => d && d.version === 1);
+            if (this.closed) return;
+            if (combinedFiles && combinedFiles.length > 0) {
+              const hydrated = applyDetailToFiles(combinedFiles, details);
+              this.diffNetPatch = buildCombinedPatch(hydrated, "net");
+              this.diffLatestPatch = buildCombinedPatch(hydrated, "latest");
+            } else if (fileMeta) {
+              const [hydrated] = applyDetailToFiles([fileMeta], details);
+              if (hydrated) {
+                this.diffNetPatch = hydrated.netPatch || "";
+                this.diffLatestPatch = hydrated.latestPatch || hydrated.netPatch || "";
+              }
+            }
+            this.modalDiffParsed = parseUnifiedDiff(
+              this.diffMode === "latest" ? this.diffLatestPatch : this.diffNetPatch,
+            );
+          } finally {
+            this.diffLoading = false;
+            if (!this.closed) cx.notify();
+          }
+        });
+      }
       return;
     }
 
@@ -500,6 +551,7 @@ export default class PiDeck extends View {
     this.isPinned = false;
     this.telemetryMap = {};
     this.subTelemetryMap = {};
+    this.detailCache = {};
     this.loadedSig = "";
     this.loadPending = false;
     this.reloadQueued = false;
@@ -508,6 +560,9 @@ export default class PiDeck extends View {
     this.watching = false;
     this.watchHandle = null;
     this.watchRetryTask = null;
+    this.retryTask = null;
+    this.retryAttempt = 0;
+    this.lastVisible = window()?.visible !== false;
     this.tickTask = null;
     this.confirmKillAddr = null;
     this.confirmKillUntil = 0;
@@ -532,8 +587,15 @@ export default class PiDeck extends View {
         this.ageTickTask = null;
         return;
       }
-      if (!checking() && window()?.visible && agents().length > 0) {
-        cx.notify();
+      if (checking()) return;
+      const resumed = this.handleVisibilityTransition(cx);
+      if (resumed) return;
+      if (window()?.visible !== false) {
+        if (this.targetId && !this.telemetryMap[this.targetId] && !this.loadPending) {
+          this.refreshAll(cx, false);
+        } else if (agents().length > 0) {
+          cx.notify();
+        }
       }
     });
 
@@ -558,6 +620,8 @@ export default class PiDeck extends View {
     this.watchHandle = null;
     this.watchRetryTask?.cancel();
     this.watchRetryTask = null;
+    this.retryTask?.cancel();
+    this.retryTask = null;
     this.tickTask?.cancel();
     this.tickTask = null;
     this.ageTickTask?.cancel();
@@ -803,6 +867,82 @@ export default class PiDeck extends View {
     });
   }
 
+  restartWatch(cx) {
+    if (this.closed || checking() || this.modal) return;
+    this.watchHandle?.cancel();
+    this.watchHandle = null;
+    this.watchRetryTask?.cancel();
+    this.watchRetryTask = null;
+    this.watching = false;
+    this.startWatch(cx, false);
+  }
+
+  handleVisibilityTransition(cx) {
+    if (this.closed || checking() || this.modal) return false;
+    const nowVisible = window()?.visible !== false;
+    if (nowVisible === this.lastVisible) return false;
+    this.lastVisible = nowVisible;
+    if (!nowVisible) {
+      this.stopTickTimer();
+      return false;
+    }
+    // Window just became visible again (e.g. after screen lock or minimize)
+    this.retryAttempt = 0;
+    this.retryTask?.cancel();
+    this.retryTask = null;
+    this.restartWatch(cx);
+    this.refreshAll(cx, true);
+    return true;
+  }
+
+  scheduleTelemetryRetry(cx) {
+    if (this.closed || checking() || this.modal) return;
+    if (window()?.visible === false) return;
+    if (this.retryTask) return;
+    if (this.retryAttempt >= TELEMETRY_RETRY_DELAYS_MS.length) return;
+    const delayMs = TELEMETRY_RETRY_DELAYS_MS[this.retryAttempt++];
+    this.retryTask = cx.timer.after(delayMs, (cx) => {
+      this.retryTask = null;
+      if (this.closed || window()?.visible === false) return;
+      this.refreshAll(cx, false);
+    });
+  }
+
+  async loadDetailForTerminal(terminalId, expectedRev = null, cacheObj = null) {
+    if (!terminalId) return null;
+    const cache = cacheObj ?? this.detailCache;
+    const cached = cache[terminalId];
+    if (
+      cached &&
+      (expectedRev === null ||
+        expectedRev === undefined ||
+        cached.rev === expectedRev)
+    ) {
+      return cached.data;
+    }
+    const dir = telemetryDir();
+    const raw = await readTextFile(`${dir}/${safeTerminalFileId(terminalId)}.detail.json`).catch(
+      () => null,
+    );
+    const parsed = parseJsonSafe(raw);
+    if (parsed && parsed.version === 1) {
+      cache[terminalId] = { rev: expectedRev ?? parsed.updatedAt ?? 0, data: parsed };
+      return parsed;
+    }
+    return cached?.data ?? null;
+  }
+
+  collectDiffDetailTargets(files) {
+    const ids = new Set();
+    if (this.targetId) ids.add(this.targetId);
+    for (const f of Array.isArray(files) ? files : []) {
+      if (typeof f?.workerAddress === "string" && f.workerAddress) {
+        ids.add(f.workerAddress);
+      }
+    }
+    return [...ids];
+  }
+
   collectContext() {
     return {
       spaces: spaces(),
@@ -814,9 +954,19 @@ export default class PiDeck extends View {
 
   computeSignature(ctxData) {
     const terms = ctxData.terminals ?? [];
+    const panesList = ctxData.panes ?? [];
+    const paneByTerm = new Map();
+    for (const p of panesList) {
+      if (p?.terminal) paneByTerm.set(p.terminal, p);
+    }
     const liveIds = terms
       .filter((t) => t && t.address && (t.state === undefined || t.state === "live"))
-      .map((t) => `${t.address}:${t.parent ?? ""}`)
+      .map((t) => {
+        const pane = paneByTerm.get(t.address);
+        const appKey = t.app || t.program?.key || "";
+        const paneApp = pane?.app || pane?.program?.key || "";
+        return `${t.address}:${t.parent ?? ""}:${appKey}:${paneApp}`;
+      })
       .sort()
       .join(",");
     return `${this.pinnedId ?? ""}|${ctxData.focused?.terminal ?? ""}|${ctxData.focused?.pane ?? ""}|${liveIds}`;
@@ -839,10 +989,14 @@ export default class PiDeck extends View {
         const terms = ctxData.terminals ?? [];
         const panesList = ctxData.panes ?? [];
         const liveTerms = terms.filter((t) => t && t.address && (t.state === undefined || t.state === "live"));
+        const liveAddrSet = new Set(liveTerms.map((t) => t.address));
 
-        // Identify candidate Pi terminals (plus pinned and focused ancestor chain) to read main telemetry snapshots
+        // Identify candidate Pi terminals (plus pinned, cached live, agents, and focused ancestor chain)
         const candidateSet = new Set();
         if (this.pinnedId) candidateSet.add(this.pinnedId);
+        for (const cachedId of Object.keys(this.telemetryMap)) {
+          if (liveAddrSet.has(cachedId)) candidateSet.add(cachedId);
+        }
         const termByAddr = new Map();
         for (const t of terms) {
           if (t?.address) termByAddr.set(t.address, t);
@@ -852,6 +1006,11 @@ export default class PiDeck extends View {
         for (const p of panesList) {
           if (p?.terminal) paneByTerm.set(p.terminal, p);
           if (p?.pane) paneById.set(p.pane, p);
+        }
+        for (const a of agents() ?? []) {
+          if (a?.address && liveAddrSet.has(a.address)) {
+            candidateSet.add(a.address);
+          }
         }
         for (const t of liveTerms) {
           const pane = paneByTerm.get(t.address);
@@ -878,9 +1037,10 @@ export default class PiDeck extends View {
           }
         }
 
-        // Read candidate telemetry JSONs in parallel
+        // Read candidate telemetry JSONs in parallel; preserve previous cache on transient read miss
         const nextMainMap = {};
         const nextSubMap = {};
+        let hadReadMiss = false;
         const candidateIds = [...candidateSet];
         const candidateTexts = await Promise.all(
           candidateIds.map((id) =>
@@ -889,9 +1049,20 @@ export default class PiDeck extends View {
         );
         candidateIds.forEach((id, i) => {
           const parsed = parseJsonSafe(candidateTexts[i]);
-          if (!parsed || parsed.version !== 1) return;
-          if (parsed.isSubagent) nextSubMap[id] = parsed;
-          else nextMainMap[id] = parsed;
+          if (parsed && parsed.version === 1) {
+            if (parsed.isSubagent) nextSubMap[id] = parsed;
+            else nextMainMap[id] = parsed;
+            return;
+          }
+          if (liveAddrSet.has(id)) {
+            if (this.telemetryMap[id]) {
+              nextMainMap[id] = this.telemetryMap[id];
+              hadReadMiss = true;
+            } else if (this.subTelemetryMap[id]) {
+              nextSubMap[id] = this.subTelemetryMap[id];
+              hadReadMiss = true;
+            }
+          }
         });
 
         const resolved = resolveTargetOrchestrator({
@@ -927,6 +1098,9 @@ export default class PiDeck extends View {
             if (parsed && parsed.version === 1) {
               if (parsed.isSubagent) nextSubMap[id] = parsed;
               else nextMainMap[id] = parsed;
+            } else if (liveAddrSet.has(id) && this.subTelemetryMap[id]) {
+              nextSubMap[id] = this.subTelemetryMap[id];
+              hadReadMiss = true;
             }
           });
         }
@@ -938,6 +1112,15 @@ export default class PiDeck extends View {
         this.isPinned = resolved.pinned;
         this.orchestrators = resolved.orchestrators;
         this.loadedSig = this.computeSignature(ctxData);
+
+        const missingTargetTel = Boolean(resolved.targetId && !nextMainMap[resolved.targetId]);
+        if (missingTargetTel || hadReadMiss) {
+          this.scheduleTelemetryRetry(cx);
+        } else {
+          this.retryAttempt = 0;
+          this.retryTask?.cancel();
+          this.retryTask = null;
+        }
 
         // Keep inline diff in sync if file still exists or was updated
         const mergedWorkers = resolved.targetId
@@ -955,18 +1138,31 @@ export default class PiDeck extends View {
           orchestratorId: resolved.targetId,
           workers: mergedWorkers,
         });
-        if (this.selectedDiffKey && this.selectedDiffKey !== "__all__" && mergedTouched.files.length > 0) {
-          const found = mergedTouched.files.find((f) => f.key === this.selectedDiffKey);
-          if (found) {
-            this.selectedDiffNet = found.netPatch || "";
-            this.selectedDiffLatest = found.latestPatch || found.netPatch || "";
-            this.selectedDiffAbsPath = found.absPath || null;
+        if (this.selectedDiffKey && mergedTouched.files.length > 0) {
+          const detailIds = this.collectDiffDetailTargets(mergedTouched.files);
+          const details = (
+            await Promise.all(
+              detailIds.map((id) => {
+                const tel = nextMainMap[id] ?? nextSubMap[id] ?? null;
+                return this.loadDetailForTerminal(id, tel?.detailRevision ?? null);
+              }),
+            )
+          ).filter(Boolean);
+          if (this.closed) return;
+          const hydratedFiles = applyDetailToFiles(mergedTouched.files, details);
+          if (this.selectedDiffKey !== "__all__") {
+            const found = hydratedFiles.find((f) => f.key === this.selectedDiffKey);
+            if (found) {
+              this.selectedDiffNet = found.netPatch || "";
+              this.selectedDiffLatest = found.latestPatch || found.netPatch || "";
+              this.selectedDiffAbsPath = found.absPath || null;
+              this.rebuildInlineDiff();
+            }
+          } else {
+            this.selectedDiffNet = buildCombinedPatch(hydratedFiles, "net");
+            this.selectedDiffLatest = buildCombinedPatch(hydratedFiles, "latest");
             this.rebuildInlineDiff();
           }
-        } else if (this.selectedDiffKey === "__all__" && mergedTouched.files.length > 0) {
-          this.selectedDiffNet = buildCombinedPatch(mergedTouched.files, "net");
-          this.selectedDiffLatest = buildCombinedPatch(mergedTouched.files, "latest");
-          this.rebuildInlineDiff();
         }
       } finally {
         this.loadPending = false;
@@ -1244,11 +1440,37 @@ export default class PiDeck extends View {
           this.modalSubTelemetry = null;
         }
 
-        this.workerFilesData = collectWorkerFiles({
+        const [mainDetail, subDetail] = await Promise.all([
+          orchId
+            ? this.loadDetailForTerminal(
+                orchId,
+                mainTel?.detailRevision ?? null,
+                this.modalDetailCache,
+              )
+            : Promise.resolve(null),
+          targetWorkerAddr && !sharedWithNewerOwner
+            ? this.loadDetailForTerminal(
+                targetWorkerAddr,
+                subTel?.detailRevision ?? null,
+                this.modalDetailCache,
+              )
+            : Promise.resolve(null),
+        ]);
+        if (this.closed || reqSeq !== this.modalRefreshSeq) return;
+
+        if (mainDetail && this.worker) {
+          this.worker = applyDetailToWorker(this.worker, mainDetail);
+        }
+
+        const rawFilesData = collectWorkerFiles({
           worker: this.worker,
           subTelemetry: this.modalSubTelemetry,
           mainTouched: this.modalMainTouched,
         });
+        this.workerFilesData = {
+          ...rawFilesData,
+          files: applyDetailToFiles(rawFilesData.files, [subDetail, mainDetail]),
+        };
         this.syncModalSelectedFile();
       } finally {
         this.modalRefreshPending = false;
@@ -1284,8 +1506,13 @@ export default class PiDeck extends View {
     this.syncModalSelectedFile();
 
     // Switch tab sensibly only if current tab has no data
-    const hasReport = Boolean(this.worker?.reportText);
-    const hasTask = Boolean(this.worker?.taskFullResolved || this.worker?.taskFull || this.worker?.taskPreview);
+    const hasReport = Boolean(this.worker?.reportText || this.worker?.hasReport);
+    const hasTask = Boolean(
+      this.worker?.taskFullResolved ||
+        this.worker?.taskFull ||
+        this.worker?.hasTaskFull ||
+        this.worker?.taskPreview,
+    );
     const hasFiles = this.workerFilesData.files.length > 0;
     if (
       (this.workerTab === "report" && !hasReport) ||
@@ -1347,7 +1574,16 @@ export default class PiDeck extends View {
     this.diffParsed = parseUnifiedDiff(patch);
   }
 
-  openDiffDialog({ title, absPath = null, netPatch = "", latestPatch = netPatch, diffMode = "net" }) {
+  openDiffDialog({
+    title,
+    absPath = null,
+    netPatch = "",
+    latestPatch = netPatch,
+    diffMode = "net",
+    detailTargets = [],
+    fileMeta = null,
+    combinedFiles = null,
+  }) {
     openOverlay({
       mod: "pi-deck",
       kind: "dialog",
@@ -1360,11 +1596,15 @@ export default class PiDeck extends View {
         netPatch,
         latestPatch,
         diffMode,
+        detailTargets,
+        fileMeta,
+        combinedFiles,
       },
     });
   }
 
   selectFileDiff(file, cx) {
+    const detailTargets = this.collectDiffDetailTargets([file]);
     if (props()?.sidebar === true) {
       this.openDiffDialog({
         title: file.relPath || file.basename || "File",
@@ -1372,6 +1612,8 @@ export default class PiDeck extends View {
         netPatch: file.netPatch || "",
         latestPatch: file.latestPatch || file.netPatch || "",
         diffMode: "net",
+        detailTargets,
+        fileMeta: file,
       });
       return;
     }
@@ -1389,17 +1631,43 @@ export default class PiDeck extends View {
     this.diffMode = "net";
     this.rebuildInlineDiff();
     cx.notify();
+
+    if (!this.selectedDiffNet.trim() && !this.selectedDiffLatest.trim() && detailTargets.length > 0) {
+      const targetKey = file.key;
+      cx.spawn(async (cx) => {
+        const details = (
+          await Promise.all(
+            detailTargets.map((id) => {
+              const tel = this.telemetryMap[id] ?? this.subTelemetryMap[id] ?? null;
+              return this.loadDetailForTerminal(id, tel?.detailRevision ?? null);
+            }),
+          )
+        ).filter(Boolean);
+        if (this.closed || this.selectedDiffKey !== targetKey) return;
+        const [hydrated] = applyDetailToFiles([file], details);
+        if (hydrated) {
+          this.selectedDiffNet = hydrated.netPatch || "";
+          this.selectedDiffLatest = hydrated.latestPatch || hydrated.netPatch || "";
+          this.rebuildInlineDiff();
+          cx.notify();
+        }
+      });
+    }
   }
 
   selectCombinedDiff(files, cx) {
     if (!Array.isArray(files) || files.length === 0) return;
+    const detailTargets = this.collectDiffDetailTargets(files);
+    const missingAnyPatch = files.some((f) => !(f.netPatch || "").trim() && f.hasPatch !== false);
     if (props()?.sidebar === true) {
       this.openDiffDialog({
         title: `All ${files.length} touched files`,
         absPath: null,
-        netPatch: buildCombinedPatch(files, "net"),
-        latestPatch: buildCombinedPatch(files, "latest"),
+        netPatch: missingAnyPatch ? "" : buildCombinedPatch(files, "net"),
+        latestPatch: missingAnyPatch ? "" : buildCombinedPatch(files, "latest"),
         diffMode: "net",
+        detailTargets,
+        combinedFiles: files,
       });
       return;
     }
@@ -1417,6 +1685,25 @@ export default class PiDeck extends View {
     this.diffMode = "net";
     this.rebuildInlineDiff();
     cx.notify();
+
+    if (files.some((f) => !(f.netPatch || "").trim()) && detailTargets.length > 0) {
+      cx.spawn(async (cx) => {
+        const details = (
+          await Promise.all(
+            detailTargets.map((id) => {
+              const tel = this.telemetryMap[id] ?? this.subTelemetryMap[id] ?? null;
+              return this.loadDetailForTerminal(id, tel?.detailRevision ?? null);
+            }),
+          )
+        ).filter(Boolean);
+        if (this.closed || this.selectedDiffKey !== "__all__") return;
+        const hydrated = applyDetailToFiles(files, details);
+        this.selectedDiffNet = buildCombinedPatch(hydrated, "net");
+        this.selectedDiffLatest = buildCombinedPatch(hydrated, "latest");
+        this.rebuildInlineDiff();
+        cx.notify();
+      });
+    }
   }
 
   expandDiffModal() {
@@ -2640,7 +2927,13 @@ export default class PiDeck extends View {
               .child(Scrollbar.vertical("dm-diff-list").viewport_from_layout().absolute().inset_0()),
           )
           .when(parsed.rows.length === 0, (e) =>
-            e.child(div().p(14).text_size(12).text_color(t.dim).child("No diff content available.")),
+            e.child(
+              div()
+                .p(14)
+                .text_size(12)
+                .text_color(t.dim)
+                .child(this.diffLoading ? "Loading diff…" : "No diff content available."),
+            ),
           ),
       );
   }
@@ -4502,6 +4795,8 @@ export default class PiDeck extends View {
     if (this.modal === "worker") return this.renderWorkerModal(t);
     if (this.modal === "diff") return this.renderDiffModal(t);
 
+    this.handleVisibilityTransition(cx);
+
     const bare = props()?.bare === true;
     const isFloat = Boolean(props()?.overlay);
     const isSidebar = props()?.sidebar === true;
@@ -4549,6 +4844,9 @@ export default class PiDeck extends View {
     const orchestrators = resolved.orchestrators;
     const activeSpaceOrchs = orchestrators.filter((o) => o.inActiveSpace);
     const tel = targetId ? this.telemetryMap[targetId] ?? null : null;
+    if (!checking() && targetId && !tel && !this.loadPending) {
+      this.scheduleTelemetryRetry(cx);
+    }
     const workers = targetId
       ? mergeWorkersWithLive({
           telemetry: tel,

@@ -15,6 +15,23 @@ const CMD_POLL_MS = 1500;
 const MAX_PROCESSED_CMD_IDS = 32;
 const MAX_WORKER_TEXT_CHARS = 16_000;
 const MAX_PATCH_CHARS = 64_000;
+const STALE_TMP_AGE_MS = 60 * 60 * 1000;
+const STALE_DEAD_PID_MIN_AGE_MS = 5 * 60 * 1000;
+const STALE_FALLBACK_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_CLEANUP_FILES_PER_BOOT = 200;
+
+let atomicWriteSeq = 0;
+const sleepSyncBuffer =
+  typeof SharedArrayBuffer === "function" ? new Int32Array(new SharedArrayBuffer(4)) : null;
+
+function sleepSyncMs(ms: number): void {
+  if (!sleepSyncBuffer || ms <= 0) return;
+  try {
+    Atomics.wait(sleepSyncBuffer, 0, 0, ms);
+  } catch {
+    // Ignore environments where Atomics.wait is disallowed on main thread
+  }
+}
 
 export interface TelemetryModelInfo {
   provider: string;
@@ -30,6 +47,25 @@ export interface TelemetryContextInfo {
   cost: number | null;
 }
 
+export interface WorkerDetailPayload {
+  taskFull: string;
+  taskFullResolved: string;
+  reportText: string;
+}
+
+export interface TouchedFileDetailPayload {
+  netPatch: string;
+  latestPatch: string;
+}
+
+export interface TelemetryDetailSnapshot {
+  version: 1;
+  terminalId: string;
+  updatedAt: number;
+  workers: Record<string, WorkerDetailPayload>;
+  touched: Record<string, TouchedFileDetailPayload>;
+}
+
 export interface MainTelemetrySnapshot {
   version: 1;
   terminalId: string;
@@ -41,17 +77,24 @@ export interface MainTelemetrySnapshot {
   sessionId: string;
   sessionName: string | null;
   updatedAt: number;
+  detailRevision?: number;
   status: "idle" | "working";
   model: TelemetryModelInfo | null;
   context: TelemetryContextInfo;
   turns: number;
   tierBar: { items: TierCommandView[]; isCustomModel: boolean };
   configuredRoles: string[];
-  workers: Array<WorkerRecord & { taskFullResolved: string }>;
+  workers: Array<
+    WorkerRecord & {
+      taskFullResolved: string;
+      hasReport?: boolean;
+      hasTaskFull?: boolean;
+    }
+  >;
   touched: {
     currentTurn: number;
     totals: { files: number; added: number; removed: number };
-    files: TouchedFileEntry[];
+    files: Array<TouchedFileEntry & { hasPatch?: boolean }>;
   };
 }
 
@@ -64,13 +107,14 @@ export interface SubagentTelemetrySnapshot {
   parentAddress: string | null;
   cwd: string;
   updatedAt: number;
+  detailRevision?: number;
   status: "idle" | "working";
   model: TelemetryModelInfo | null;
   context: TelemetryContextInfo;
   turns: number;
   touched?: {
     totals: { files: number; added: number; removed: number };
-    files: TouchedFileEntry[];
+    files: Array<TouchedFileEntry & { hasPatch?: boolean }>;
   };
 }
 
@@ -225,25 +269,38 @@ export function sanitizeTouchedFileForTelemetry(file: TouchedFileEntry): Touched
 }
 
 function writeFileAtomic(targetPath: string, content: string): void {
-  const tmpPath = `${targetPath}.${process.pid}.tmp`;
+  const seq = (atomicWriteSeq = (atomicWriteSeq + 1) & 0x7fffffff);
+  const tmpPath = `${targetPath}.${process.pid}.${seq}.tmp`;
+  const retryDelays = [10, 20, 35, 50];
   try {
     fs.writeFileSync(tmpPath, content, "utf8");
-    try {
-      fs.renameSync(tmpPath, targetPath);
-      return;
-    } catch (renameErr) {
-      const code = (renameErr as NodeJS.ErrnoException | undefined)?.code;
-      if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
-        fs.writeFileSync(targetPath, content, "utf8");
-        try {
-          fs.unlinkSync(tmpPath);
-        } catch {
-          // Ignore temp cleanup failure
-        }
+    let lastRenameErr: unknown = null;
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      try {
+        fs.renameSync(tmpPath, targetPath);
         return;
+      } catch (renameErr) {
+        lastRenameErr = renameErr;
+        const code = (renameErr as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") {
+          throw renameErr;
+        }
+        if (attempt < retryDelays.length) {
+          sleepSyncMs(retryDelays[attempt]);
+        }
       }
-      throw renameErr;
     }
+    const code = (lastRenameErr as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
+      fs.writeFileSync(targetPath, content, "utf8");
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore temp cleanup failure
+      }
+      return;
+    }
+    throw lastRenameErr;
   } catch {
     try {
       fs.writeFileSync(targetPath, content, "utf8");
@@ -254,6 +311,213 @@ function writeFileAtomic(targetPath: string, content: string): void {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     } catch {
       // Ignore
+    }
+  }
+}
+
+function canonicalTouchedKey(file: { key?: string; absPath?: string; relPath?: string }): string {
+  return String(file.key || file.absPath || file.relPath || "")
+    .replace(/\\/g, "/")
+    .toLowerCase();
+}
+
+function splitSnapshotToSummaryAndDetail(snapshot: TelemetrySnapshot): {
+  summary: TelemetrySnapshot;
+  detailPayload: {
+    workers: Record<string, WorkerDetailPayload>;
+    touched: Record<string, TouchedFileDetailPayload>;
+  };
+  hasDetail: boolean;
+} {
+  const workersDetail: Record<string, WorkerDetailPayload> = {};
+  const touchedDetail: Record<string, TouchedFileDetailPayload> = {};
+  let hasDetail = false;
+
+  if (snapshot.isSubagent) {
+    const rawFiles = snapshot.touched?.files ?? [];
+    const summaryFiles = rawFiles.map((f) => {
+      const key = canonicalTouchedKey(f);
+      const netPatch = f.netPatch || "";
+      const latestPatch = f.latestPatch || "";
+      const hasPatch = Boolean(netPatch.trim() || latestPatch.trim());
+      if (key && hasPatch) {
+        touchedDetail[key] = { netPatch, latestPatch };
+        hasDetail = true;
+      }
+      return {
+        ...f,
+        netPatch: "",
+        latestPatch: "",
+        hasPatch,
+      };
+    });
+    const summary: SubagentTelemetrySnapshot = {
+      ...snapshot,
+      touched: snapshot.touched
+        ? {
+            totals: snapshot.touched.totals,
+            files: summaryFiles,
+          }
+        : undefined,
+    };
+    return {
+      summary,
+      detailPayload: { workers: workersDetail, touched: touchedDetail },
+      hasDetail,
+    };
+  }
+
+  const summaryWorkers = snapshot.workers.map((w) => {
+    const taskFull = w.taskFull || "";
+    const taskFullResolved = w.taskFullResolved || "";
+    const reportText = w.reportText || "";
+    const hasReport = Boolean(reportText.trim());
+    const hasTaskFull = Boolean(taskFullResolved.trim() || taskFull.trim());
+    if (w.id && (hasReport || hasTaskFull)) {
+      workersDetail[w.id] = { taskFull, taskFullResolved, reportText };
+      hasDetail = true;
+    }
+    return {
+      ...w,
+      taskFull: "",
+      taskFullResolved: "",
+      reportText: "",
+      hasReport,
+      hasTaskFull,
+    };
+  });
+
+  const summaryFiles = snapshot.touched.files.map((f) => {
+    const key = canonicalTouchedKey(f);
+    const netPatch = f.netPatch || "";
+    const latestPatch = f.latestPatch || "";
+    const hasPatch = Boolean(netPatch.trim() || latestPatch.trim());
+    if (key && hasPatch) {
+      touchedDetail[key] = { netPatch, latestPatch };
+      hasDetail = true;
+    }
+    return {
+      ...f,
+      netPatch: "",
+      latestPatch: "",
+      hasPatch,
+    };
+  });
+
+  const summary: MainTelemetrySnapshot = {
+    ...snapshot,
+    workers: summaryWorkers,
+    touched: {
+      ...snapshot.touched,
+      files: summaryFiles,
+    },
+  };
+
+  return {
+    summary,
+    detailPayload: { workers: workersDetail, touched: touchedDetail },
+    hasDetail,
+  };
+}
+
+function isPidDead(pid: unknown): boolean {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return code === "ESRCH";
+  }
+}
+
+export function cleanupStaleTelemetryFiles(
+  telemetryDir: string,
+  keepSafeId: string,
+  now = Date.now(),
+): void {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(telemetryDir);
+  } catch {
+    return;
+  }
+
+  let removed = 0;
+  const deadBaseIds = new Set<string>();
+
+  for (const name of entries) {
+    if (removed >= MAX_CLEANUP_FILES_PER_BOOT) break;
+    if (name.startsWith(`${keepSafeId}.`)) continue;
+    const fullPath = path.join(telemetryDir, name);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile()) continue;
+    const ageMs = now - stat.mtimeMs;
+
+    if (name.endsWith(".tmp")) {
+      if (ageMs >= STALE_TMP_AGE_MS) {
+        try {
+          fs.unlinkSync(fullPath);
+          removed++;
+        } catch {
+          // Ignore
+        }
+      }
+      continue;
+    }
+
+    if (
+      !name.endsWith(".json") ||
+      name.endsWith(".detail.json") ||
+      name.endsWith(".cmd.json") ||
+      name.includes(".subtouched.")
+    ) {
+      continue;
+    }
+
+    if (ageMs < STALE_DEAD_PID_MIN_AGE_MS) continue;
+
+    let shouldDelete = ageMs >= STALE_FALLBACK_AGE_MS;
+    if (!shouldDelete) {
+      try {
+        const raw = fs.readFileSync(fullPath, "utf8");
+        const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as { pid?: unknown };
+        if (isPidDead(parsed?.pid)) shouldDelete = true;
+      } catch {
+        shouldDelete = ageMs >= STALE_TMP_AGE_MS;
+      }
+    }
+
+    if (shouldDelete) {
+      const baseId = name.slice(0, -".json".length);
+      deadBaseIds.add(baseId);
+      try {
+        fs.unlinkSync(fullPath);
+        removed++;
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  for (const baseId of deadBaseIds) {
+    if (removed >= MAX_CLEANUP_FILES_PER_BOOT) break;
+    for (const suffix of [".detail.json", ".cmd.json"]) {
+      const p = path.join(telemetryDir, `${baseId}${suffix}`);
+      try {
+        if (fs.existsSync(p)) {
+          fs.unlinkSync(p);
+          removed++;
+        }
+      } catch {
+        // Ignore
+      }
     }
   }
 }
@@ -286,6 +550,7 @@ export class HerdrBridge {
   readonly isSubagent: boolean;
   readonly telemetryDir: string;
   readonly statePath: string;
+  readonly detailPath: string;
   readonly cmdPath: string;
   private readonly cmdFileName: string;
   private readonly subTouchedPrefix: string;
@@ -294,9 +559,12 @@ export class HerdrBridge {
   private readonly onSubagentTouched?: (payload: SubagentTouchedSpoolPayload) => void | Promise<void>;
 
   private debounceTimer?: ReturnType<typeof setTimeout>;
+  private cleanupTimer?: ReturnType<typeof setTimeout>;
   private cmdPollTimer?: ReturnType<typeof setInterval>;
   private watcher?: fs.FSWatcher;
   private processedCmdIds: string[] = [];
+  private lastDetailPayloadJson = "";
+  private detailRevision = 0;
   private disposed = false;
 
   constructor(opts: HerdrBridgeOptions) {
@@ -309,6 +577,7 @@ export class HerdrBridge {
     this.telemetryDir = getTelemetryDir();
     const safeId = safeTerminalFileId(opts.terminalId);
     this.statePath = path.join(this.telemetryDir, `${safeId}.json`);
+    this.detailPath = path.join(this.telemetryDir, `${safeId}.detail.json`);
     this.cmdFileName = `${safeId}.cmd.json`;
     this.cmdPath = path.join(this.telemetryDir, this.cmdFileName);
     this.subTouchedPrefix = `${safeId}.subtouched.`;
@@ -316,6 +585,14 @@ export class HerdrBridge {
     this.ensureDir();
     if (!this.isSubagent && (this.onCommand || this.onSubagentTouched)) {
       this.startCommandInbox();
+    }
+    if (!this.isSubagent) {
+      this.cleanupTimer = setTimeout(() => {
+        this.cleanupTimer = undefined;
+        if (this.disposed) return;
+        cleanupStaleTelemetryFiles(this.telemetryDir, safeId);
+      }, 1500);
+      this.cleanupTimer.unref?.();
     }
   }
 
@@ -352,9 +629,38 @@ export class HerdrBridge {
     if (!snapshot) return;
 
     this.ensureDir();
+    const { summary, detailPayload, hasDetail } = splitSnapshotToSummaryAndDetail(snapshot);
+
+    if (hasDetail || this.lastDetailPayloadJson) {
+      let detailPayloadJson: string;
+      try {
+        detailPayloadJson = JSON.stringify(detailPayload);
+      } catch {
+        detailPayloadJson = "";
+      }
+      if (detailPayloadJson && detailPayloadJson !== this.lastDetailPayloadJson) {
+        const detailDoc: TelemetryDetailSnapshot = {
+          version: TELEMETRY_VERSION,
+          terminalId: this.terminalId,
+          updatedAt: snapshot.updatedAt,
+          workers: detailPayload.workers,
+          touched: detailPayload.touched,
+        };
+        try {
+          writeFileAtomic(this.detailPath, JSON.stringify(detailDoc));
+          this.lastDetailPayloadJson = detailPayloadJson;
+          this.detailRevision += 1;
+        } catch {
+          // Non-fatal detail write failure
+        }
+      }
+    }
+
+    summary.detailRevision = this.detailRevision;
+
     let json: string;
     try {
-      json = JSON.stringify(snapshot);
+      json = JSON.stringify(summary);
     } catch {
       return;
     }
@@ -518,6 +824,10 @@ export class HerdrBridge {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = undefined;
     }
+    if (this.cleanupTimer) {
+      clearTimeout(this.cleanupTimer);
+      this.cleanupTimer = undefined;
+    }
     if (this.cmdPollTimer) {
       clearInterval(this.cmdPollTimer);
       this.cmdPollTimer = undefined;
@@ -531,7 +841,13 @@ export class HerdrBridge {
       this.watcher = undefined;
     }
 
-    const files = [this.statePath, this.cmdPath, `${this.statePath}.${process.pid}.tmp`];
+    const files = [
+      this.statePath,
+      this.detailPath,
+      this.cmdPath,
+      `${this.statePath}.${process.pid}.tmp`,
+      `${this.detailPath}.${process.pid}.tmp`,
+    ];
     for (const file of files) {
       try {
         if (fs.existsSync(file)) fs.unlinkSync(file);

@@ -60,7 +60,13 @@ registerHooks({
 });
 
 const { TouchedStore, TOUCHED_ENTRY_TYPE } = await import(pathToFileURL(path.join(extDir, "touched-store.ts")).href);
-const { HerdrBridge, writeSubagentTouchedSpool, getTelemetryDir, safeTerminalFileId } = await import(
+const {
+  HerdrBridge,
+  writeSubagentTouchedSpool,
+  getTelemetryDir,
+  safeTerminalFileId,
+  cleanupStaleTelemetryFiles,
+} = await import(
   pathToFileURL(path.join(extDir, "herdr-bridge.ts")).href
 );
 const { HarnessStore } = await import(pathToFileURL(path.join(extDir, "harness-store.ts")).href);
@@ -568,6 +574,118 @@ try {
     const after = store.snapshot()[0];
     assert.equal(after.editCount, 1);
     assert.equal(after.workerAddress, "w88");
+  });
+
+  // 11. HerdrBridge splits summary & detail, bumps detailRevision only on detail change, and cleans stale files
+  await test("HerdrBridge splits summary/detail files and cleans up stale telemetry", () => {
+    let reportText = "initial report";
+    let turns = 1;
+    const bridge = new HerdrBridge({
+      terminalId: "t_split",
+      isSubagent: false,
+      buildSnapshot: () => ({
+        version: 1,
+        terminalId: "t_split",
+        pid: process.pid,
+        isSubagent: false,
+        role: null,
+        parentAddress: null,
+        cwd: parentCwd,
+        sessionId: "sess-split",
+        sessionName: null,
+        updatedAt: Date.now(),
+        status: "idle",
+        model: { provider: "p", id: "m", thinking: "low" },
+        context: { tokens: 100, contextWindow: 1000, percent: 10, estimated: false, cost: 0.01 },
+        turns,
+        tierBar: { items: [], isCustomModel: false },
+        configuredRoles: [],
+        workers: [
+          {
+            id: "w1",
+            callId: "c1",
+            role: "scout",
+            termName: "scout",
+            address: "t_sub",
+            writable: false,
+            tier: "lite",
+            model: "m",
+            reused: false,
+            status: "completed",
+            turn: 1,
+            startedAt: 1,
+            finishedAt: 2,
+            durationMs: 1,
+            taskPreview: "preview",
+            taskFull: "full raw",
+            taskFullResolved: "full resolved",
+            taskFile: null,
+            reportText,
+          },
+        ],
+        touched: {
+          currentTurn: 1,
+          totals: { files: 1, added: 1, removed: 0 },
+          files: [
+            {
+              key: "src/a.ts",
+              relPath: "src/a.ts",
+              absPath: path.join(parentCwd, "src/a.ts"),
+              basename: "a.ts",
+              mark: "M",
+              added: 1,
+              removed: 0,
+              editCount: 1,
+              lastTurn: 1,
+              updatedAt: 10,
+              seq: 1,
+              netPatch: "@@ -1 +1 @@\n+hello",
+              latestPatch: "@@ -1 +1 @@\n+hello",
+            },
+          ],
+        },
+      }),
+    });
+
+    bridge.publishNow();
+    const s1 = JSON.parse(fs.readFileSync(bridge.statePath, "utf8"));
+    const d1 = JSON.parse(fs.readFileSync(bridge.detailPath, "utf8"));
+    assert.equal(s1.detailRevision, 1);
+    assert.equal(s1.workers[0].reportText, "");
+    assert.equal(s1.workers[0].hasReport, true);
+    assert.equal(s1.touched.files[0].netPatch, "");
+    assert.equal(s1.touched.files[0].hasPatch, true);
+    assert.equal(d1.workers.w1.reportText, "initial report");
+    assert.equal(d1.touched["src/a.ts"].netPatch, "@@ -1 +1 @@\n+hello");
+
+    turns = 2;
+    bridge.publishNow();
+    const s2 = JSON.parse(fs.readFileSync(bridge.statePath, "utf8"));
+    assert.equal(s2.turns, 2);
+    assert.equal(s2.detailRevision, 1);
+
+    reportText = "updated report";
+    bridge.publishNow();
+    const s3 = JSON.parse(fs.readFileSync(bridge.statePath, "utf8"));
+    const d3 = JSON.parse(fs.readFileSync(bridge.detailPath, "utf8"));
+    assert.equal(s3.detailRevision, 2);
+    assert.equal(d3.workers.w1.reportText, "updated report");
+
+    const staleState = path.join(bridge.telemetryDir, "t_dead.json");
+    const staleDetail = path.join(bridge.telemetryDir, "t_dead.detail.json");
+    fs.writeFileSync(staleState, JSON.stringify({ version: 1, pid: 99999999 }), "utf8");
+    fs.writeFileSync(staleDetail, JSON.stringify({ version: 1 }), "utf8");
+    const oldDate = new Date(Date.now() - 10 * 60 * 1000);
+    fs.utimesSync(staleState, oldDate, oldDate);
+
+    cleanupStaleTelemetryFiles(bridge.telemetryDir, safeTerminalFileId("t_split"));
+    assert.equal(fs.existsSync(staleState), false);
+    assert.equal(fs.existsSync(staleDetail), false);
+    assert.equal(fs.existsSync(bridge.statePath), true);
+
+    bridge.dispose();
+    assert.equal(fs.existsSync(bridge.statePath), false);
+    assert.equal(fs.existsSync(bridge.detailPath), false);
   });
 
   console.log(results.join("\n"));
