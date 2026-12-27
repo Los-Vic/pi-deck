@@ -1,5 +1,7 @@
 # pi-deck
 
+[![Tests](https://github.com/Los-Vic/pi-deck/actions/workflows/test.yml/badge.svg)](https://github.com/Los-Vic/pi-deck/actions/workflows/test.yml)
+
 A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired with a lightweight telemetry bridge extension for [Pi](https://github.com/earendil-works/pi).
 
 面向 **Herdr** 的侧栏驾驶舱 Mod，搭配 **Pi** 轻量级遥测桥接扩展使用：集中展示多会话状态、主/子会话上下文与总花费、子 agent 时间轴与实时详情、以及本次会话改动的统一 Diff。
@@ -14,16 +16,19 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 
 ### English
 - **Multi-Session AGENTS List**: Priority or grouped view with compact terminal ID badges (`t39`, `t40`), duplicate title cleanup, live child counts, pin-to-top, and status highlighting.
-- **SESSION Cockpit Card**:
+- **Cyber-Cockpit HUD & Live Flight Telemetry**:
+  - Zoom-invariant GPUI chamfered polygon frames and numbered dashed bus headers (`AGENTS`, `COCKPIT`, `HARNESS`, `TOUCHED`).
   - Provider eyebrow, model ID, thinking badge, and `custom` model indicator when outside configured tiers.
   - Project folder basename, session name, telemetry freshness clock, and **stale detection** (warns when `working` stops updating for ≥60s).
-  - GPUI-drawn **Context Donut Ring** (`PathBuilder` + `paint_path`) with exact `tokens / window` and remaining capacity.
+  - Orbital **Context Reactor Ring** (`PathBuilder` + `paint_path`) with exact `tokens / window` and remaining capacity.
+  - **2×2 Live Flight Telemetry Matrix & Dual-Trace Visor**: Live phase indicator, `tok/s` (buffered-reasoning anchor guard), TTFT, prompt cache hit ratio (neutral cold-cache styling), active tool target/timer, plus throughput spectrum and cubic-Bezier oscilloscope traces.
   - **Total Cost Roll-up (`Σ`)**: Sums the main session cost plus deduplicated subagent costs (handles reused singleton terminals without double-counting), rendered with a **Main vs Sub cost breakdown bar** and detailed hover tooltip.
-  - Configured **ROLES color legend** and interactive **Tier switcher** (`/plan`, `/deep`, `/exec`, etc.).
+  - Configured **ROLES color legend** and chamfered fire-control **Tier switcher** (`/plan`, `/deep`, `/exec`, etc., including armed busy-turn queueing).
+  - **Clean Exit vs Lock/Wake Resilience**: Clears cached cockpit state immediately when Pi exits back to a live shell (ignoring sticky `pane.app`/`program.key="pi"` and expiring zombie snapshots), while preserving bounded retries across lock/wake.
 - **HARNESS Orchestration View**:
   - **Mini Gantt Timeline**: Shows up to 6 recent worker runs aligned newest-first with the Settled list, short terminal labels, and reused run markers (`*`).
   - Live worker cards with `R/W` / `R/O` badges, turn progress pips, mini context bar, touched file count, and Focus / Peek / Kill (2-click confirm) actions.
-  - Settled worker rows showing role badge, summary, file count, cost, and duration.
+  - Settled worker rows showing role badge, summary, file count, cost, duration, and **one-click purge** for settled read-only panes.
 - **Live Worker Dossier Modal** (click any worker):
   - Auto-refreshes via `watchFolder` + 1s live timer.
   - **Two-layer structured header**: identity & actions bar + 4 telemetry tiles (`MODEL`, `CONTEXT`, `TURNS`, `TIMING`).
@@ -40,16 +45,19 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 
 ### 中文
 - **AGENTS 多会话列表**：支持按优先级/按空间分组，显示短终端地址徽标（`t39` / `t40`）、清理冗余前缀、活跃子会话徽标、置顶与状态高亮。
-- **SESSION 驾驶舱卡片**：
+- **COCKPIT 赛博驾驶舱 HUD 与实时飞行遥测**：
+  - 缩放无关的 GPUI 切角多边形边框与编号虚线总线标题（`AGENTS`、`COCKPIT`、`HARNESS`、`TOUCHED`）。
   - 展示 provider 眉标、模型 ID、thinking 档位、自定义模型（`custom`）徽标。
   - 展示项目目录、会话名、遥测新鲜度及 **stale 告警**（`working` 状态超过 60s 未更新自动提醒）。
-  - 基于 GPUI `PathBuilder` + `paint_path` 绘制 **上下文环形进度图**，并精确对齐 `tokens / window` 与剩余容量。
+  - 基于 GPUI `PathBuilder` + `paint_path` 绘制 **轨道反应堆上下文环形进度图**，并精确对齐 `tokens / window` 与剩余容量。
+  - **2×2 实时飞行遥测矩阵与双轨示波视窗**：实时阶段引擎、输出速度 `tok/s`（含缓冲推理锚点防护）、首字延迟 TTFT、缓存命中率（冷缓存中性配色不误报）、当前工具目标/计时，以及吞吐频谱与三次贝塞尔示波曲线。
   - **主/子总花费汇总（`Σ`）**：自动累加主会话与子会话花费（对复用终端去重避免重复计算），配合 **Main vs Sub 成本占比条** 与悬停明细 tooltip。
-  - **ROLES 角色色点图例** 与可点击的 **Tier 档位切换栏**。
+  - **ROLES 角色色点图例** 与切角火控 **Tier 档位切换栏**（支持忙碌轮次预装排队）。
+  - **退出即清理与休眠/唤醒容错**：当 Pi 在终端中退出回到 shell 时立即清空缓存的驾驶舱状态（忽略残留的 `pane.app`/`program.key="pi"` 并过期僵尸快照），同时保留系统锁屏/唤醒时的瞬态重试保护。
 - **HARNESS 编排视图**：
   - **迷你 Gantt 时间轴**：展示最近 6 次 worker 运行，按最新在前与 Settled 列表一一对应，带短终端标与复用标记（`*`）。
   - 实时 worker 卡片包含 `R/W` / `R/O` 权限标、轮次进度点、迷你上下文条、改动文件数及 `Focus / Peek / Kill（二次确认）` 操作。
-  - Settled 列表同时展示角色、摘要、改动文件数、花费与耗时。
+  - Settled 列表同时展示角色、摘要、改动文件数、花费、耗时，并支持 **一键清理已结束的只读子窗格**。
 - **实时 Worker 二级窗口**（点击任意 worker）：
   - 基于 `watchFolder` + 1s 走表实时更新，内置请求序号防竞态。
   - **双层结构化头部**：身份与操作栏 + 4 格指标卡（`MODEL` / `CONTEXT` / `TURNS` / `TIMING`）。
@@ -160,7 +168,7 @@ Restart Pi (or reload extensions) and Herdr reloads the mod automatically.
 ## Development & Tests / 开发与测试
 
 ```bash
-# Run pure model + bridge tests (Node 22+)
+# Run pure model + bridge tests (Node 22.6+ / Node 24)
 node --test tests/pi-deck.test.mjs && node tests/pi-deck-bridge.test.mjs
 
 # Validate mod against your local Herdr app
