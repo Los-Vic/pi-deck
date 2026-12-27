@@ -99,6 +99,7 @@ export interface MainTelemetrySnapshot {
   cwd: string;
   sessionId: string;
   sessionName: string | null;
+  oscStatus?: boolean;
   updatedAt: number;
   detailRevision?: number;
   status: "idle" | "working";
@@ -130,6 +131,7 @@ export interface SubagentTelemetrySnapshot {
   role: SubagentRoleIdentity | null;
   parentAddress: string | null;
   cwd: string;
+  oscStatus?: boolean;
   updatedAt: number;
   detailRevision?: number;
   status: "idle" | "working";
@@ -340,6 +342,40 @@ function writeFileAtomic(targetPath: string, content: string): void {
   }
 }
 
+function unlinkFileWithRetry(targetPath: string, tombstoneOnLock = false): void {
+  const retryDelays = [10, 20, 35, 50];
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    try {
+      fs.unlinkSync(targetPath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "ENOENT") return;
+      lastErr = err;
+      if (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") {
+        break;
+      }
+      if (attempt < retryDelays.length) {
+        sleepSyncMs(retryDelays[attempt]);
+      }
+    }
+  }
+  const code = (lastErr as NodeJS.ErrnoException | undefined)?.code;
+  if (tombstoneOnLock && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+    try {
+      fs.writeFileSync(targetPath, '{"version":1,"exited":true}', "utf8");
+    } catch {
+      // Ignore tombstone fallback failure
+    }
+    try {
+      fs.unlinkSync(targetPath);
+    } catch {
+      // Ignore final unlink failure; tombstone prevents stale parse
+    }
+  }
+}
+
 function canonicalTouchedKey(file: { key?: string; absPath?: string; relPath?: string }): string {
   return String(file.key || file.absPath || file.relPath || "")
     .replace(/\\/g, "/")
@@ -508,15 +544,23 @@ export function cleanupStaleTelemetryFiles(
 
     if (ageMs < STALE_DEAD_PID_MIN_AGE_MS) continue;
 
-    let shouldDelete = ageMs >= STALE_FALLBACK_AGE_MS;
-    if (!shouldDelete) {
-      try {
-        const raw = fs.readFileSync(fullPath, "utf8");
-        const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as { pid?: unknown };
-        if (isPidDead(parsed?.pid)) shouldDelete = true;
-      } catch {
-        shouldDelete = ageMs >= STALE_TMP_AGE_MS;
+    let shouldDelete = false;
+    try {
+      const raw = fs.readFileSync(fullPath, "utf8");
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as {
+        pid?: unknown;
+        exited?: unknown;
+      };
+      if (parsed?.exited === true || isPidDead(parsed?.pid)) {
+        shouldDelete = true;
+      } else if (
+        ageMs >= STALE_FALLBACK_AGE_MS &&
+        !(typeof parsed?.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0)
+      ) {
+        shouldDelete = true;
       }
+    } catch {
+      shouldDelete = ageMs >= STALE_TMP_AGE_MS;
     }
 
     if (shouldDelete) {
@@ -607,11 +651,15 @@ export class HerdrBridge {
   readonly statePath: string;
   readonly detailPath: string;
   readonly cmdPath: string;
+  private readonly safeId: string;
   private readonly cmdFileName: string;
   private readonly subTouchedPrefix: string;
   private readonly buildSnapshot: () => TelemetrySnapshot | null;
   private readonly onCommand?: (cmd: BridgeCommand) => void | Promise<void>;
   private readonly onSubagentTouched?: (payload: SubagentTouchedSpoolPayload) => void | Promise<void>;
+  private readonly handleProcessExit = (): void => {
+    this.dispose();
+  };
 
   private debounceTimer?: ReturnType<typeof setTimeout>;
   private cleanupTimer?: ReturnType<typeof setTimeout>;
@@ -631,12 +679,14 @@ export class HerdrBridge {
 
     this.telemetryDir = getTelemetryDir();
     const safeId = safeTerminalFileId(opts.terminalId);
+    this.safeId = safeId;
     this.statePath = path.join(this.telemetryDir, `${safeId}.json`);
     this.detailPath = path.join(this.telemetryDir, `${safeId}.detail.json`);
     this.cmdFileName = `${safeId}.cmd.json`;
     this.cmdPath = path.join(this.telemetryDir, this.cmdFileName);
     this.subTouchedPrefix = `${safeId}.subtouched.`;
 
+    process.on("exit", this.handleProcessExit);
     this.ensureDir();
     if (!this.isSubagent && (this.onCommand || this.onSubagentTouched)) {
       this.startCommandInbox();
@@ -851,6 +901,7 @@ export class HerdrBridge {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    process.off("exit", this.handleProcessExit);
 
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
@@ -873,36 +924,26 @@ export class HerdrBridge {
       this.watcher = undefined;
     }
 
-    const files = [
-      this.statePath,
-      this.detailPath,
-      this.cmdPath,
-      `${this.statePath}.${process.pid}.tmp`,
-      `${this.detailPath}.${process.pid}.tmp`,
-    ];
-    for (const file of files) {
-      try {
-        if (fs.existsSync(file)) fs.unlinkSync(file);
-      } catch {
-        // Best-effort cleanup
-      }
-    }
+    unlinkFileWithRetry(this.statePath, true);
+    unlinkFileWithRetry(this.detailPath, false);
+    unlinkFileWithRetry(this.cmdPath, false);
 
-    if (!this.isSubagent) {
-      try {
-        const entries = fs.readdirSync(this.telemetryDir);
-        for (const name of entries) {
-          if (name.startsWith(this.subTouchedPrefix) && name.endsWith(".json")) {
-            try {
-              fs.unlinkSync(path.join(this.telemetryDir, name));
-            } catch {
-              // Best-effort cleanup
-            }
-          }
+    const stateTmpPrefix = `${this.safeId}.json.${process.pid}.`;
+    const detailTmpPrefix = `${this.safeId}.detail.json.${process.pid}.`;
+    try {
+      const entries = fs.readdirSync(this.telemetryDir);
+      for (const name of entries) {
+        const isOwnTmp =
+          name.endsWith(".tmp") &&
+          (name.startsWith(stateTmpPrefix) || name.startsWith(detailTmpPrefix));
+        const isSubSpool =
+          !this.isSubagent && name.startsWith(this.subTouchedPrefix) && name.endsWith(".json");
+        if (isOwnTmp || isSubSpool) {
+          unlinkFileWithRetry(path.join(this.telemetryDir, name), false);
         }
-      } catch {
-        // Ignore
       }
+    } catch {
+      // Ignore
     }
   }
 }

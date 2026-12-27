@@ -1517,6 +1517,62 @@ try {
     );
   });
 
+  await test("HerdrBridge dispose removes sequenced tmp files and unregisters exit hook, and cleanupStaleTelemetryFiles preserves live PIDs", () => {
+    const exitBefore = process.listenerCount("exit");
+    const termId = "t-exit-clean";
+    const bridge = new HerdrBridge({
+      terminalId: termId,
+      isSubagent: false,
+      buildSnapshot: () => ({
+        version: 1,
+        terminalId: termId,
+        pid: process.pid,
+        isSubagent: false,
+        role: null,
+        parentAddress: null,
+        cwd: parentCwd,
+        sessionId: "s-clean",
+        sessionName: null,
+        oscStatus: true,
+        updatedAt: Date.now(),
+        status: "idle",
+        model: null,
+        context: { tokens: 0, contextWindow: 1000, percent: 0, estimated: false, cost: null },
+        turns: 0,
+        tierBar: { items: [], isCustomModel: false },
+        configuredRoles: [],
+        workers: [],
+        touched: { currentTurn: 0, totals: { files: 0, added: 0, removed: 0 }, files: [] },
+      }),
+    });
+    assert.equal(process.listenerCount("exit"), exitBefore + 1);
+    bridge.publishNow();
+    assert.equal(fs.existsSync(bridge.statePath), true);
+
+    const leakedTmp = `${bridge.statePath}.${process.pid}.7.tmp`;
+    fs.writeFileSync(leakedTmp, "partial", "utf8");
+
+    bridge.dispose();
+    assert.equal(process.listenerCount("exit"), exitBefore);
+    assert.equal(fs.existsSync(bridge.statePath), false);
+    assert.equal(fs.existsSync(leakedTmp), false);
+
+    // cleanupStaleTelemetryFiles removes exited tombstones while preserving >24h live-PID files
+    const telDir = getTelemetryDir();
+    const tombstonePath = path.join(telDir, "t-tombstone.json");
+    const liveLongPath = path.join(telDir, "t-live-long.json");
+    fs.writeFileSync(tombstonePath, '{"version":1,"exited":true}', "utf8");
+    fs.writeFileSync(liveLongPath, JSON.stringify({ version: 1, pid: process.pid }), "utf8");
+    const oldTime = new Date(Date.now() - 30 * 60 * 60 * 1000);
+    fs.utimesSync(tombstonePath, oldTime, oldTime);
+    fs.utimesSync(liveLongPath, oldTime, oldTime);
+
+    cleanupStaleTelemetryFiles(telDir, "t-other");
+    assert.equal(fs.existsSync(tombstonePath), false);
+    assert.equal(fs.existsSync(liveLongPath), true);
+    fs.unlinkSync(liveLongPath);
+  });
+
   console.log(results.join("\n"));
   console.log(`\nALL ${results.length} TESTS PASSED`);
 } finally {

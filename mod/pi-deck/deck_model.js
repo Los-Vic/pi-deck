@@ -5,6 +5,9 @@ const HUNK_HEADER_RE = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)/;
 const WIDE_GLYPH_RE =
   /[\p{Ideographic}\p{Emoji_Presentation}\p{Extended_Pictographic}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\ufe10-\ufe19\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6]/gu;
 
+export const BOOT_PROGRAM_GRACE_MS = 15_000;
+export const EXITED_TELEMETRY_GRACE_MS = 3_000;
+
 export function safeTerminalFileId(id) {
   return String(id ?? "").replace(/[^a-zA-Z0-9._-]/g, "_");
 }
@@ -27,16 +30,162 @@ function hasRoleArgv(term) {
   return false;
 }
 
-function isPiLike(term, pane) {
-  return (
-    term?.app === "pi" ||
-    term?.program?.key === "pi" ||
-    pane?.app === "pi" ||
-    pane?.program?.key === "pi"
-  );
+export function buildPiAgentAddrSet(agents = []) {
+  const set = new Set();
+  if (!Array.isArray(agents)) return set;
+  for (const a of agents) {
+    if (!a?.address) continue;
+    if (a.app === "pi" || (!a.app && a.program?.key === "pi")) {
+      set.add(a.address);
+    }
+  }
+  return set;
 }
 
-export function isSubagentTerminal(term, pane, termByAddr = null, paneByTerm = null) {
+export function hasActivePiSignal(term, pane = null, piAgentAddrSet = null) {
+  const addr = term?.address || pane?.terminal || null;
+  if (addr && piAgentAddrSet instanceof Set && piAgentAddrSet.has(addr)) {
+    return true;
+  }
+  const termReportApp =
+    term?.report && typeof term.report === "object" ? term.report.app : null;
+  const termStatusApp =
+    term?.status && typeof term.status === "object" ? term.status.app : null;
+  if (termReportApp === "pi" || termStatusApp === "pi") {
+    return true;
+  }
+
+  // Herdr keeps `pane.app === "pi"` from static launch argv (`pwsh -NoExit -Command "& 'pi'"`)
+  // even after Pi exits. Once an OSC 7501 session has reported (`term.reported === true`) and
+  // its live status/report cleared to `null`, there is no active Pi signal.
+  const statusCleared =
+    term?.status == null &&
+    (pane == null || pane?.status == null) &&
+    termReportApp == null;
+  if (statusCleared && term?.reported === true) {
+    return false;
+  }
+
+  if (term?.app === "pi") {
+    return true;
+  }
+  if (pane?.app === "pi") {
+    const hasExplicitNullStatus = term?.status === null || pane?.status === null;
+    if (!hasExplicitNullStatus) {
+      return true;
+    }
+  }
+
+  const hasNonPiApp =
+    (typeof term?.app === "string" && term.app && term.app !== "pi") ||
+    (typeof termReportApp === "string" && termReportApp && termReportApp !== "pi") ||
+    (typeof termStatusApp === "string" && termStatusApp && termStatusApp !== "pi") ||
+    (typeof pane?.app === "string" && pane.app && pane.app !== "pi");
+  if (hasNonPiApp) return false;
+
+  const hasPiProgram = term?.program?.key === "pi" || pane?.program?.key === "pi";
+  if (hasPiProgram && (term?.status != null || pane?.status != null)) {
+    return true;
+  }
+  return false;
+}
+
+export function hasAgentExitedInTerminal(term, pane = null, piAgentAddrSet = null) {
+  if (!term) return false;
+  if (hasActivePiSignal(term, pane, piAgentAddrSet)) return false;
+
+  const termReportApp =
+    term?.report && typeof term.report === "object" ? term.report.app : null;
+  const termStatusApp =
+    term?.status && typeof term.status === "object" ? term.status.app : null;
+  const hasNonPiApp =
+    (typeof term?.app === "string" && term.app && term.app !== "pi") ||
+    (typeof termReportApp === "string" && termReportApp && termReportApp !== "pi") ||
+    (typeof termStatusApp === "string" && termStatusApp && termStatusApp !== "pi") ||
+    (typeof pane?.app === "string" && pane.app && pane.app !== "pi");
+  if (hasNonPiApp) return true;
+
+  // Herdr sets `term.reported = true` once an OSC 7501 agent reports status,
+  // and resets `status` and `report` to `null` when that agent exits back to the shell.
+  if (
+    term.reported === true &&
+    term.status == null &&
+    termReportApp == null &&
+    (pane == null || pane.status == null)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isPiLike(term, pane = null, piAgentAddrSet = null, now = Date.now()) {
+  if (hasActivePiSignal(term, pane, piAgentAddrSet)) return true;
+  if (hasAgentExitedInTerminal(term, pane, piAgentAddrSet)) return false;
+
+  const hasPiProgram = term?.program?.key === "pi" || pane?.program?.key === "pi";
+  if (!hasPiProgram) return false;
+
+  // Terminals launched via Herdr's `+ -> Pi` (`pwsh -NoExit -Command "& 'pi'"`) keep
+  // `program.key === "pi"` from `argv`. Before any agent reports (`reported === false`
+  // and `status === null`), allow a bounded startup window for Pi to boot.
+  const hasExplicitNullStatus = term?.status === null || pane?.status === null;
+  if (hasExplicitNullStatus) {
+    const startMs = Math.max(
+      Number(term?.program_started_ms) || 0,
+      Number(term?.created_ms) || 0,
+    );
+    if (startMs > 0 && now - startMs >= BOOT_PROGRAM_GRACE_MS) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isValidTelemetrySnapshot(
+  parsed,
+  term = null,
+  pane = null,
+  piAgentAddrSet = null,
+  now = Date.now(),
+) {
+  if (!parsed || typeof parsed !== "object" || parsed.version !== 1) return false;
+  if (parsed.exited === true) return false;
+  if (parsed.oscStatus === true && hasAgentExitedInTerminal(term, pane, piAgentAddrSet)) {
+    const ageMs =
+      typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt)
+        ? Math.max(0, now - parsed.updatedAt)
+        : Infinity;
+    if (ageMs >= EXITED_TELEMETRY_GRACE_MS) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function shouldRetainCachedTelemetryOnMiss({
+  term = null,
+  pane = null,
+  piAgentAddrSet = null,
+  missCount = 1,
+  maxMisses = 4,
+} = {}) {
+  if (!term || !isLiveTerminal(term)) return false;
+  if (hasAgentExitedInTerminal(term, pane, piAgentAddrSet)) return false;
+  const safeMax = Math.max(1, Math.floor(Number(maxMisses) || 4));
+  const budget = hasActivePiSignal(term, pane, piAgentAddrSet)
+    ? safeMax
+    : Math.min(2, safeMax);
+  return missCount <= budget;
+}
+
+export function isSubagentTerminal(
+  term,
+  pane,
+  termByAddr = null,
+  paneByTerm = null,
+  piAgentAddrSet = null,
+  now = Date.now(),
+) {
   if (!term) return false;
   if (hasRoleArgv(term)) return true;
 
@@ -45,7 +194,11 @@ export function isSubagentTerminal(term, pane, termByAddr = null, paneByTerm = n
     if (termByAddr) {
       const parentTerm = termByAddr.get(parentAddr);
       const parentPane = paneByTerm ? paneByTerm.get(parentAddr) : null;
-      if (parentTerm && isLiveTerminal(parentTerm) && isPiLike(parentTerm, parentPane)) {
+      if (
+        parentTerm &&
+        isLiveTerminal(parentTerm) &&
+        isPiLike(parentTerm, parentPane, piAgentAddrSet, now)
+      ) {
         return true;
       }
       if (pane?.name && KNOWN_ROLE_RE.test(pane.name) && parentTerm && isLiveTerminal(parentTerm)) {
@@ -58,7 +211,14 @@ export function isSubagentTerminal(term, pane, termByAddr = null, paneByTerm = n
   return false;
 }
 
-function isMainPiCandidate(addr, termByAddr, paneByTerm, telemetryMap) {
+function isMainPiCandidate(
+  addr,
+  termByAddr,
+  paneByTerm,
+  telemetryMap,
+  piAgentAddrSet = null,
+  now = Date.now(),
+) {
   const term = termByAddr.get(addr);
   if (!term || !isLiveTerminal(term)) return false;
   const pane = paneByTerm.get(addr) ?? null;
@@ -67,8 +227,8 @@ function isMainPiCandidate(addr, termByAddr, paneByTerm, telemetryMap) {
     if (tel.isSubagent === true) return false;
     if (tel.isSubagent === false) return true;
   }
-  if (!isPiLike(term, pane)) return false;
-  if (isSubagentTerminal(term, pane, termByAddr, paneByTerm)) return false;
+  if (!isPiLike(term, pane, piAgentAddrSet, now)) return false;
+  if (isSubagentTerminal(term, pane, termByAddr, paneByTerm, piAgentAddrSet, now)) return false;
   return true;
 }
 
@@ -78,7 +238,15 @@ function normalizeTermStatus(raw) {
   return "idle";
 }
 
-function buildOrchestratorList(spacesList, panesList, termByAddr, paneByTerm, telemetryMap) {
+function buildOrchestratorList(
+  spacesList,
+  panesList,
+  termByAddr,
+  paneByTerm,
+  telemetryMap,
+  piAgentAddrSet = null,
+  now = Date.now(),
+) {
   const activeSpace = spacesList.find((s) => s.active) ?? null;
   const spaceByTab = new Map();
   const tabById = new Map();
@@ -93,7 +261,9 @@ function buildOrchestratorList(spacesList, panesList, termByAddr, paneByTerm, te
   const list = [];
 
   for (const [addr, term] of termByAddr.entries()) {
-    if (!isMainPiCandidate(addr, termByAddr, paneByTerm, telemetryMap)) continue;
+    if (!isMainPiCandidate(addr, termByAddr, paneByTerm, telemetryMap, piAgentAddrSet, now)) {
+      continue;
+    }
     seen.add(addr);
     const pane = paneByTerm.get(addr) ?? null;
     const space = pane ? spaceByTab.get(pane.tab) ?? null : null;
@@ -128,12 +298,15 @@ export function resolveTargetOrchestrator({
   panes = [],
   focused = null,
   terminals = [],
+  agents = [],
   pinnedId = null,
   telemetryMap = {},
+  now = Date.now(),
 } = {}) {
   const spacesList = Array.isArray(spaces) ? spaces : [];
   const panesList = Array.isArray(panes) ? panes : [];
   const termsList = Array.isArray(terminals) ? terminals : [];
+  const piAgentAddrSet = buildPiAgentAddrSet(agents);
 
   const termByAddr = new Map();
   for (const t of termsList) {
@@ -150,10 +323,15 @@ export function resolveTargetOrchestrator({
     termByAddr,
     paneByTerm,
     telemetryMap,
+    piAgentAddrSet,
+    now,
   );
 
-  // 1. Honor pinned terminal if it is still live
-  if (pinnedId && termByAddr.has(pinnedId) && isLiveTerminal(termByAddr.get(pinnedId))) {
+  // 1. Honor pinned terminal if it is still a live main Pi candidate
+  if (
+    pinnedId &&
+    isMainPiCandidate(pinnedId, termByAddr, paneByTerm, telemetryMap, piAgentAddrSet, now)
+  ) {
     return { targetId: pinnedId, pinned: true, orchestrators };
   }
 
@@ -171,7 +349,7 @@ export function resolveTargetOrchestrator({
       visited.add(cur);
       const term = termByAddr.get(cur);
       if (!term) break;
-      if (isMainPiCandidate(cur, termByAddr, paneByTerm, telemetryMap)) {
+      if (isMainPiCandidate(cur, termByAddr, paneByTerm, telemetryMap, piAgentAddrSet, now)) {
         topmostMainPi = cur;
       }
       const parentAddr = typeof term.parent === "string" && term.parent.trim()
@@ -191,7 +369,9 @@ export function resolveTargetOrchestrator({
   if (activeTab) {
     for (const p of panesList) {
       if (p.tab === activeTab.id && p.terminal) {
-        if (isMainPiCandidate(p.terminal, termByAddr, paneByTerm, telemetryMap)) {
+        if (
+          isMainPiCandidate(p.terminal, termByAddr, paneByTerm, telemetryMap, piAgentAddrSet, now)
+        ) {
           return { targetId: p.terminal, pinned: false, orchestrators };
         }
       }
@@ -203,7 +383,9 @@ export function resolveTargetOrchestrator({
     const tabIds = new Set((activeSpace.tabs ?? []).map((t) => t.id));
     for (const p of panesList) {
       if (tabIds.has(p.tab) && p.terminal) {
-        if (isMainPiCandidate(p.terminal, termByAddr, paneByTerm, telemetryMap)) {
+        if (
+          isMainPiCandidate(p.terminal, termByAddr, paneByTerm, telemetryMap, piAgentAddrSet, now)
+        ) {
           return { targetId: p.terminal, pinned: false, orchestrators };
         }
       }

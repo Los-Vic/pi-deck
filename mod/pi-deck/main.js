@@ -29,6 +29,12 @@ import {
 } from "herdr";
 import {
   safeTerminalFileId,
+  buildPiAgentAddrSet,
+  hasAgentExitedInTerminal,
+  isPiLike,
+  isValidTelemetrySnapshot,
+  shouldRetainCachedTelemetryOnMiss,
+  EXITED_TELEMETRY_GRACE_MS,
   resolveTargetOrchestrator,
   mergeWorkersWithLive,
   collectWorkerFiles,
@@ -1325,6 +1331,7 @@ export default class PiDeck extends View {
     this.isPinned = false;
     this.telemetryMap = {};
     this.subTelemetryMap = {};
+    this.telemetryMissCount = {};
     this.detailCache = {};
     this.loadedSig = "";
     this.loadPending = false;
@@ -1336,6 +1343,7 @@ export default class PiDeck extends View {
     this.watchRetryTask = null;
     this.retryTask = null;
     this.retryAttempt = 0;
+    this.zombieVerifyTask = null;
     this.lastVisible = window()?.visible !== false;
     this.tickTask = null;
     this.confirmKillAddr = null;
@@ -1403,6 +1411,8 @@ export default class PiDeck extends View {
     this.watchRetryTask = null;
     this.retryTask?.cancel();
     this.retryTask = null;
+    this.zombieVerifyTask?.cancel();
+    this.zombieVerifyTask = null;
     this.tickTask?.cancel();
     this.tickTask = null;
     this.ageTickTask?.cancel();
@@ -1552,29 +1562,34 @@ export default class PiDeck extends View {
     for (const term of termsList) {
       if (term?.address) termByAddr.set(term.address, term);
     }
+    const paneByTerm = new Map();
+    for (const p of panesList) {
+      if (p?.terminal) paneByTerm.set(p.terminal, p);
+    }
     const agentByAddr = new Map();
     for (const a of allAgents) {
       if (a?.address) agentByAddr.set(a.address, a);
     }
+    const piAgentAddrSet = buildPiAgentAddrSet(allAgents);
     const itemByAddr = new Map();
     for (const item of agentData.ordered) {
       itemByAddr.set(item.agent.address, item);
     }
 
+    const now = Date.now();
     const visited = new Set();
     let cur = focusAddr;
     let matchedNonPi = null;
     for (let depth = 0; depth < 8 && cur && !visited.has(cur); depth++) {
       visited.add(cur);
       const term = termByAddr.get(cur);
+      const pane = paneByTerm.get(cur) ?? null;
       const agent = agentByAddr.get(cur);
       const tel = this.telemetryMap[cur];
       const isPi =
         tel?.isSubagent === false ||
-        term?.app === "pi" ||
-        term?.program?.key === "pi" ||
-        agent?.app === "pi" ||
-        agent?.program?.key === "pi";
+        piAgentAddrSet.has(cur) ||
+        isPiLike(term, pane, piAgentAddrSet, now);
       if (isPi) return null;
       if (agent) matchedNonPi = agent;
       const parentAddr = typeof term?.parent === "string" && term.parent.trim() ? term.parent.trim() : null;
@@ -1725,12 +1740,21 @@ export default class PiDeck extends View {
     });
   }
 
-  async loadDetailForTerminal(terminalId, expectedRev = null, cacheObj = null) {
+  async loadDetailForTerminal(terminalId, expectedRev = null, cacheObj = null, sessionKey = "") {
     if (!terminalId) return null;
     const cache = cacheObj ?? this.detailCache;
+    const liveTel =
+      cacheObj == null
+        ? (this.telemetryMap[terminalId] ?? this.subTelemetryMap[terminalId] ?? null)
+        : null;
+    const effSession =
+      sessionKey ||
+      liveTel?.sessionId ||
+      (typeof liveTel?.pid === "number" ? String(liveTel.pid) : "");
     const cached = cache[terminalId];
     if (
       cached &&
+      (!effSession || !cached.sessionKey || cached.sessionKey === effSession) &&
       (expectedRev === null ||
         expectedRev === undefined ||
         cached.rev === expectedRev)
@@ -1743,10 +1767,17 @@ export default class PiDeck extends View {
     );
     const parsed = parseJsonSafe(raw);
     if (parsed && parsed.version === 1) {
-      cache[terminalId] = { rev: expectedRev ?? parsed.updatedAt ?? 0, data: parsed };
+      cache[terminalId] = {
+        rev: expectedRev ?? parsed.updatedAt ?? 0,
+        sessionKey: effSession,
+        data: parsed,
+      };
       return parsed;
     }
-    return cached?.data ?? null;
+    if (cached && (!effSession || !cached.sessionKey || cached.sessionKey === effSession)) {
+      return cached.data;
+    }
+    return null;
   }
 
   collectDiffDetailTargets(files) {
@@ -1769,9 +1800,10 @@ export default class PiDeck extends View {
     };
   }
 
-  computeSignature(ctxData) {
+  computeSignature(ctxData, liveAgents = null) {
     const terms = ctxData.terminals ?? [];
     const panesList = ctxData.panes ?? [];
+    const agentsList = Array.isArray(liveAgents) ? liveAgents : (agents() ?? []);
     const paneByTerm = new Map();
     for (const p of panesList) {
       if (p?.terminal) paneByTerm.set(p.terminal, p);
@@ -1780,13 +1812,38 @@ export default class PiDeck extends View {
       .filter((t) => t && t.address && (t.state === undefined || t.state === "live"))
       .map((t) => {
         const pane = paneByTerm.get(t.address);
-        const appKey = t.app || t.program?.key || "";
-        const paneApp = pane?.app || pane?.program?.key || "";
-        return `${t.address}:${t.parent ?? ""}:${appKey}:${paneApp}`;
+        const termApp =
+          t.app ||
+          (t.report && typeof t.report === "object" ? t.report.app : "") ||
+          (t.status && typeof t.status === "object" ? t.status.app : "") ||
+          "";
+        const termProg = t.program?.key || "";
+        const paneApp = pane?.app || "";
+        const paneProg = pane?.program?.key || "";
+        const hasStatus = t.status != null || pane?.status != null ? "1" : "0";
+        const reported = t.reported ? "1" : "0";
+        const isAgent = t.program?.agent || pane?.program?.agent ? "1" : "0";
+        return `${t.address}:${t.parent ?? ""}:${termApp}:${termProg}:${paneApp}:${paneProg}:${hasStatus}:${reported}:${isAgent}`;
       })
       .sort()
       .join(",");
-    return `${this.pinnedId ?? ""}|${ctxData.focused?.terminal ?? ""}|${ctxData.focused?.pane ?? ""}|${liveIds}`;
+    const agentSig = agentsList
+      .filter((a) => a?.address)
+      .map((a) => `${a.address}:${a.app || a.program?.key || ""}`)
+      .sort()
+      .join(",");
+    return `${this.pinnedId ?? ""}|${ctxData.focused?.terminal ?? ""}|${ctxData.focused?.pane ?? ""}|${liveIds}|${agentSig}`;
+  }
+
+  scheduleZombieVerify(delayMs, cx) {
+    if (this.closed || checking() || this.modal) return;
+    if (window()?.visible === false) return;
+    this.zombieVerifyTask?.cancel();
+    this.zombieVerifyTask = cx.timer.after(Math.max(100, delayMs), (cx) => {
+      this.zombieVerifyTask = null;
+      if (this.closed || window()?.visible === false) return;
+      this.refreshAll(cx, false);
+    });
   }
 
   refreshAll(cx, force = false) {
@@ -1802,7 +1859,10 @@ export default class PiDeck extends View {
     const dir = telemetryDir();
     cx.spawn(async (cx) => {
       try {
+        const now = Date.now();
         const ctxData = this.collectContext();
+        const liveAgents = agents() ?? [];
+        const piAgentAddrSet = buildPiAgentAddrSet(liveAgents);
         const terms = ctxData.terminals ?? [];
         const panesList = ctxData.panes ?? [];
         const liveTerms = terms.filter((t) => t && t.address && (t.state === undefined || t.state === "live"));
@@ -1824,19 +1884,14 @@ export default class PiDeck extends View {
           if (p?.terminal) paneByTerm.set(p.terminal, p);
           if (p?.pane) paneById.set(p.pane, p);
         }
-        for (const a of agents() ?? []) {
+        for (const a of liveAgents) {
           if (a?.address && liveAddrSet.has(a.address)) {
             candidateSet.add(a.address);
           }
         }
         for (const t of liveTerms) {
           const pane = paneByTerm.get(t.address);
-          if (
-            t.app === "pi" ||
-            t.program?.key === "pi" ||
-            pane?.app === "pi" ||
-            pane?.program?.key === "pi"
-          ) {
+          if (isPiLike(t, pane, piAgentAddrSet, now)) {
             candidateSet.add(t.address);
           }
         }
@@ -1854,10 +1909,32 @@ export default class PiDeck extends View {
           }
         }
 
-        // Read candidate telemetry JSONs in parallel; preserve previous cache on transient read miss
+        // Read candidate telemetry JSONs in parallel; preserve previous cache only on genuine transient read misses
         const nextMainMap = {};
         const nextSubMap = {};
+        const nextMissCount = {};
         let hadReadMiss = false;
+        let zombieVerifyDelayMs = null;
+        const maxMisses = TELEMETRY_RETRY_DELAYS_MS.length;
+
+        const recordZombieWindow = (parsed, term, pane) => {
+          if (
+            parsed?.oscStatus === true &&
+            hasAgentExitedInTerminal(term, pane, piAgentAddrSet) &&
+            typeof parsed.updatedAt === "number" &&
+            Number.isFinite(parsed.updatedAt)
+          ) {
+            const ageMs = Math.max(0, now - parsed.updatedAt);
+            if (ageMs < EXITED_TELEMETRY_GRACE_MS) {
+              const remainMs = EXITED_TELEMETRY_GRACE_MS - ageMs + 60;
+              zombieVerifyDelayMs =
+                zombieVerifyDelayMs === null
+                  ? remainMs
+                  : Math.min(zombieVerifyDelayMs, remainMs);
+            }
+          }
+        };
+
         const candidateIds = [...candidateSet];
         const candidateTexts = await Promise.all(
           candidateIds.map((id) =>
@@ -1865,27 +1942,45 @@ export default class PiDeck extends View {
           ),
         );
         candidateIds.forEach((id, i) => {
+          const term = termByAddr.get(id) ?? null;
+          const pane = paneByTerm.get(id) ?? null;
           const parsed = parseJsonSafe(candidateTexts[i]);
-          if (parsed && parsed.version === 1) {
+          if (isValidTelemetrySnapshot(parsed, term, pane, piAgentAddrSet, now)) {
             if (parsed.isSubagent) nextSubMap[id] = parsed;
             else nextMainMap[id] = parsed;
+            recordZombieWindow(parsed, term, pane);
             return;
           }
-          if (liveAddrSet.has(id)) {
-            if (this.telemetryMap[id]) {
-              nextMainMap[id] = this.telemetryMap[id];
-              hadReadMiss = true;
-            } else if (this.subTelemetryMap[id]) {
-              nextSubMap[id] = this.subTelemetryMap[id];
-              hadReadMiss = true;
+          // Only retain cached telemetry when the read itself missed (`parsed === null`),
+          // the terminal did not exit its Pi session, and consecutive misses are within budget.
+          if (parsed === null && liveAddrSet.has(id)) {
+            const prevCached = this.telemetryMap[id] ?? this.subTelemetryMap[id] ?? null;
+            if (prevCached) {
+              const missCount = (this.telemetryMissCount[id] ?? 0) + 1;
+              if (
+                shouldRetainCachedTelemetryOnMiss({
+                  term,
+                  pane,
+                  piAgentAddrSet,
+                  missCount,
+                  maxMisses,
+                })
+              ) {
+                if (this.telemetryMap[id]) nextMainMap[id] = this.telemetryMap[id];
+                else if (this.subTelemetryMap[id]) nextSubMap[id] = this.subTelemetryMap[id];
+                nextMissCount[id] = missCount;
+                hadReadMiss = true;
+              }
             }
           }
         });
 
         const resolved = resolveTargetOrchestrator({
           ...ctxData,
+          agents: liveAgents,
           pinnedId: this.pinnedId,
           telemetryMap: nextMainMap,
+          now,
         });
 
         // Also read subagent telemetry for target's workers and child terminals
@@ -1911,13 +2006,28 @@ export default class PiDeck extends View {
             ),
           );
           subList.forEach((id, i) => {
+            const term = termByAddr.get(id) ?? null;
+            const pane = paneByTerm.get(id) ?? null;
             const parsed = parseJsonSafe(subTexts[i]);
-            if (parsed && parsed.version === 1) {
+            if (isValidTelemetrySnapshot(parsed, term, pane, piAgentAddrSet, now)) {
               if (parsed.isSubagent) nextSubMap[id] = parsed;
               else nextMainMap[id] = parsed;
-            } else if (liveAddrSet.has(id) && this.subTelemetryMap[id]) {
-              nextSubMap[id] = this.subTelemetryMap[id];
-              hadReadMiss = true;
+              recordZombieWindow(parsed, term, pane);
+            } else if (parsed === null && liveAddrSet.has(id) && this.subTelemetryMap[id]) {
+              const missCount = (this.telemetryMissCount[id] ?? 0) + 1;
+              if (
+                shouldRetainCachedTelemetryOnMiss({
+                  term,
+                  pane,
+                  piAgentAddrSet,
+                  missCount,
+                  maxMisses,
+                })
+              ) {
+                nextSubMap[id] = this.subTelemetryMap[id];
+                nextMissCount[id] = missCount;
+                hadReadMiss = true;
+              }
             }
           });
         }
@@ -1925,13 +2035,41 @@ export default class PiDeck extends View {
         if (this.closed) return;
         this.telemetryMap = nextMainMap;
         this.subTelemetryMap = nextSubMap;
+        this.telemetryMissCount = nextMissCount;
+
+        for (const cachedDetailId of Object.keys(this.detailCache)) {
+          if (!nextMainMap[cachedDetailId] && !nextSubMap[cachedDetailId]) {
+            delete this.detailCache[cachedDetailId];
+          }
+        }
+
+        if (this.pinnedId && !resolved.pinned && !hadReadMiss) {
+          this.pinnedId = null;
+        }
         if (this.targetId !== resolved.targetId) {
           this.archiveShowAll = false;
+          this.switcherOpen = false;
+          this.selectedDiffKey = null;
+          this.selectedDiffTitle = "";
+          this.selectedDiffAbsPath = null;
+          this.selectedDiffNet = "";
+          this.selectedDiffLatest = "";
+          this.diffParsed = { rows: [], longest: 0, gutterChars: 4 };
+          if (this.queuedTierCmd && this.queuedTierCmd.targetId !== resolved.targetId) {
+            this.queuedTierCmd = null;
+          }
         }
         this.targetId = resolved.targetId;
         this.isPinned = resolved.pinned;
         this.orchestrators = resolved.orchestrators;
-        this.loadedSig = this.computeSignature(ctxData);
+        this.loadedSig = this.computeSignature(ctxData, liveAgents);
+
+        if (zombieVerifyDelayMs !== null) {
+          this.scheduleZombieVerify(zombieVerifyDelayMs, cx);
+        } else {
+          this.zombieVerifyTask?.cancel();
+          this.zombieVerifyTask = null;
+        }
 
         const missingTargetTel = Boolean(resolved.targetId && !nextMainMap[resolved.targetId]);
         if (missingTargetTel || hadReadMiss) {
@@ -2232,10 +2370,12 @@ export default class PiDeck extends View {
           : null;
         if (this.closed || reqSeq !== this.modalRefreshSeq) return;
 
-        const mainTel = parseJsonSafe(mainText);
+        const rawMainTel = parseJsonSafe(mainText);
+        const mainTel =
+          rawMainTel && rawMainTel.version === 1 && rawMainTel.exited !== true ? rawMainTel : null;
         const subAddrSet = new Set();
         if (targetWorkerAddr) subAddrSet.add(targetWorkerAddr);
-        if (mainTel && mainTel.version === 1 && Array.isArray(mainTel.workers)) {
+        if (mainTel && Array.isArray(mainTel.workers)) {
           for (const w of mainTel.workers) {
             if (typeof w?.address === "string" && w.address) {
               subAddrSet.add(w.address);
@@ -2253,7 +2393,7 @@ export default class PiDeck extends View {
         const subMap = {};
         subAddrs.forEach((addr, i) => {
           const parsed = parseJsonSafe(subTexts[i]);
-          if (parsed && parsed.version === 1) {
+          if (parsed && parsed.version === 1 && parsed.exited !== true) {
             subMap[addr] = parsed;
           }
         });
@@ -6438,9 +6578,17 @@ export default class PiDeck extends View {
     const nonPiTarget = this.resolveFocusedNonPi(ctxData, liveAgents, agentData);
     const resolved = resolveTargetOrchestrator({
       ...ctxData,
+      agents: liveAgents,
       pinnedId: this.pinnedId,
       telemetryMap: this.telemetryMap,
+      now,
     });
+
+    const nextSig = this.computeSignature(ctxData, liveAgents);
+    if (!checking() && nextSig !== this.loadedSig && !this.loadPending) {
+      this.refreshAll(cx, false);
+    }
+
     if (sidebarNarrow) {
       this.stopTickTimer();
       return this.renderRail(
@@ -6449,11 +6597,6 @@ export default class PiDeck extends View {
         nonPiTarget?.agent?.address ?? null,
         t,
       );
-    }
-
-    const nextSig = this.computeSignature(ctxData);
-    if (!checking() && nextSig !== this.loadedSig && !this.loadPending) {
-      this.refreshAll(cx, false);
     }
 
     const targetId = nonPiTarget ? null : resolved.targetId;

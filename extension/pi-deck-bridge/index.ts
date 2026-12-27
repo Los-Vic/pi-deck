@@ -419,6 +419,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       isWorking || (typeof ctx.isIdle === "function" && !ctx.isIdle()) ? "working" : "idle";
     const model = buildModelInfo(ctx);
     const context = buildContextInfo(ctx);
+    const oscStatus = ctx.mode === "tui" && process.env.PI_PROGRAM_STATUS !== "0";
 
     if (isSubagent) {
       const role = harnessStore.getRoleIdentity(ctx.cwd, trusted);
@@ -431,6 +432,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         role,
         parentAddress,
         cwd: ctx.cwd,
+        oscStatus,
         updatedAt: Date.now(),
         status,
         model,
@@ -488,6 +490,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       cwd: ctx.cwd,
       sessionId,
       sessionName,
+      oscStatus,
       updatedAt: Date.now(),
       status,
       model,

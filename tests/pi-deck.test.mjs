@@ -5,6 +5,14 @@ import { pathToFileURL } from "node:url";
 const modelUrl = new URL("../mod/pi-deck/deck_model.js", import.meta.url).href;
 const {
   safeTerminalFileId,
+  buildPiAgentAddrSet,
+  hasActivePiSignal,
+  hasAgentExitedInTerminal,
+  isPiLike,
+  isValidTelemetrySnapshot,
+  shouldRetainCachedTelemetryOnMiss,
+  BOOT_PROGRAM_GRACE_MS,
+  EXITED_TELEMETRY_GRACE_MS,
   isSubagentTerminal,
   resolveTargetOrchestrator,
   mergeWorkersWithLive,
@@ -1446,4 +1454,183 @@ test("resolveDeckTitle and splitDeckTitleSegments support configurable masthead 
     sep: null,
     rest: "NEXUS",
   });
+});
+
+test("exiting Pi in a live shell clears cached telemetry immediately while preserving lock/wake transient misses", () => {
+  const now = 1_800_000_000_000;
+
+  // 1. Active Pi session (e.g. during lock/wake or Windows atomic rename contention):
+  //    Herdr still reports status="idle" / app="pi" / agents() entry.
+  const activeTerm = {
+    address: "t3x",
+    state: "live",
+    program: { key: "pi", name: "Pi", agent: true },
+    status: "idle",
+    reported: true,
+    created_ms: now - 600_000,
+  };
+  const activePane = {
+    pane: "p1",
+    terminal: "t3x",
+    tab: "tab1",
+    app: "pi",
+    status: "idle",
+    program: { key: "pi", name: "Pi", agent: true },
+  };
+  const activeAgents = [{ address: "t3x", app: "pi", status: "idle" }];
+  const activePiSet = buildPiAgentAddrSet(activeAgents);
+
+  assert.equal(hasActivePiSignal(activeTerm, activePane, activePiSet), true);
+  assert.equal(hasAgentExitedInTerminal(activeTerm, activePane, activePiSet), false);
+  assert.equal(
+    shouldRetainCachedTelemetryOnMiss({
+      term: activeTerm,
+      pane: activePane,
+      piAgentAddrSet: activePiSet,
+      missCount: 1,
+      maxMisses: 4,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRetainCachedTelemetryOnMiss({
+      term: activeTerm,
+      pane: activePane,
+      piAgentAddrSet: activePiSet,
+      missCount: 4,
+      maxMisses: 4,
+    }),
+    true,
+  );
+  // Bounded eviction even for active signal once retry budget is exhausted
+  assert.equal(
+    shouldRetainCachedTelemetryOnMiss({
+      term: activeTerm,
+      pane: activePane,
+      piAgentAddrSet: activePiSet,
+      missCount: 5,
+      maxMisses: 4,
+    }),
+    false,
+  );
+  // Idle lock screen for hours with untouched telemetry file stays valid
+  assert.equal(
+    isValidTelemetrySnapshot(
+      { version: 1, isSubagent: false, oscStatus: true, updatedAt: now - 3_600_000 },
+      activeTerm,
+      activePane,
+      activePiSet,
+      now,
+    ),
+    true,
+  );
+
+  // 2. User exits Pi inside a Herdr `+ -> Pi` shell (`pwsh -NoExit -Command "& 'pi'"`):
+  //    Shell stays live, `program.key` stays "pi" AND `pane.app` stays "pi" from argv,
+  //    while `reported === true`, `report === null`, `status === null`, `program.agent === false`,
+  //    and `agents()` drops `t3x`.
+  const exitedTerm = {
+    address: "t3x",
+    state: "live",
+    program: { key: "pi", name: "Pi", agent: false },
+    report: null,
+    status: null,
+    reported: true,
+    created_ms: now - 600_000,
+  };
+  const exitedPane = {
+    pane: "p1",
+    terminal: "t3x",
+    tab: "tab1",
+    app: "pi",
+    status: null,
+    program: { key: "pi", name: "Pi", agent: false },
+  };
+  const emptyPiSet = buildPiAgentAddrSet([]);
+
+  assert.equal(hasActivePiSignal(exitedTerm, exitedPane, emptyPiSet), false);
+  assert.equal(hasAgentExitedInTerminal(exitedTerm, exitedPane, emptyPiSet), true);
+  assert.equal(isPiLike(exitedTerm, exitedPane, emptyPiSet, now), false);
+  assert.equal(
+    shouldRetainCachedTelemetryOnMiss({
+      term: exitedTerm,
+      pane: exitedPane,
+      piAgentAddrSet: emptyPiSet,
+      missCount: 1,
+      maxMisses: 4,
+    }),
+    false,
+  );
+
+  // Even if `t3x` was pinned, resolveTargetOrchestrator must release it once Pi exited
+  const spaces = [{ id: "s1", active: true, tabs: [{ id: "tab1", active: true }] }];
+  const resolvedAfterExit = resolveTargetOrchestrator({
+    spaces,
+    panes: [exitedPane],
+    focused: { terminal: "t3x", pane: "p1" },
+    terminals: [exitedTerm],
+    agents: [],
+    pinnedId: "t3x",
+    telemetryMap: {},
+    now,
+  });
+  assert.equal(resolvedAfterExit.targetId, null);
+  assert.equal(resolvedAfterExit.pinned, false);
+  assert.equal(resolvedAfterExit.orchestrators.length, 0);
+
+  // 3. Brand-new `+ -> Pi` tab during initial boot (`reported === false`, within BOOT_PROGRAM_GRACE_MS)
+  const bootingTerm = {
+    address: "t9",
+    state: "live",
+    program: { key: "pi", name: "Pi", agent: true },
+    status: null,
+    reported: false,
+    created_ms: now - 800,
+  };
+  const bootingPane = {
+    pane: "p9",
+    terminal: "t9",
+    tab: "tab1",
+    app: null,
+    status: null,
+    program: { key: "pi", name: "Pi", agent: true },
+  };
+  assert.equal(isPiLike(bootingTerm, bootingPane, emptyPiSet, now), true);
+  assert.equal(
+    isPiLike(bootingTerm, bootingPane, emptyPiSet, now + BOOT_PROGRAM_GRACE_MS + 100),
+    false,
+  );
+
+  // 4. Hard crash (`kill -9` / Task Manager) leaving zombie telemetry file or tombstone on disk
+  assert.equal(
+    isValidTelemetrySnapshot({ version: 1, exited: true }, activeTerm, activePane, activePiSet, now),
+    false,
+  );
+  // Fresh restart (< EXITED_TELEMETRY_GRACE_MS) before OSC 7501 handshake completes is accepted
+  assert.equal(
+    isValidTelemetrySnapshot(
+      { version: 1, isSubagent: false, oscStatus: true, updatedAt: now - 200 },
+      exitedTerm,
+      exitedPane,
+      emptyPiSet,
+      now,
+    ),
+    true,
+  );
+  // Zombie file older than EXITED_TELEMETRY_GRACE_MS after agent exit is rejected
+  assert.equal(
+    isValidTelemetrySnapshot(
+      {
+        version: 1,
+        isSubagent: false,
+        oscStatus: true,
+        updatedAt: now - EXITED_TELEMETRY_GRACE_MS - 100,
+      },
+      exitedTerm,
+      exitedPane,
+      emptyPiSet,
+      now,
+    ),
+    false,
+  );
 });
