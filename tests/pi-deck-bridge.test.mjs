@@ -813,7 +813,7 @@ try {
       fg: (_color, text) => text,
     };
     const borderColor = (s) => s;
-    const cjkCwd = "D:/项目/AdventureRPG中文测试目录";
+    const cjkCwd = path.resolve(tmpRoot, "项目", "AdventureRPG中文测试目录");
 
     for (const width of [36, 52, 70, 120]) {
       const mainHeader = formatHeaderLines(
