@@ -22,7 +22,7 @@ const piTuiStubUrl =
   encodeURIComponent(
     "export const visibleWidth = (s) => { const clean = String(s).replace(/\\x1b\\[[0-9;]*m/g, ''); let w = 0; for (const ch of clean) { w += ch.charCodeAt(0) > 0x2e80 ? 2 : 1; } return w; };\n" +
     "export const truncateToWidth = (s, w, ell = '…') => { const clean = String(s); if (visibleWidth(clean) <= w) return clean; let out = ''; for (const ch of clean) { if (visibleWidth(out + ch) > Math.max(0, w - visibleWidth(ell))) break; out += ch; } return out + (w >= visibleWidth(ell) ? ell : ''); };\n" +
-    "export class Text { constructor(text = '') { this.text = text; } setText(t) { this.text = t; } render() { return [this.text]; } invalidate() {} }\n",
+    "export class Text { constructor(text = '') { this.text = text; } setText(t) { this.text = t; } render() { return String(this.text).split('\\n'); } invalidate() {} }\n",
   );
 const piAgentStubUrl =
   "data:text/javascript," +
