@@ -1960,3 +1960,324 @@ export function summarizeCostLedger({
     recent: filtered.slice(0, 30),
   };
 }
+
+/**
+ * Strict 5-level avionics typography scale (minimum readable floor >= 9px).
+ */
+export const DECK_TYPE_SCALE = Object.freeze({
+  micro: 9,
+  label: 10,
+  body: 11.5,
+  title: 13,
+  hero: 16,
+});
+
+/**
+ * Compute responsive 5-level typography scale from the live panel width.
+ * Always preserves the >= 9px legibility floor.
+ */
+export function computeResponsiveTypeScale(panelWidth) {
+  if (typeof panelWidth === "number" && Number.isFinite(panelWidth) && panelWidth > 0) {
+    if (panelWidth < 240) {
+      return {
+        tier: "compact",
+        compact: true,
+        scale: 0.94,
+        micro: 9,
+        label: 9.5,
+        body: 11,
+        title: 12.5,
+        hero: 15,
+      };
+    }
+    if (panelWidth >= 285) {
+      return {
+        tier: "spacious",
+        compact: false,
+        scale: 1.06,
+        micro: 9.5,
+        label: 10.5,
+        body: 12,
+        title: 13.5,
+        hero: 17,
+      };
+    }
+  }
+  return {
+    tier: "standard",
+    compact: false,
+    scale: 1,
+    micro: DECK_TYPE_SCALE.micro,
+    label: DECK_TYPE_SCALE.label,
+    body: DECK_TYPE_SCALE.body,
+    title: DECK_TYPE_SCALE.title,
+    hero: DECK_TYPE_SCALE.hero,
+  };
+}
+
+/**
+ * Normalize `pi-deck.motion` setting to "full" | "subtle" | "off".
+ */
+export function resolveMotionMode(raw) {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (s === "off") return "off";
+  if (s === "subtle") return "subtle";
+  return "full";
+}
+
+/**
+ * Cycle motion preference: full -> subtle -> off -> full.
+ */
+export function nextMotionMode(current) {
+  const mode = resolveMotionMode(current);
+  if (mode === "full") return "subtle";
+  if (mode === "subtle") return "off";
+  return "full";
+}
+
+/**
+ * Expand a motion mode into fine-grained GPUI animation gates.
+ */
+export function motionPolicy(rawMode) {
+  const mode = resolveMotionMode(rawMode);
+  if (mode === "off") {
+    return {
+      mode,
+      enabled: false,
+      ambient: false,
+      spring: false,
+      transitions: false,
+      spin: false,
+      frames: false,
+    };
+  }
+  if (mode === "subtle") {
+    return {
+      mode,
+      enabled: true,
+      ambient: false,
+      spring: true,
+      transitions: true,
+      spin: true,
+      frames: true,
+    };
+  }
+  return {
+    mode,
+    enabled: true,
+    ambient: true,
+    spring: true,
+    transitions: true,
+    spin: true,
+    frames: true,
+  };
+}
+
+/**
+ * Return phase-differentiated native `.frames()` glyph sequences.
+ */
+export function phaseFramesSpec(phaseKey) {
+  const k = typeof phaseKey === "string" ? phaseKey.trim().toLowerCase() : "";
+  if (k === "tool" || k === "exec") {
+    return { frames: ["▁", "▃", "▅", "▇", "▅", "▃"], intervalMs: 110 };
+  }
+  if (k === "streaming" || k === "stream") {
+    return { frames: ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴"], intervalMs: 95 };
+  }
+  if (k === "blocked" || k === "error" || k === "stale") {
+    return { frames: ["◆", "◇", "◆", "◈"], intervalMs: 180 };
+  }
+  return { frames: ["◢", "◣", "◤", "◥"], intervalMs: 125 };
+}
+
+/**
+ * Compute horizontal laser sweep bounds for a container of arbitrary width.
+ */
+export function computeScannerRange(containerWidth, laserWidth = 64, pad = 4) {
+  const w =
+    typeof containerWidth === "number" && Number.isFinite(containerWidth) && containerWidth > 0
+      ? containerWidth
+      : 240;
+  const lw =
+    typeof laserWidth === "number" && Number.isFinite(laserWidth) && laserWidth > 0
+      ? laserWidth
+      : 64;
+  const p =
+    typeof pad === "number" && Number.isFinite(pad) && pad >= 0
+      ? pad
+      : 4;
+  return {
+    from: p,
+    to: Math.max(p + 12, Math.round(w - lw - p)),
+  };
+}
+
+/**
+ * Compute spring-animated top emitter bar geometry for single-row Tier switchers (1..4 items).
+ */
+export function computeTierSliderLayout(tierCount, activeIndex, containerWidth, gap = 4) {
+  if (
+    !Number.isInteger(tierCount) ||
+    tierCount < 1 ||
+    tierCount > 4 ||
+    !Number.isInteger(activeIndex) ||
+    activeIndex < 0 ||
+    activeIndex >= tierCount ||
+    typeof containerWidth !== "number" ||
+    !Number.isFinite(containerWidth) ||
+    containerWidth <= 20
+  ) {
+    return null;
+  }
+  const slotW = (containerWidth - gap * (tierCount - 1)) / tierCount;
+  if (slotW <= 8) return null;
+  const inset = Math.max(4, Math.round(slotW * 0.18));
+  const left = Math.round(activeIndex * (slotW + gap) + inset);
+  const width = Math.max(8, Math.round(slotW - inset * 2));
+  return { left, width, slotWidth: slotW };
+}
+
+/**
+ * Classify the Cockpit card ambient optical wash from phase, activity, and context load.
+ */
+export function computePhaseAmbientKind(phaseKey, isWorking, contextPct) {
+  if (typeof contextPct === "number" && Number.isFinite(contextPct) && contextPct >= 85) {
+    return "danger";
+  }
+  const k = typeof phaseKey === "string" ? phaseKey.trim().toLowerCase() : "";
+  if (k === "blocked" || k === "error" || k === "stale") return "blocked";
+  if (!isWorking) return "idle";
+  if (k === "tool" || k === "exec") return "tool";
+  if (k === "streaming" || k === "stream") return "streaming";
+  return "thinking";
+}
+
+function normalizeRoleKey(role) {
+  const r = String(role ?? "").trim().toLowerCase();
+  if (r === "impl" || r === "implementer") return "implementer";
+  if (r === "rev" || r === "review" || r === "reviewer") return "reviewer";
+  return r;
+}
+
+/**
+ * Choose compact grid columns for HARNESS role launch bays so 1..3 roles sit in a single row.
+ */
+export function computeRoleGridColumns(roleCount, panelWidth) {
+  const n = Number.isFinite(Number(roleCount)) ? Math.floor(Number(roleCount)) : 0;
+  if (n <= 1) return 1;
+  if (n === 2) return 2;
+  const w = typeof panelWidth === "number" && Number.isFinite(panelWidth) && panelWidth > 0 ? panelWidth : 280;
+  if (n === 3) return w < 225 ? 2 : 3;
+  return w < 235 ? 2 : 3;
+}
+
+/**
+ * Aggregate live/working/blocked/settled counts per configured HARNESS role (alias-aware).
+ */
+export function summarizeRoleWorkers(configuredRoles = [], workers = []) {
+  const roles = Array.isArray(configuredRoles) ? configuredRoles : [];
+  const list = Array.isArray(workers) ? workers : [];
+  const summary = {};
+  const keyToRoleIds = new Map();
+
+  for (const item of roles) {
+    const roleId = typeof item === "string" ? item : item?.roleId || item?.id || "";
+    if (!roleId || Object.prototype.hasOwnProperty.call(summary, roleId)) continue;
+    summary[roleId] = { roleId, live: 0, working: 0, blocked: 0, settled: 0, total: 0 };
+    const norm = normalizeRoleKey(roleId);
+    if (!keyToRoleIds.has(norm)) keyToRoleIds.set(norm, []);
+    keyToRoleIds.get(norm).push(roleId);
+  }
+
+  for (const w of list) {
+    if (!w) continue;
+    const norm = normalizeRoleKey(w.role);
+    const targets = keyToRoleIds.get(norm);
+    if (!targets) continue;
+    const isWorking = w.status === "working";
+    const isBlocked = w.status === "blocked";
+    const isLive = isWorking || isBlocked;
+    for (const rid of targets) {
+      const bucket = summary[rid];
+      bucket.total += 1;
+      if (isWorking) bucket.working += 1;
+      else if (isBlocked) bucket.blocked += 1;
+      if (isLive) bucket.live += 1;
+      else bucket.settled += 1;
+    }
+  }
+
+  return summary;
+}
+
+/**
+ * Compute maximum simultaneous active workers in a sequencer timeline via sweep-line.
+ */
+export function computeSequencerPeakConcurrency(items = []) {
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  const events = [];
+  let validCount = 0;
+
+  for (const it of items) {
+    if (!it || typeof it.startedAt !== "number" || !Number.isFinite(it.startedAt)) continue;
+    validCount += 1;
+    const start = it.startedAt;
+    const end =
+      typeof it.endAt === "number" && Number.isFinite(it.endAt) && it.endAt >= start
+        ? it.endAt
+        : start;
+    if (end > start) {
+      events.push([start, 1], [end, -1]);
+    }
+  }
+
+  if (validCount === 0) return 0;
+  if (events.length === 0) return 1;
+
+  // End (-1) before Start (+1) on timestamp ties so contiguous back-to-back runs stay peak 1.
+  events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  let active = 0;
+  let peak = 1;
+  for (const [, delta] of events) {
+    active += delta;
+    if (active > peak) peak = active;
+  }
+  return peak;
+}
+
+/**
+ * Compute pixel-aligned left/width/right for a spring-interpolated sequencer signal bar.
+ */
+export function computeSequencerBarLayout(leftPct, widthPct, trackWidthPx, minBarPx = 6) {
+  if (typeof trackWidthPx !== "number" || !Number.isFinite(trackWidthPx) || trackWidthPx <= 12) {
+    return null;
+  }
+  const tw = Math.round(trackWidthPx);
+  const lp = Math.max(0, Math.min(100, Number.isFinite(Number(leftPct)) ? Number(leftPct) : 0));
+  const wp = Math.max(0, Math.min(100, Number.isFinite(Number(widthPct)) ? Number(widthPct) : 0));
+  const minW = Math.max(2, Math.min(tw, Math.round(Number.isFinite(Number(minBarPx)) ? Number(minBarPx) : 6)));
+  const left = Math.max(0, Math.min(tw - minW, Math.round((lp / 100) * tw)));
+  const width = Math.max(minW, Math.min(tw - left, Math.round((wp / 100) * tw)));
+  return { left, width, right: left + width };
+}
+
+/**
+ * Format 3 concise time-axis ruler labels (start / mid / end) for the Chrono Sequencer.
+ */
+export function formatSequencerRuler(spanMs, hasLive = false) {
+  const span = typeof spanMs === "number" && Number.isFinite(spanMs) && spanMs > 0 ? spanMs : 0;
+  const fmtNeg = (ms) => {
+    if (!(ms > 0)) return "-0s";
+    const sec = Math.max(1, Math.round(ms / 1000));
+    if (sec < 60) return `-${sec}s`;
+    const min = Math.round(ms / 60_000);
+    if (min < 60) return `-${min}m`;
+    return `-${(ms / 3_600_000).toFixed(1).replace(/\.0$/, "")}h`;
+  };
+  return {
+    start: fmtNeg(span),
+    mid: span > 0 ? fmtNeg(span / 2) : "",
+    end: hasLive ? "NOW" : "END",
+  };
+}

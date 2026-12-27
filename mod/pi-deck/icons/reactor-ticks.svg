@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round">
+  <!-- Segmented outer orbital ring (r = 10.95, keeping r <= 10.0 open) -->
+  <path d="M 16.10 1.85 A 10.95 10.95 0 0 1 22.15 7.90" stroke-width="0.6" stroke-opacity="0.34"/>
+  <path d="M 22.15 16.10 A 10.95 10.95 0 0 1 16.10 22.15" stroke-width="0.6" stroke-opacity="0.34"/>
+  <path d="M 7.90 22.15 A 10.95 10.95 0 0 1 1.85 16.10" stroke-width="0.6" stroke-opacity="0.34"/>
+  <path d="M 1.85 7.90 A 10.95 10.95 0 0 1 7.90 1.85" stroke-width="0.6" stroke-opacity="0.34"/>
+  <!-- 4 cardinal precision ticks (r = 10.6..11.5) -->
+  <line x1="12" y1="0.5" x2="12" y2="1.4" stroke-width="0.85" stroke-opacity="0.88"/>
+  <line x1="23.5" y1="12" x2="22.6" y2="12" stroke-width="0.85" stroke-opacity="0.88"/>
+  <line x1="12" y1="23.5" x2="12" y2="22.6" stroke-width="0.85" stroke-opacity="0.88"/>
+  <line x1="0.5" y1="12" x2="1.4" y2="12" stroke-width="0.85" stroke-opacity="0.88"/>
+  <!-- 8 minor 30-degree radial ticks (r = 10.65..11.4) -->
+  <line x1="17.70" y1="2.13" x2="17.33" y2="2.78" stroke-width="0.65" stroke-opacity="0.5"/>
+  <line x1="21.87" y1="6.30" x2="21.22" y2="6.67" stroke-width="0.65" stroke-opacity="0.5"/>
+  <line x1="21.87" y1="17.70" x2="21.22" y2="17.33" stroke-width="0.65" stroke-opacity="0.5"/>
+  <line x1="17.70" y1="21.87" x2="17.33" y2="21.22" stroke-width="0.65" stroke-opacity="0.5"/>
+  <line x1="6.30" y1="21.87" x2="6.67" y2="21.22" stroke-width="0.65" stroke-opacity="0.5"/>
+  <line x1="2.13" y1="17.70" x2="2.78" y2="17.33" stroke-width="0.65" stroke-opacity="0.5"/>
+  <line x1="2.13" y1="6.30" x2="2.78" y2="6.67" stroke-width="0.65" stroke-opacity="0.5"/>
+  <line x1="6.30" y1="2.13" x2="6.67" y2="2.78" stroke-width="0.65" stroke-opacity="0.5"/>
+</svg>

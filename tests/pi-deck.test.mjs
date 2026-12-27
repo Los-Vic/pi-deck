@@ -50,6 +50,20 @@ const {
   computeDeckWindowTitle,
   detectDeckNotificationEvents,
   summarizeCostLedger,
+  DECK_TYPE_SCALE,
+  computeResponsiveTypeScale,
+  resolveMotionMode,
+  nextMotionMode,
+  motionPolicy,
+  phaseFramesSpec,
+  computeScannerRange,
+  computeTierSliderLayout,
+  computePhaseAmbientKind,
+  computeRoleGridColumns,
+  summarizeRoleWorkers,
+  computeSequencerPeakConcurrency,
+  computeSequencerBarLayout,
+  formatSequencerRuler,
 } = await import(modelUrl);
 
 test("safeTerminalFileId sanitizes unsafe filename chars", () => {
@@ -1890,4 +1904,140 @@ test("roleVisual compacts unity-verifier and *-verifier to VERIFY", () => {
     short: "VERIFY",
     colorKey: "ansi6",
   });
+});
+
+test("computeResponsiveTypeScale enforces >= 9px floor and 3 width tiers", () => {
+  assert.equal(DECK_TYPE_SCALE.micro, 9);
+  const compact = computeResponsiveTypeScale(210);
+  assert.equal(compact.tier, "compact");
+  assert.equal(compact.compact, true);
+  assert.ok(compact.micro >= 9);
+
+  const standard = computeResponsiveTypeScale(260);
+  assert.equal(standard.tier, "standard");
+  assert.equal(standard.body, 11.5);
+  assert.equal(standard.hero, 16);
+
+  const spacious = computeResponsiveTypeScale(310);
+  assert.equal(spacious.tier, "spacious");
+  assert.equal(spacious.hero, 17);
+
+  assert.equal(computeResponsiveTypeScale(null).tier, "standard");
+  assert.equal(computeResponsiveTypeScale(NaN).tier, "standard");
+});
+
+test("resolveMotionMode, nextMotionMode and motionPolicy gate animation channels", () => {
+  assert.equal(resolveMotionMode(undefined), "full");
+  assert.equal(resolveMotionMode(" SUBTLE "), "subtle");
+  assert.equal(resolveMotionMode("off"), "off");
+  assert.equal(resolveMotionMode("invalid"), "full");
+
+  assert.equal(nextMotionMode("full"), "subtle");
+  assert.equal(nextMotionMode("subtle"), "off");
+  assert.equal(nextMotionMode("off"), "full");
+
+  assert.equal(motionPolicy("full").ambient, true);
+  assert.equal(motionPolicy("full").spring, true);
+  assert.equal(motionPolicy("subtle").ambient, false);
+  assert.equal(motionPolicy("subtle").spring, true);
+  assert.equal(motionPolicy("off").enabled, false);
+  assert.equal(motionPolicy("off").spring, false);
+});
+
+test("phaseFramesSpec differentiates tool, streaming, blocked, and thinking phases", () => {
+  assert.equal(phaseFramesSpec("tool").frames[0], "▁");
+  assert.equal(phaseFramesSpec("streaming").frames[0], "⠋");
+  assert.equal(phaseFramesSpec("blocked").frames[0], "◆");
+  assert.equal(phaseFramesSpec("thinking").frames[0], "◢");
+});
+
+test("computeScannerRange adapts to container width and falls back safely", () => {
+  assert.deepEqual(computeScannerRange(300, 68, 4), { from: 4, to: 228 });
+  assert.deepEqual(computeScannerRange(80, 68, 4), { from: 4, to: 16 });
+  assert.deepEqual(computeScannerRange(null, 68, 4), { from: 4, to: 168 });
+});
+
+test("computeTierSliderLayout computes exact single-row emitter coordinates", () => {
+  const layout = computeTierSliderLayout(3, 1, 248, 4);
+  assert.ok(layout);
+  assert.equal(layout.slotWidth, 80);
+  assert.equal(layout.left, 98);
+  assert.equal(layout.width, 52);
+
+  assert.equal(computeTierSliderLayout(5, 0, 300, 4), null);
+  assert.equal(computeTierSliderLayout(3, -1, 248, 4), null);
+  assert.equal(computeTierSliderLayout(3, 0, 15, 4), null);
+});
+
+test("computePhaseAmbientKind prioritizes danger context and blocked state", () => {
+  assert.equal(computePhaseAmbientKind("thinking", true, 90), "danger");
+  assert.equal(computePhaseAmbientKind("blocked", true, 40), "blocked");
+  assert.equal(computePhaseAmbientKind("tool", true, 40), "tool");
+  assert.equal(computePhaseAmbientKind("streaming", true, 40), "streaming");
+  assert.equal(computePhaseAmbientKind("thinking", true, 40), "thinking");
+  assert.equal(computePhaseAmbientKind("thinking", false, 40), "idle");
+});
+
+test("computeRoleGridColumns keeps 1..3 roles on a single row unless very narrow", () => {
+  assert.equal(computeRoleGridColumns(1, 280), 1);
+  assert.equal(computeRoleGridColumns(2, 280), 2);
+  assert.equal(computeRoleGridColumns(3, 280), 3);
+  assert.equal(computeRoleGridColumns(3, 210), 2);
+  assert.equal(computeRoleGridColumns(5, 280), 3);
+  assert.equal(computeRoleGridColumns(5, 220), 2);
+});
+
+test("summarizeRoleWorkers aggregates live, working, blocked, and settled counts with role aliases", () => {
+  const res = summarizeRoleWorkers(
+    ["scout", "implementer", "implementer", "reviewer"],
+    [
+      { role: "scout", status: "completed" },
+      { role: "impl", status: "working" },
+      { role: "implementer", status: "blocked" },
+      { role: "review", status: "completed" },
+      { role: "reviewer", status: "error" },
+    ],
+  );
+  assert.deepEqual(res.scout, { roleId: "scout", live: 0, working: 0, blocked: 0, settled: 1, total: 1 });
+  assert.deepEqual(res.implementer, { roleId: "implementer", live: 2, working: 1, blocked: 1, settled: 0, total: 2 });
+  assert.deepEqual(res.reviewer, { roleId: "reviewer", live: 0, working: 0, blocked: 0, settled: 2, total: 2 });
+});
+
+test("computeSequencerPeakConcurrency handles contiguous, overlapping, and zero-duration spans", () => {
+  assert.equal(computeSequencerPeakConcurrency([]), 0);
+  assert.equal(computeSequencerPeakConcurrency([{ startedAt: 100, endAt: 100 }]), 1);
+  // Contiguous [0,10] + [10,20] => peak 1
+  assert.equal(
+    computeSequencerPeakConcurrency([
+      { startedAt: 0, endAt: 10 },
+      { startedAt: 10, endAt: 20 },
+    ]),
+    1,
+  );
+  // Overlapping 3 lanes
+  assert.equal(
+    computeSequencerPeakConcurrency([
+      { startedAt: 0, endAt: 50 },
+      { startedAt: 10, endAt: 40 },
+      { startedAt: 20, endAt: 30 },
+    ]),
+    3,
+  );
+});
+
+test("computeSequencerBarLayout clamps coordinates safely within track bounds", () => {
+  assert.equal(computeSequencerBarLayout(0, 50, 10), null);
+  assert.equal(computeSequencerBarLayout(0, 50, null), null);
+  assert.deepEqual(computeSequencerBarLayout(25, 50, 200, 6), { left: 50, width: 100, right: 150 });
+  // Tiny bar at right edge stays inside track with minBarPx
+  assert.deepEqual(computeSequencerBarLayout(99, 1, 160, 6), { left: 154, width: 6, right: 160 });
+});
+
+test("formatSequencerRuler formats seconds, minutes, hours, and live vs settled end markers", () => {
+  assert.deepEqual(formatSequencerRuler(0, false), { start: "-0s", mid: "", end: "END" });
+  assert.deepEqual(formatSequencerRuler(40_000, true), { start: "-40s", mid: "-20s", end: "NOW" });
+  assert.deepEqual(formatSequencerRuler(59_600, false), { start: "-1m", mid: "-30s", end: "END" });
+  assert.deepEqual(formatSequencerRuler(3_580_000, false), { start: "-1h", mid: "-30m", end: "END" });
+  assert.deepEqual(formatSequencerRuler(12 * 60_000, false), { start: "-12m", mid: "-6m", end: "END" });
+  assert.deepEqual(formatSequencerRuler(2 * 3_600_000, true), { start: "-2h", mid: "-1h", end: "NOW" });
 });
