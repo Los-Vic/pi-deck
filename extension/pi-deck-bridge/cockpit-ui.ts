@@ -1,0 +1,1082 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { CustomEditor, type ExtensionContext, type ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { type Component, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import type { CockpitActiveTool, CockpitPhase } from "./herdr-bridge.ts";
+
+export const DEFAULT_DECK_TITLE = "GRAY'S CONTROL CENTER";
+export const COCKPIT_TOOL_NAMES = new Set<string>(["bash", "read", "edit", "write", "herdr_dispatch"]);
+const RADAR_FRAMES = ["◢", "◣", "◤", "◥"] as const;
+const RADAR_INTERVAL_MS = 130;
+const WORKING_MSG_THROTTLE_MS = 350;
+const GIT_BRANCH_CACHE_TTL_MS = 3000;
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g;
+
+export function sanitizeSingleLine(input: unknown): string {
+  if (typeof input !== "string") return "";
+  return input
+    .replace(ANSI_ESCAPE_RE, "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .trim();
+}
+
+function hasSetText(value: unknown): value is { setText: (s: string) => void } {
+  return Boolean(value && typeof (value as { setText?: unknown }).setText === "function");
+}
+
+export interface ThemeLike {
+  fg(color: string, text: string): string;
+  bold?(text: string): string;
+}
+
+export interface CockpitHeaderInput {
+  deckTitle: string;
+  isSubagent: boolean;
+  terminalId: string;
+  roleId?: string | null;
+  writable?: boolean;
+  parentAddress?: string | null;
+  activeTier?: string | null;
+  cwd: string;
+  gitBranch?: string | null;
+  modelId: string;
+  thinkingLevel: string;
+}
+
+export interface CockpitFooterInput {
+  cwd: string;
+  gitBranch?: string | null;
+  terminalId: string;
+  liveWorkers: number;
+  contextPercent: number | null;
+  contextTokens: number | null;
+  contextWindow: number | null;
+  cacheHitPct: number | null;
+  tokPerSec: number | null;
+  totalCost: number;
+  modelId: string;
+  thinkingLevel: string;
+}
+
+export interface CockpitEditorBorderInput {
+  isSubagent: boolean;
+  terminalId: string;
+  roleId?: string | null;
+  writable?: boolean;
+  thinkingLevel: string;
+  activeTier?: string | null;
+  isBashMode: boolean;
+}
+
+export interface CockpitToolState {
+  isRunning: boolean;
+  isError: boolean;
+  durationMs: number | undefined;
+}
+
+export interface CockpitUiTelemetrySource {
+  isSubagent: boolean;
+  terminalId: string;
+  isWorking(): boolean;
+  getPhase(): CockpitPhase;
+  getTokPerSec(): number | null;
+  getCacheHitPct(): number | null;
+  getActiveTool(): CockpitActiveTool | null;
+  getRoleId(ctx: ExtensionContext): string | null;
+  isRoleWritable(ctx: ExtensionContext): boolean;
+  getParentAddress(): string | null;
+  getActiveTier(ctx: ExtensionContext): string | null;
+  getLiveWorkerCount(): number;
+  getEditorPaddingX?: () => number | undefined;
+}
+
+function resolveAgentDir(): string {
+  return process.env.PI_CODING_AGENT_DIR?.trim() || path.join(os.homedir(), ".pi", "agent");
+}
+
+export function getCockpitUiConfigPath(): string {
+  return path.join(resolveAgentDir(), "cockpit-ui.json");
+}
+
+export function loadCockpitUiEnabled(): boolean {
+  try {
+    const raw = fs.readFileSync(getCockpitUiConfigPath(), "utf8");
+    const parsed = JSON.parse(raw) as { enabled?: unknown };
+    return typeof parsed.enabled === "boolean" ? parsed.enabled : true;
+  } catch {
+    return true;
+  }
+}
+
+export function saveCockpitUiEnabled(enabled: boolean): void {
+  const cfgPath = getCockpitUiConfigPath();
+  try {
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    fs.writeFileSync(cfgPath, JSON.stringify({ enabled }, null, 2) + "\n", "utf8");
+  } catch {
+    // Non-fatal: keep runtime state even if filesystem is read-only
+  }
+}
+
+export function readDeckTitle(): string {
+  try {
+    const sharedPath = path.join(os.homedir(), ".config", "herdr-app", "shared.json");
+    const raw = fs.readFileSync(sharedPath, "utf8");
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const title = parsed["pi-deck.title"];
+    if (typeof title === "string") {
+      const clean = sanitizeSingleLine(title);
+      if (clean) return clean;
+    }
+  } catch {
+    // Fallback to default title
+  }
+  return DEFAULT_DECK_TITLE;
+}
+
+export function formatTokensCompact(tokens: number): string {
+  if (!Number.isFinite(tokens) || tokens <= 0) return "0";
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${m >= 10 ? Math.round(m) : m.toFixed(1)}M`;
+  }
+  if (tokens >= 1_000) {
+    const k = tokens / 1_000;
+    return `${k >= 100 ? Math.round(k) : k.toFixed(k >= 10 ? 0 : 1)}k`;
+  }
+  return String(Math.round(tokens));
+}
+
+export function formatDurationCompact(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "0ms";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+export function formatReactorBar(percent: number, slots = 6): string {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const filled = Math.max(0, Math.min(slots, Math.round((clamped / 100) * slots)));
+  return "▰".repeat(filled) + "▱".repeat(Math.max(0, slots - filled));
+}
+
+export function formatToolPath(rawPath: string, cwd: string): string {
+  const trimmed = sanitizeSingleLine(rawPath);
+  if (!trimmed) return "";
+  if (cwd) {
+    try {
+      const abs = path.isAbsolute(trimmed) ? trimmed : path.resolve(cwd, trimmed);
+      const rel = path.relative(cwd, abs);
+      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+        return sanitizeSingleLine(rel.replace(/\\/g, "/"));
+      }
+    } catch {
+      // Fall through to normalized path
+    }
+  }
+  return sanitizeSingleLine(trimmed.replace(/\\/g, "/"));
+}
+
+function cwdBaseName(cwd: string): string {
+  const cleanCwd = sanitizeSingleLine(cwd);
+  if (!cleanCwd) return "workspace";
+  return sanitizeSingleLine(path.basename(cleanCwd) || cleanCwd) || "workspace";
+}
+
+function buildDottedFill(gapWidth: number): string {
+  if (gapWidth <= 0) return "";
+  if (gapWidth < 7) return "─".repeat(gapWidth);
+  const inner = "···";
+  const sideLeft = Math.floor((gapWidth - inner.length) / 2);
+  const sideRight = gapWidth - inner.length - sideLeft;
+  return "─".repeat(sideLeft) + inner + "─".repeat(sideRight);
+}
+
+function buildFramedLine(
+  left: string,
+  right: string,
+  width: number,
+  borderStyle: (s: string) => string,
+  dottedFill = false,
+): string {
+  if (width <= 0) return "";
+  const leftW = visibleWidth(left);
+  const rightW = visibleWidth(right);
+
+  if (leftW + rightW <= width) {
+    const gap = width - leftW - rightW;
+    const fill = dottedFill ? buildDottedFill(gap) : "─".repeat(gap);
+    return left + borderStyle(fill) + right;
+  }
+
+  // Need to truncate gracefully so total visibleWidth === width (or <= width when tiny)
+  const minRightBudget = Math.min(rightW, Math.max(0, Math.floor(width * 0.45)));
+  const fittedRight = rightW > minRightBudget ? truncateToWidth(right, minRightBudget, "") : right;
+  const actualRightW = visibleWidth(fittedRight);
+  const leftBudget = Math.max(0, width - actualRightW);
+  const fittedLeft = leftW > leftBudget ? truncateToWidth(left, leftBudget, "") : left;
+  const actualLeftW = visibleWidth(fittedLeft);
+  const gap = Math.max(0, width - actualLeftW - actualRightW);
+  return fittedLeft + (gap > 0 ? borderStyle("─".repeat(gap)) : "") + fittedRight;
+}
+
+function padMiddleLine(inner: string, width: number, borderColor: (s: string) => string): string {
+  if (width <= 2) {
+    return truncateToWidth(inner, Math.max(0, width), "");
+  }
+  const innerMax = width - 2;
+  const fitted = truncateToWidth(inner, innerMax, "…");
+  const pad = Math.max(0, innerMax - visibleWidth(fitted));
+  return borderColor("│") + fitted + " ".repeat(pad) + borderColor("│");
+}
+
+function ensureWidthExact(line: string, width: number, fillChar = "─", borderStyle?: (s: string) => string): string {
+  if (width <= 0) return "";
+  const w = visibleWidth(line);
+  if (w === width) return line;
+  if (w > width) return truncateToWidth(line, width, "");
+  const pad = fillChar.repeat(width - w);
+  return line + (borderStyle ? borderStyle(pad) : pad);
+}
+
+export function formatHeaderLines(
+  input: CockpitHeaderInput,
+  width: number,
+  theme: ThemeLike,
+): string[] {
+  if (width <= 0) return [""];
+  const border = (s: string) => theme.fg("border", s);
+  const accent = (s: string) => theme.fg("accent", s);
+  const warn = (s: string) => theme.fg("warning", s);
+  const dim = (s: string) => theme.fg("dim", s);
+  const muted = (s: string) => theme.fg("muted", s);
+  const text = (s: string) => theme.fg("text", s);
+
+  const thinkingUpper = sanitizeSingleLine(input.thinkingLevel || "off").toUpperCase() || "OFF";
+  const modelLabel = sanitizeSingleLine(input.modelId || "unknown") || "unknown";
+  const wsName = cwdBaseName(input.cwd);
+  const cleanBranch = sanitizeSingleLine(input.gitBranch);
+  const branchSeg = cleanBranch ? ` (${cleanBranch})` : "";
+  const cleanTermId = sanitizeSingleLine(input.terminalId);
+  const cleanDeckTitle = sanitizeSingleLine(input.deckTitle) || DEFAULT_DECK_TITLE;
+
+  let topLeft: string;
+  let topRight: string;
+  let midInner: string;
+
+  if (input.isSubagent) {
+    const roleUpper = sanitizeSingleLine(input.roleId || "WORKER").toUpperCase() || "WORKER";
+    const modeTag = input.writable ? "RW" : "RO";
+    const idSeg = cleanTermId ? ` [${cleanTermId} · ${modeTag}]` : ` [${modeTag}]`;
+    topLeft = border("╭─ ") + warn("◆ SUBAGENT POD // ") + text(roleUpper) + muted(idSeg) + " ";
+    topRight = " " + warn("UPLINK") + border(" ─╮");
+    const cleanParent = sanitizeSingleLine(input.parentAddress);
+    const parentSeg = cleanParent ? `${dim("PARENT // ")}${muted(cleanParent)}   ` : "";
+    midInner = `  ${parentSeg}${dim("WORKSPACE // ")}${text(wsName)}${muted(branchSeg)}   ${dim("ENGINE // ")}${accent(modelLabel)} ${dim("·")} ${muted(thinkingUpper)}`;
+  } else {
+    const idSeg = cleanTermId ? ` [${cleanTermId}]` : "";
+    const cleanTier = sanitizeSingleLine(input.activeTier);
+    const tierSeg = cleanTier ? ` · /${cleanTier.toUpperCase()}` : "";
+    topLeft = border("╭─ ") + accent("◈ ") + text(cleanDeckTitle) + dim(" // TUI UPLINK") + muted(idSeg) + " ";
+    topRight = " " + accent("MAIN") + muted(tierSeg) + border(" ─╮");
+    midInner = `  ${dim("WORKSPACE // ")}${text(wsName)}${muted(branchSeg)}   ${dim("ENGINE // ")}${accent(modelLabel)} ${dim("·")} ${muted(thinkingUpper)}`;
+  }
+
+  const botLeft = border("╰─");
+  const botHint = width >= 44 ? " " + dim("[/cockpit-ui · ctrl+o expand]") + border(" ─╯") : border("─╯");
+
+  const line1 = ensureWidthExact(buildFramedLine(topLeft, topRight, width, border, true), width, "─", border);
+  const line2 = padMiddleLine(midInner, width, border);
+  const line3 = ensureWidthExact(buildFramedLine(botLeft, botHint, width, border, false), width, "─", border);
+
+  return [line1, line2, line3];
+}
+
+export function formatEditorTopBorder(
+  width: number,
+  hiddenLineCount: number,
+  input: CockpitEditorBorderInput,
+  borderColor: (str: string) => string,
+  theme: ThemeLike,
+): string {
+  if (width <= 0) return "";
+  const border = (s: string) => theme.fg("border", s);
+  const accent = (s: string) => theme.fg("accent", s);
+  const warn = (s: string) => theme.fg("warning", s);
+  const dim = (s: string) => theme.fg("dim", s);
+  const success = (s: string) => theme.fg("success", s);
+
+  const hiddenSeg = hiddenLineCount > 0 ? dim(` [↑${hiddenLineCount}]`) : "";
+  const cleanTermId = sanitizeSingleLine(input.terminalId);
+
+  let left: string;
+  if (input.isSubagent) {
+    const roleUpper = sanitizeSingleLine(input.roleId || "WORKER").toUpperCase() || "WORKER";
+    const modeTag = input.writable ? "RW" : "RO";
+    left = borderColor("─ ") + warn(`◆ POD // ${roleUpper} · ${modeTag}`) + hiddenSeg + " ";
+  } else {
+    const idSeg = cleanTermId ? dim(` // ${cleanTermId}`) : "";
+    left = borderColor("─ ") + accent("◈ COMMAND") + idSeg + hiddenSeg + " ";
+  }
+
+  const thinkingUpper = sanitizeSingleLine(input.thinkingLevel || "off").toUpperCase() || "OFF";
+  const cleanTier = sanitizeSingleLine(input.activeTier);
+  const rightBadge = input.isBashMode
+    ? success("[! BASH]")
+    : accent(`[◈ ${thinkingUpper}${cleanTier ? ` · /${cleanTier.toUpperCase()}` : ""}]`);
+  const right = width >= 30 ? " " + rightBadge + borderColor(" ─") : borderColor(" ─");
+
+  // Keep minimal right badge even on narrow widths
+  if (width < 12) {
+    return ensureWidthExact(border("─".repeat(width)), width, "─", border);
+  }
+
+  // Avoid over-wide left label on tight widths (do not double-wrap already colored rightBadge)
+  const safeRight = visibleWidth(right) > Math.floor(width * 0.55) ? rightBadge + borderColor(" ─") : right;
+  return ensureWidthExact(buildFramedLine(left, safeRight, width, border, true), width, "─", border);
+}
+
+export function formatEditorBottomBorder(
+  width: number,
+  hiddenLineCount: number,
+  isWorking: boolean,
+  borderColor: (str: string) => string,
+  theme: ThemeLike,
+): string {
+  if (width <= 0) return "";
+  const border = (s: string) => theme.fg("border", s);
+  if (width < 12) {
+    return ensureWidthExact(border("─".repeat(width)), width, "─", border);
+  }
+
+  const statusSeg = isWorking ? theme.fg("warning", "◆ ENGAGED") : theme.fg("dim", "◇ READY");
+  const hiddenSeg = hiddenLineCount > 0 ? theme.fg("dim", ` [↓${hiddenLineCount}]`) : "";
+  const left = borderColor("─ ") + statusSeg + hiddenSeg + " ";
+  const right = width >= 36 ? " " + theme.fg("dim", "↵ TRANSMIT · ESC") + borderColor(" ─") : borderColor(" ─");
+
+  return ensureWidthExact(buildFramedLine(left, right, width, border, false), width, "─", border);
+}
+
+export function sumBranchCost(branch: readonly unknown[]): number {
+  let total = 0;
+  for (const raw of branch) {
+    if (!raw || typeof raw !== "object") continue;
+    const entry = raw as { type?: unknown; message?: unknown };
+    if (entry.type !== "message" || !entry.message || typeof entry.message !== "object") continue;
+    const msg = entry.message as { role?: unknown; usage?: unknown };
+    if (msg.role !== "assistant" || !msg.usage || typeof msg.usage !== "object") continue;
+    const cost = (msg.usage as { cost?: unknown }).cost;
+    if (cost && typeof cost === "object") {
+      const c = (cost as { total?: unknown }).total;
+      if (typeof c === "number" && Number.isFinite(c) && c > 0) {
+        total += c;
+      }
+    }
+  }
+  return total;
+}
+
+export function formatFooterLine(
+  input: CockpitFooterInput,
+  width: number,
+  theme: ThemeLike,
+): string {
+  if (width <= 0) return "";
+  const accent = (s: string) => theme.fg("accent", s);
+  const dim = (s: string) => theme.fg("dim", s);
+  const muted = (s: string) => theme.fg("muted", s);
+  const warn = (s: string) => theme.fg("warning", s);
+  const err = (s: string) => theme.fg("error", s);
+
+  const wsName = cwdBaseName(input.cwd);
+  const cleanBranch = sanitizeSingleLine(input.gitBranch);
+  const cleanTermId = sanitizeSingleLine(input.terminalId);
+  const cleanModelId = sanitizeSingleLine(input.modelId || "unknown") || "unknown";
+  const costStr = `$${input.totalCost.toFixed(2)}`;
+
+  const ctxPct = typeof input.contextPercent === "number" && Number.isFinite(input.contextPercent)
+    ? Math.max(0, Math.min(100, Math.round(input.contextPercent)))
+    : null;
+  const ctxColor = ctxPct !== null && ctxPct >= 85 ? err : ctxPct !== null && ctxPct >= 70 ? warn : accent;
+
+  const sep = dim("  ");
+
+  // Build candidate segments in priority order
+  const wsSeg = accent("◈ ") + muted(wsName);
+  const branchSeg = cleanBranch ? dim(` // ${cleanBranch}`) : "";
+  const termSeg = cleanTermId ? dim(` [${cleanTermId}]`) : "";
+  const workersSeg = input.liveWorkers > 0 ? " " + warn(`◆ ${input.liveWorkers} LIVE`) : "";
+
+  const reactorFull =
+    ctxPct !== null
+      ? (() => {
+          const bar = formatReactorBar(ctxPct, 6);
+          const tokPart =
+            input.contextTokens !== null && input.contextWindow !== null
+              ? ` · ${formatTokensCompact(input.contextTokens)}/${formatTokensCompact(input.contextWindow)}`
+              : "";
+          return dim("REACTOR [") + ctxColor(`${bar} ${ctxPct}%`) + muted(tokPart) + dim("]");
+        })()
+      : "";
+  const reactorCompact =
+    ctxPct !== null
+      ? dim("[") + ctxColor(`${ctxPct}%`) + dim("]")
+      : "";
+  const cacheSeg =
+    typeof input.cacheHitPct === "number" && Number.isFinite(input.cacheHitPct) && input.cacheHitPct > 0
+      ? dim(`CH ${Math.round(input.cacheHitPct)}%`)
+      : "";
+  const speedSeg = input.tokPerSec !== null && input.tokPerSec > 0 ? muted(`${Math.round(input.tokPerSec)} tok/s`) : "";
+
+  const costSeg = input.totalCost > 0 ? muted(costStr) : "";
+  const modelSeg = muted(cleanModelId);
+
+  // Assemble tiered variants from richest to tightest
+  const joinPresent = (parts: string[], glue: string) => parts.filter(Boolean).join(glue);
+  const midGlue = ` ${dim("·")} `;
+
+  const leftFull = wsSeg + branchSeg + termSeg + workersSeg;
+  const leftNoBranch = wsSeg + termSeg + workersSeg;
+  const leftMin = wsSeg + workersSeg;
+
+  const midFull = joinPresent([reactorFull, cacheSeg, speedSeg], midGlue);
+  const midNoCache = joinPresent([reactorFull, speedSeg], midGlue);
+  const midCompact = joinPresent([reactorCompact, speedSeg], midGlue);
+
+  const rightFull = joinPresent([costSeg, modelSeg], midGlue);
+  const rightCompact = joinPresent([costSeg, muted(cleanModelId)], midGlue);
+
+  const padOuter = width >= 44;
+  const innerWidth = padOuter ? width - 4 : width;
+
+  const variants: Array<{ left: string; mid: string; right: string }> =
+    innerWidth >= 72
+      ? [
+          { left: leftFull, mid: midFull, right: rightFull },
+          { left: leftFull, mid: midNoCache, right: rightFull },
+          { left: leftNoBranch, mid: midNoCache, right: rightFull },
+          { left: leftNoBranch, mid: midCompact, right: rightCompact },
+          { left: leftMin, mid: reactorCompact, right: costSeg },
+        ]
+      : [
+          { left: leftMin, mid: reactorCompact, right: costSeg },
+          { left: wsSeg, mid: "", right: costSeg },
+        ];
+
+  const wrapOuter = (inner: string): string => (padOuter ? "  " + inner + "  " : inner);
+
+  for (const v of variants) {
+    const core = joinPresent([v.left, v.mid, v.right], " ");
+    const leftW = visibleWidth(v.left);
+    const midW = visibleWidth(v.mid);
+    const rightW = visibleWidth(v.right);
+    const minSepW = (v.left && v.mid ? 2 : 0) + (v.mid && v.right ? 2 : 0) + (!v.mid && v.left && v.right ? 2 : 0);
+
+    if (leftW + midW + rightW + minSepW <= innerWidth) {
+      const remaining = innerWidth - (leftW + midW + rightW);
+      if (v.mid) {
+        const leftGap = Math.max(2, Math.floor(remaining / 2));
+        const rightGap = Math.max(2, remaining - leftGap);
+        return wrapOuter(v.left + " ".repeat(leftGap) + v.mid + " ".repeat(rightGap) + v.right);
+      }
+      if (v.left && v.right) {
+        return wrapOuter(v.left + " ".repeat(remaining) + v.right);
+      }
+      return wrapOuter(core);
+    }
+  }
+
+  // Absolute fallback: truncate tightest variant
+  const tight = joinPresent([wsSeg, reactorCompact, costSeg], sep);
+  return wrapOuter(truncateToWidth(tight, innerWidth, "…"));
+}
+
+function summarizeToolTarget(toolName: string, args: unknown, cwd: string): { label: string; detail: string } {
+  const a = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+  const rawPath = typeof a.file_path === "string" ? a.file_path : typeof a.path === "string" ? a.path : "";
+  switch (toolName) {
+    case "bash": {
+      const rawCmd = typeof a.command === "string" ? sanitizeSingleLine(a.command).replace(/\s+/g, " ") : "";
+      const cmd = rawCmd.length > 72 ? rawCmd.slice(0, 71) + "…" : rawCmd;
+      const timeout = typeof a.timeout === "number" && Number.isFinite(a.timeout) && a.timeout > 0 ? ` [${a.timeout}s]` : "";
+      return { label: "BASH", detail: cmd + timeout };
+    }
+    case "read": {
+      const p = rawPath ? formatToolPath(rawPath, cwd) : "";
+      const hasOffset = typeof a.offset === "number" && Number.isFinite(a.offset);
+      const hasLimit = typeof a.limit === "number" && Number.isFinite(a.limit);
+      let range = "";
+      if (hasOffset && hasLimit) range = ` [L${a.offset}..+${a.limit}]`;
+      else if (hasOffset) range = ` [L${a.offset}..]`;
+      else if (hasLimit) range = ` [L1..${a.limit}]`;
+      return { label: "READ", detail: p + range };
+    }
+    case "edit": {
+      const p = rawPath ? formatToolPath(rawPath, cwd) : "";
+      const count = Array.isArray(a.edits) && a.edits.length > 1 ? ` [×${a.edits.length}]` : "";
+      return { label: "EDIT", detail: p + count };
+    }
+    case "write": {
+      const p = rawPath ? formatToolPath(rawPath, cwd) : "";
+      return { label: "WRITE", detail: p };
+    }
+    case "herdr_dispatch": {
+      let target = "";
+      if (Array.isArray(a.workers) && a.workers.length > 0) {
+        target = `${a.workers.length} WORKERS`;
+      } else if (typeof a.role === "string" && sanitizeSingleLine(a.role)) {
+        target = sanitizeSingleLine(a.role).toUpperCase();
+      } else {
+        target = "WORKER";
+      }
+      const mode = a.wait === false ? " [ASYNC]" : " [WAIT]";
+      return { label: "DISPATCH", detail: target + mode };
+    }
+    default:
+      return { label: sanitizeSingleLine(toolName).toUpperCase(), detail: "" };
+  }
+}
+
+export function formatToolCallHeader(
+  toolName: string,
+  args: unknown,
+  state: CockpitToolState,
+  cwd: string,
+  theme: ThemeLike,
+): string {
+  const icon = state.isRunning
+    ? theme.fg("warning", "◢")
+    : state.isError
+      ? theme.fg("error", "✕")
+      : theme.fg("success", "▸");
+  const { label, detail } = summarizeToolTarget(toolName, args, cwd);
+  const labelText = theme.fg("toolTitle", label);
+  const sep = detail ? theme.fg("dim", " // ") : "";
+  const detailText = detail ? theme.fg("muted", detail) : "";
+  const durationText =
+    typeof state.durationMs === "number" && Number.isFinite(state.durationMs)
+      ? theme.fg("dim", ` · ${formatDurationCompact(state.durationMs)}`)
+      : "";
+  return `${icon} ${labelText}${sep}${detailText}${durationText}`;
+}
+
+export class CockpitEditor extends CustomEditor {
+  private readonly getBorderInput: () => CockpitEditorBorderInput;
+  private readonly isWorkingFn: () => boolean;
+  private readonly getUiTheme: () => ThemeLike;
+
+  constructor(
+    tui: ConstructorParameters<typeof CustomEditor>[0],
+    editorTheme: ConstructorParameters<typeof CustomEditor>[1],
+    keybindings: ConstructorParameters<typeof CustomEditor>[2],
+    options: {
+      getBorderInput: () => CockpitEditorBorderInput;
+      isWorking: () => boolean;
+      getUiTheme: () => ThemeLike;
+      paddingX?: number;
+    },
+  ) {
+    super(tui, editorTheme, keybindings, { paddingX: Math.max(2, options.paddingX ?? 2) });
+    this.getBorderInput = options.getBorderInput;
+    this.isWorkingFn = options.isWorking;
+    this.getUiTheme = options.getUiTheme;
+  }
+
+  override setPaddingX(padding: number): void {
+    const safe = Number.isFinite(padding) ? Math.floor(padding) : 0;
+    super.setPaddingX(Math.max(2, safe));
+  }
+
+  protected override renderTopBorder(width: number, hiddenLineCount: number): string {
+    const input = this.getBorderInput();
+    const isBashMode = this.getText().startsWith("!");
+    return formatEditorTopBorder(
+      width,
+      hiddenLineCount,
+      { ...input, isBashMode },
+      (s) => this.borderColor(s),
+      this.getUiTheme(),
+    );
+  }
+
+  protected override renderBottomBorder(width: number, hiddenLineCount: number): string {
+    return formatEditorBottomBorder(
+      width,
+      hiddenLineCount,
+      this.isWorkingFn(),
+      (s) => this.borderColor(s),
+      this.getUiTheme(),
+    );
+  }
+}
+
+export class CockpitUiController {
+  private enabled: boolean;
+  private deckTitle: string;
+  private readonly telemetry: CockpitUiTelemetrySource;
+  private mounted = false;
+  private currentCtx: ExtensionContext | undefined;
+  private ourEditorFactory: ReturnType<ExtensionContext["ui"]["getEditorComponent"]> | undefined;
+  private lastWorkingMsg = "";
+  private lastWorkingMsgAt = 0;
+  private lastIndicatorTheme: ThemeLike | undefined;
+  private cachedGitBranch: string | null = null;
+  private cachedGitBranchCwd = "";
+  private cachedGitBranchAt = 0;
+
+  constructor(telemetry: CockpitUiTelemetrySource) {
+    this.telemetry = telemetry;
+    this.enabled = loadCockpitUiEnabled();
+    this.deckTitle = readDeckTitle();
+  }
+
+  isEnabled(): boolean {
+    return this.enabled;
+  }
+
+  refreshDeckTitle(): void {
+    this.deckTitle = readDeckTitle();
+  }
+
+  private updateRadarIndicator(ctx: ExtensionContext, force = false): void {
+    if (ctx.mode !== "tui" || !this.enabled) return;
+    if (!force && this.lastIndicatorTheme === ctx.ui.theme) return;
+    this.lastIndicatorTheme = ctx.ui.theme;
+    ctx.ui.setWorkingIndicator({
+      frames: RADAR_FRAMES.map((f) => ctx.ui.theme.fg("warning", f)),
+      intervalMs: RADAR_INTERVAL_MS,
+    });
+  }
+
+  syncWorkingState(ctx: ExtensionContext, force = false): void {
+    if (ctx.mode !== "tui" || !this.enabled) return;
+    this.updateRadarIndicator(ctx, force);
+
+    const working = this.telemetry.isWorking();
+    if (!working) {
+      if (this.lastWorkingMsg !== "" || force) {
+        this.lastWorkingMsg = "";
+        ctx.ui.setWorkingMessage();
+      }
+      return;
+    }
+
+    const phase = this.telemetry.getPhase();
+    let msg = "";
+    if (phase === "thinking") {
+      msg = "THINKING // 深度推演中…";
+    } else if (phase === "streaming") {
+      const rate = this.telemetry.getTokPerSec();
+      msg = rate !== null && rate > 0
+        ? `STREAMING // 生成响应 · ${Math.round(rate)} tok/s`
+        : "STREAMING // 生成响应中…";
+    } else if (phase === "tool" || phase === "waiting_sub") {
+      const activeTool = this.telemetry.getActiveTool();
+      if (activeTool) {
+        const nameUpper = sanitizeSingleLine(activeTool.name).toUpperCase();
+        const cleanTarget = sanitizeSingleLine(activeTool.target);
+        const target = cleanTarget ? ` · ${cleanTarget}` : "";
+        msg = `EXEC // ${nameUpper}${target}`;
+      } else {
+        msg = phase === "waiting_sub" ? "EXEC // 等待子智能体响应…" : "EXEC // 执行工具中…";
+      }
+    }
+
+    const now = Date.now();
+    if (!force && msg === this.lastWorkingMsg) return;
+    if (!force && phase === "streaming" && now - this.lastWorkingMsgAt < WORKING_MSG_THROTTLE_MS) return;
+
+    this.lastWorkingMsg = msg;
+    this.lastWorkingMsgAt = now;
+    if (msg) ctx.ui.setWorkingMessage(msg);
+    else ctx.ui.setWorkingMessage();
+  }
+
+  apply(ctx: ExtensionContext): void {
+    if (ctx.mode !== "tui") return;
+    if (!this.enabled) {
+      this.restore(ctx);
+      return;
+    }
+
+    this.deckTitle = readDeckTitle();
+    this.mounted = true;
+    this.currentCtx = ctx;
+
+    ctx.ui.setHiddenThinkingLabel("◈ NEURAL TRACE");
+    this.updateRadarIndicator(ctx, true);
+    this.syncWorkingState(ctx, true);
+
+    // 1. Tactical Header
+    ctx.ui.setHeader((tui, fallbackTheme) => {
+      let cachedWidth = 0;
+      let cachedLines: string[] = [];
+      let cachedKey = "";
+      let cachedTheme: ThemeLike | undefined;
+      return {
+        render: (width: number) => {
+          const activeTheme = ctx.ui.theme ?? fallbackTheme;
+          const gitBranch = this.readBranchFallback(ctx);
+          const modelId = ctx.model?.id || "unknown";
+          const thinkingLevel = ctx.thinkingLevel || "off";
+          const roleId = this.telemetry.isSubagent ? this.telemetry.getRoleId(ctx) : null;
+          const writable = this.telemetry.isSubagent ? this.telemetry.isRoleWritable(ctx) : false;
+          const parentAddress = this.telemetry.isSubagent ? this.telemetry.getParentAddress() : null;
+          const activeTier = this.telemetry.isSubagent ? null : this.telemetry.getActiveTier(ctx);
+          const key = `${width}|${this.deckTitle}|${ctx.cwd}|${gitBranch}|${modelId}|${thinkingLevel}|${roleId}|${writable}|${parentAddress}|${activeTier}`;
+          if (key === cachedKey && width === cachedWidth && cachedTheme === activeTheme) {
+            return cachedLines;
+          }
+          cachedWidth = width;
+          cachedKey = key;
+          cachedTheme = activeTheme;
+          cachedLines = formatHeaderLines(
+            {
+              deckTitle: this.deckTitle,
+              isSubagent: this.telemetry.isSubagent,
+              terminalId: this.telemetry.terminalId,
+              roleId,
+              writable,
+              parentAddress,
+              activeTier,
+              cwd: ctx.cwd,
+              gitBranch,
+              modelId,
+              thinkingLevel,
+            },
+            width,
+            activeTheme,
+          );
+          return cachedLines;
+        },
+        invalidate: () => {
+          cachedWidth = 0;
+          cachedKey = "";
+          cachedTheme = undefined;
+          cachedLines = [];
+          void tui;
+        },
+      };
+    });
+
+    // 2. Fire-control CustomEditor (do not clobber another extension's editor)
+    const currentEditor = ctx.ui.getEditorComponent();
+    if (!currentEditor || currentEditor === this.ourEditorFactory) {
+      const rawPad = this.telemetry.getEditorPaddingX?.();
+      const paddingX = typeof rawPad === "number" && Number.isFinite(rawPad) && rawPad >= 2 ? Math.floor(rawPad) : 2;
+      const factory: NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>> = (
+        tui,
+        editorTheme,
+        keybindings,
+      ) =>
+        new CockpitEditor(tui, editorTheme, keybindings, {
+          paddingX,
+          getBorderInput: () => ({
+            isSubagent: this.telemetry.isSubagent,
+            terminalId: this.telemetry.terminalId,
+            roleId: this.telemetry.isSubagent ? this.telemetry.getRoleId(ctx) : null,
+            writable: this.telemetry.isSubagent ? this.telemetry.isRoleWritable(ctx) : false,
+            thinkingLevel: ctx.thinkingLevel || "off",
+            activeTier: this.telemetry.isSubagent ? null : this.telemetry.getActiveTier(ctx),
+            isBashMode: false,
+          }),
+          isWorking: () => this.telemetry.isWorking() || (typeof ctx.isIdle === "function" && !ctx.isIdle()),
+          getUiTheme: () => ctx.ui.theme,
+        });
+      this.ourEditorFactory = factory;
+      ctx.ui.setEditorComponent(factory);
+    }
+
+    // 3. Single-line high-density avionics Footer
+    ctx.ui.setFooter((tui, fallbackTheme, footerData) => {
+      const unsubscribe = footerData.onBranchChange(() => {
+        this.cachedGitBranchAt = 0;
+        tui.requestRender();
+      });
+      return {
+        render: (width: number) => {
+          const activeTheme = ctx.ui.theme ?? fallbackTheme;
+          const gitBranch = footerData.getGitBranch();
+          this.cachedGitBranch = gitBranch ?? null;
+          this.cachedGitBranchCwd = ctx.cwd;
+          this.cachedGitBranchAt = Date.now();
+          let totalCost = 0;
+          try {
+            totalCost = sumBranchCost(ctx.sessionManager.getBranch());
+          } catch {
+            totalCost = 0;
+          }
+          let contextPercent: number | null = null;
+          let contextTokens: number | null = null;
+          let contextWindow: number | null = null;
+          try {
+            const usage = ctx.getContextUsage();
+            if (usage) {
+              contextPercent = typeof usage.percent === "number" ? usage.percent : null;
+              contextTokens = typeof usage.tokens === "number" ? usage.tokens : null;
+              contextWindow = typeof usage.contextWindow === "number" ? usage.contextWindow : null;
+            }
+          } catch {
+            // Keep nulls
+          }
+
+          return [
+            formatFooterLine(
+              {
+                cwd: ctx.cwd,
+                gitBranch,
+                terminalId: this.telemetry.terminalId,
+                liveWorkers: this.telemetry.getLiveWorkerCount(),
+                contextPercent,
+                contextTokens,
+                contextWindow,
+                cacheHitPct: this.telemetry.getCacheHitPct(),
+                tokPerSec: this.telemetry.getTokPerSec(),
+                totalCost,
+                modelId: ctx.model?.id || "unknown",
+                thinkingLevel: ctx.thinkingLevel || "off",
+              },
+              width,
+              activeTheme,
+            ),
+          ];
+        },
+        invalidate: () => {},
+        dispose: () => {
+          unsubscribe();
+        },
+      };
+    });
+  }
+
+  restore(ctx: ExtensionContext): void {
+    if (ctx.mode !== "tui") return;
+    this.mounted = false;
+    this.lastWorkingMsg = "";
+    this.lastIndicatorTheme = undefined;
+    ctx.ui.setHeader(undefined);
+    ctx.ui.setFooter(undefined);
+    if (this.ourEditorFactory && ctx.ui.getEditorComponent() === this.ourEditorFactory) {
+      ctx.ui.setEditorComponent(undefined);
+      this.ourEditorFactory = undefined;
+    }
+    ctx.ui.setWorkingIndicator();
+    ctx.ui.setWorkingMessage();
+    ctx.ui.setHiddenThinkingLabel();
+  }
+
+  wrapToolRenderer(toolName: string, next: () => ToolRenderers | undefined): ToolRenderers | undefined {
+    const base = next();
+    if (!base) return undefined;
+    if (!COCKPIT_TOOL_NAMES.has(toolName) || !this.enabled) {
+      return base;
+    }
+    return {
+      ...base,
+      ...(toolName === "edit" && base.renderResult
+        ? {
+            renderResult: (result, options, fallbackTheme, context) => {
+              if (!this.enabled) {
+                return base.renderResult!(result, options, fallbackTheme, context);
+              }
+              const liveTheme = this.currentCtx?.ui.theme ?? fallbackTheme;
+              const res = base.renderResult!(result, options, liveTheme, context);
+              const headerLine = formatToolCallHeader(
+                "edit",
+                context.args,
+                {
+                  isRunning: Boolean(options?.isPartial),
+                  isError: Boolean(context.isError || (result as { isError?: unknown })?.isError),
+                  durationMs: context.durationMs,
+                },
+                context.cwd,
+                liveTheme,
+              );
+              const callComp = (
+                context.state as
+                  | { callComponent?: { children?: unknown[]; __cockpitHeaderLine?: string } }
+                  | undefined
+              )?.callComponent;
+              if (callComp) {
+                callComp.__cockpitHeaderLine = headerLine;
+                const first = callComp.children?.[0];
+                if (hasSetText(first)) {
+                  first.setText(headerLine);
+                }
+              }
+              return res;
+            },
+          }
+        : {}),
+      renderCall: (args, liveTheme, context) => {
+        const isRunning =
+          context.isPartial ||
+          (context.executionStarted && context.durationMs === undefined && !context.isError);
+        const headerLine = formatToolCallHeader(
+          toolName,
+          args,
+          {
+            isRunning,
+            isError: context.isError,
+            durationMs: context.durationMs,
+          },
+          context.cwd,
+          liveTheme,
+        );
+
+        if (toolName === "edit") {
+          const box = base.renderCall ? base.renderCall(args, liveTheme, context) : undefined;
+          if (box) {
+            const boxRec = box as unknown as {
+              children?: unknown[];
+              render: (width: number) => string[];
+              __cockpitPatched?: boolean;
+              __cockpitHeaderLine?: string;
+            };
+            boxRec.__cockpitHeaderLine = headerLine;
+            const first = boxRec.children?.[0];
+            if (hasSetText(first)) {
+              first.setText(headerLine);
+            }
+            if (!boxRec.__cockpitPatched && typeof boxRec.render === "function") {
+              const origRender = boxRec.render.bind(box);
+              boxRec.__cockpitPatched = true;
+              boxRec.render = (width: number): string[] => {
+                if (this.enabled) {
+                  const curFirst = boxRec.children?.[0];
+                  if (hasSetText(curFirst) && typeof boxRec.__cockpitHeaderLine === "string") {
+                    curFirst.setText(boxRec.__cockpitHeaderLine);
+                  }
+                }
+                return origRender(width);
+              };
+            }
+            return box;
+          }
+          const lc = context.lastComponent;
+          const text = hasSetText(lc) ? lc : new Text("", 0, 0);
+          text.setText(headerLine);
+          return text as unknown as Component;
+        }
+
+        if (toolName === "write" && base.renderCall) {
+          const stateObj =
+            context.state && typeof context.state === "object"
+              ? (context.state as Record<string, unknown>)
+              : undefined;
+          const innerCtx = stateObj
+            ? { ...context, lastComponent: stateObj.__baseWriteComp as Component | undefined }
+            : context;
+          const baseComp = base.renderCall(args, liveTheme, innerCtx);
+          if (stateObj) {
+            stateObj.__baseWriteComp = baseComp;
+          }
+          if (baseComp) {
+            const hasReadableText =
+              hasSetText(baseComp) && typeof (baseComp as { text?: unknown }).text === "string";
+            if (hasReadableText) {
+              const rawText = (baseComp as { text: string }).text;
+              const nl = rawText.indexOf("\n");
+              baseComp.setText(nl === -1 ? "_" : "_" + rawText.slice(nl));
+            }
+            return {
+              invalidate: () => {
+                baseComp.invalidate?.();
+              },
+              render: (width: number): string[] => {
+                const rendered = baseComp.render(width);
+                if (rendered.length === 0) return rendered;
+                const fittedHeader = truncateToWidth(headerLine, width);
+                if (hasReadableText) {
+                  const lines = [...rendered];
+                  lines[0] = fittedHeader;
+                  return lines;
+                }
+                const emptyIdx = rendered.findIndex((l) => l.trim() === "");
+                if (emptyIdx > 1) {
+                  return [fittedHeader, ...rendered.slice(emptyIdx)];
+                }
+                const lines = [...rendered];
+                lines[0] = fittedHeader;
+                return lines;
+              },
+            };
+          }
+        }
+
+        // bash, read, herdr_dispatch: invoke base.renderCall first (e.g. bash starts its elapsed timer)
+        const comp = base.renderCall ? base.renderCall(args, liveTheme, context) : undefined;
+        if (hasSetText(comp)) {
+          comp.setText(headerLine);
+          return comp as unknown as Component;
+        }
+        const lc = context.lastComponent;
+        const text = hasSetText(lc) ? lc : new Text("", 0, 0);
+        text.setText(headerLine);
+        return text as unknown as Component;
+      },
+    };
+  }
+
+  handleToggleCommand(rawArgs: string, ctx: ExtensionContext): void {
+    const arg = rawArgs.trim().toLowerCase();
+    let nextEnabled: boolean;
+    if (arg === "on") nextEnabled = true;
+    else if (arg === "off") nextEnabled = false;
+    else if (arg === "" || arg === "toggle") nextEnabled = !this.enabled;
+    else {
+      if (ctx.mode === "tui") {
+        ctx.ui.notify("用法: /cockpit-ui [on|off|toggle]", "warning");
+      }
+      return;
+    }
+
+    this.enabled = nextEnabled;
+    saveCockpitUiEnabled(nextEnabled);
+    if (ctx.mode === "tui") {
+      if (nextEnabled) {
+        this.apply(ctx);
+        ctx.ui.notify("Cockpit UI 已启用", "info");
+      } else {
+        this.restore(ctx);
+        ctx.ui.notify("Cockpit UI 已关闭，已恢复原生界面", "info");
+      }
+    }
+  }
+
+  private readBranchFallback(ctx: ExtensionContext): string | null {
+    const now = Date.now();
+    if (this.cachedGitBranchCwd === ctx.cwd && now - this.cachedGitBranchAt < GIT_BRANCH_CACHE_TTL_MS) {
+      return this.cachedGitBranch;
+    }
+    let branch: string | null = null;
+    try {
+      const gitPath = path.join(ctx.cwd, ".git");
+      const stat = fs.statSync(gitPath);
+      if (stat.isDirectory()) {
+        const headPath = path.join(gitPath, "HEAD");
+        const content = fs.readFileSync(headPath, "utf8").trim();
+        if (content.startsWith("ref: refs/heads/")) {
+          branch = content.slice("ref: refs/heads/".length);
+        } else {
+          branch = content ? content.slice(0, 7) : null;
+        }
+      }
+      // Worktree `.git` file silently degrades to null until footerData supplies branch
+    } catch {
+      branch = null;
+    }
+    this.cachedGitBranch = branch;
+    this.cachedGitBranchCwd = ctx.cwd;
+    this.cachedGitBranchAt = now;
+    return branch;
+  }
+
+  dispose(): void {
+    this.mounted = false;
+    this.currentCtx = undefined;
+    this.lastWorkingMsg = "";
+    this.lastIndicatorTheme = undefined;
+  }
+}

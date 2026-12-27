@@ -20,9 +20,15 @@ const { registerHooks } = await import("node:module");
 const piTuiStubUrl =
   "data:text/javascript," +
   encodeURIComponent(
-    "export const visibleWidth = (s) => String(s).length;\nexport const truncateToWidth = (s, w) => (String(s).length > w ? String(s).slice(0, w) : String(s));\n",
+    "export const visibleWidth = (s) => { const clean = String(s).replace(/\\x1b\\[[0-9;]*m/g, ''); let w = 0; for (const ch of clean) { w += ch.charCodeAt(0) > 0x2e80 ? 2 : 1; } return w; };\n" +
+    "export const truncateToWidth = (s, w, ell = '…') => { const clean = String(s); if (visibleWidth(clean) <= w) return clean; let out = ''; for (const ch of clean) { if (visibleWidth(out + ch) > Math.max(0, w - visibleWidth(ell))) break; out += ch; } return out + (w >= visibleWidth(ell) ? ell : ''); };\n" +
+    "export class Text { constructor(text = '') { this.text = text; } setText(t) { this.text = t; } render() { return [this.text]; } invalidate() {} }\n",
   );
-const piAgentStubUrl = "data:text/javascript,export {};\n";
+const piAgentStubUrl =
+  "data:text/javascript," +
+  encodeURIComponent(
+    "export class CustomEditor { constructor(tui, theme, kb) { this.tui = tui; this.theme = theme; this.kb = kb; this.borderColor = (s) => s; } getText() { return ''; } renderTopBorder() { return ''; } renderBottomBorder() { return ''; } }\n",
+  );
 
 function findPiNodeModules() {
   if (process.env.PI_NODE_MODULES && fs.existsSync(process.env.PI_NODE_MODULES)) {
@@ -62,6 +68,7 @@ registerHooks({
 const { TouchedStore, TOUCHED_ENTRY_TYPE } = await import(pathToFileURL(path.join(extDir, "touched-store.ts")).href);
 const {
   HerdrBridge,
+  parseBridgeCommand,
   writeSubagentTouchedSpool,
   getTelemetryDir,
   safeTerminalFileId,
@@ -70,6 +77,17 @@ const {
   pathToFileURL(path.join(extDir, "herdr-bridge.ts")).href
 );
 const { HarnessStore } = await import(pathToFileURL(path.join(extDir, "harness-store.ts")).href);
+const {
+  CockpitEditor,
+  CockpitUiController,
+  sanitizeSingleLine,
+  formatHeaderLines,
+  formatEditorTopBorder,
+  formatEditorBottomBorder,
+  formatFooterLine,
+  formatToolCallHeader,
+} = await import(pathToFileURL(path.join(extDir, "cockpit-ui.ts")).href);
+const { visibleWidth: tuiVisibleWidth, Text: TuiText } = await import("@earendil-works/pi-tui");
 
 const results = [];
 async function test(name, fn) {
@@ -686,6 +704,817 @@ try {
     bridge.dispose();
     assert.equal(fs.existsSync(bridge.statePath), false);
     assert.equal(fs.existsSync(bridge.detailPath), false);
+  });
+
+  // Neutral carbon base helper (max(R,G,B) - min(R,G,B) <= 8)
+  const assertNeutralHex = (hex, label) => {
+    const m = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/.exec(hex);
+    assert.ok(m, `${label} must be #rrggbb: ${hex}`);
+    const r = parseInt(m[1], 16);
+    const g = parseInt(m[2], 16);
+    const b = parseInt(m[3], 16);
+    const spread = Math.max(r, g, b) - Math.min(r, g, b);
+    assert.ok(spread <= 8, `${label} (${hex}) is not neutral carbon (RGB spread ${spread} > 8)`);
+  };
+
+  // Theme schema validation tests (grays-platinum & grays-vermilion)
+  for (const themeName of ["grays-platinum", "grays-vermilion"]) {
+    await test(`themes/${themeName}.json satisfies Pi Theme Schema and neutral carbon base`, async () => {
+      const themePath = fileURLToPath(new URL(`../themes/${themeName}.json`, import.meta.url));
+      const theme = JSON.parse(fs.readFileSync(themePath, "utf8"));
+
+      const allowedTopKeys = new Set(["$schema", "name", "appearance", "vars", "colors", "export"]);
+      for (const key of Object.keys(theme)) {
+        assert.ok(allowedTopKeys.has(key), `unexpected top-level key: ${key}`);
+      }
+      assert.equal(theme.name, themeName);
+      assert.equal(theme.appearance, "dark");
+
+      const requiredColors = [
+        "accent", "border", "borderAccent", "borderMuted", "success", "error", "warning",
+        "muted", "dim", "text", "thinkingText", "selectedBg",
+        "userMessageBg", "userMessageText", "customMessageBg", "customMessageText", "customMessageLabel",
+        "toolPendingBg", "toolSuccessBg", "toolErrorBg", "toolTitle", "toolOutput",
+        "mdHeading", "mdLink", "mdLinkUrl", "mdCode", "mdCodeBlock", "mdCodeBlockBorder",
+        "mdQuote", "mdQuoteBorder", "mdHr", "mdListBullet",
+        "toolDiffAdded", "toolDiffRemoved", "toolDiffContext",
+        "syntaxComment", "syntaxKeyword", "syntaxFunction", "syntaxVariable", "syntaxString",
+        "syntaxNumber", "syntaxType", "syntaxOperator", "syntaxPunctuation",
+        "thinkingOff", "thinkingMinimal", "thinkingLow", "thinkingMedium", "thinkingHigh", "thinkingXhigh",
+        "bashMode",
+      ];
+      const optionalColors = ["scrollbarTrack", "scrollbarThumb", "searchMatchBg", "searchMatchText", "thinkingMax"];
+      const allowedColors = new Set([...requiredColors, ...optionalColors]);
+
+      for (const req of requiredColors) {
+        assert.ok(Object.prototype.hasOwnProperty.call(theme.colors, req), `missing required color: ${req}`);
+      }
+      for (const key of Object.keys(theme.colors)) {
+        assert.ok(allowedColors.has(key), `unexpected color key: ${key}`);
+        const val = theme.colors[key];
+        assert.equal(typeof val, "string");
+        if (!val.startsWith("#") && val !== "") {
+          assert.ok(Object.prototype.hasOwnProperty.call(theme.vars, val), `unresolved var ref "${val}" for "${key}"`);
+        }
+      }
+
+      if (piModulesDir) {
+        const schemaModPath = path.join(
+          piModulesDir,
+          "@earendil-works",
+          "pi-coding-agent",
+          "dist",
+          "modes",
+          "interactive",
+          "theme",
+          "theme-schema.js",
+        );
+        if (fs.existsSync(schemaModPath)) {
+          const { validateThemeJson } = await import(pathToFileURL(schemaModPath).href);
+          validateThemeJson(`${themeName}.json`, theme);
+        }
+      }
+
+      for (const varKey of ["void", "carbon", "slate", "slateRaised"]) {
+        assertNeutralHex(theme.vars[varKey], `${themeName}.vars.${varKey}`);
+      }
+      for (const expKey of ["pageBg", "cardBg", "infoBg"]) {
+        assertNeutralHex(theme.export[expKey], `${themeName}.export.${expKey}`);
+      }
+    });
+
+    await test(`themes/herdr-${themeName}.json satisfies Herdr theme format and neutral carbon base`, () => {
+      const herdrThemePath = fileURLToPath(new URL(`../themes/herdr-${themeName}.json`, import.meta.url));
+      const herdrTheme = JSON.parse(fs.readFileSync(herdrThemePath, "utf8"));
+      const hex6 = /^#[0-9a-fA-F]{6}$/;
+      const hex6or8 = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/;
+
+      for (const key of ["background", "foreground", "selection", "cursor"]) {
+        assert.match(herdrTheme[key], hex6, `top-level "${key}" must be #rrggbb`);
+      }
+      assert.ok(Array.isArray(herdrTheme.ansi) && herdrTheme.ansi.length === 16, "ansi must have 16 colors");
+      for (let i = 0; i < 16; i++) {
+        assert.match(herdrTheme.ansi[i], hex6, `ansi[${i}] must be #rrggbb`);
+      }
+      assert.ok(herdrTheme.colors && typeof herdrTheme.colors === "object", "colors map required");
+      for (const [key, val] of Object.entries(herdrTheme.colors)) {
+        assert.match(val, hex6or8, `colors.${key} must be #rrggbb or #rrggbbaa`);
+      }
+      for (const baseKey of ["chrome", "canvas", "background", "surface", "popover", "raised"]) {
+        assertNeutralHex(herdrTheme.colors[baseKey], `herdr-${themeName}.colors.${baseKey}`);
+      }
+      assertNeutralHex(herdrTheme.background, `herdr-${themeName}.background`);
+    });
+  }
+
+  // Cockpit UI width & CJK safety tests
+  await test("cockpit-ui formatters respect width bounds (incl. narrow & CJK)", () => {
+    const plainTheme = {
+      fg: (_color, text) => text,
+    };
+    const borderColor = (s) => s;
+    const cjkCwd = "D:/项目/AdventureRPG中文测试目录";
+
+    for (const width of [36, 52, 70, 120]) {
+      const mainHeader = formatHeaderLines(
+        {
+          deckTitle: "GRAY'S CONTROL CENTER",
+          isSubagent: false,
+          terminalId: "t3x",
+          activeTier: "plan",
+          cwd: cjkCwd,
+          gitBranch: "feature/cockpit-ui",
+          modelId: "gemini-helium",
+          thinkingLevel: "high",
+        },
+        width,
+        plainTheme,
+      );
+      assert.equal(mainHeader.length, 3);
+      for (const line of mainHeader) {
+        assert.ok(tuiVisibleWidth(line) <= width, `mainHeader width ${tuiVisibleWidth(line)} > ${width}: ${line}`);
+      }
+      if (width >= 70) {
+        assert.ok(mainHeader[0].includes("GRAY'S CONTROL CENTER"));
+      }
+
+      const subHeader = formatHeaderLines(
+        {
+          deckTitle: "GRAY'S CONTROL CENTER",
+          isSubagent: true,
+          terminalId: "t9a",
+          roleId: "implementer",
+          writable: true,
+          parentAddress: "t3x",
+          cwd: cjkCwd,
+          gitBranch: "main",
+          modelId: "gemini-helium",
+          thinkingLevel: "medium",
+        },
+        width,
+        plainTheme,
+      );
+      assert.equal(subHeader.length, 3);
+      for (const line of subHeader) {
+        assert.ok(tuiVisibleWidth(line) <= width, `subHeader width ${tuiVisibleWidth(line)} > ${width}: ${line}`);
+      }
+      if (width >= 70) {
+        assert.ok(subHeader[0].includes("SUBAGENT POD"));
+        assert.ok(subHeader[0].includes("IMPLEMENTER"));
+      }
+
+      const topBorderMain = formatEditorTopBorder(
+        width,
+        2,
+        {
+          isSubagent: false,
+          terminalId: "t3x",
+          thinkingLevel: "high",
+          activeTier: "plan",
+          isBashMode: false,
+        },
+        borderColor,
+        plainTheme,
+      );
+      assert.equal(tuiVisibleWidth(topBorderMain), width, `topBorderMain width mismatch at ${width}`);
+
+      const topBorderBash = formatEditorTopBorder(
+        width,
+        0,
+        {
+          isSubagent: true,
+          terminalId: "t9a",
+          roleId: "scout",
+          writable: false,
+          thinkingLevel: "low",
+          isBashMode: true,
+        },
+        borderColor,
+        plainTheme,
+      );
+      assert.equal(tuiVisibleWidth(topBorderBash), width, `topBorderBash width mismatch at ${width}`);
+      assert.ok(topBorderBash.includes("[! BASH]"));
+
+      const botBorder = formatEditorBottomBorder(width, 3, true, borderColor, plainTheme);
+      assert.equal(tuiVisibleWidth(botBorder), width, `botBorder width mismatch at ${width}`);
+      assert.ok(botBorder.includes("ENGAGED"));
+
+      const footer = formatFooterLine(
+        {
+          cwd: cjkCwd,
+          gitBranch: "main",
+          terminalId: "t3x",
+          liveWorkers: 2,
+          contextPercent: 13,
+          contextTokens: 133000,
+          contextWindow: 1000000,
+          cacheHitPct: 98,
+          tokPerSec: 62,
+          totalCost: 16.58,
+          modelId: "gemini-helium",
+          thinkingLevel: "high",
+        },
+        width,
+        plainTheme,
+      );
+      assert.ok(tuiVisibleWidth(footer) <= width, `footer width ${tuiVisibleWidth(footer)} > ${width}: ${footer}`);
+      assert.ok(!footer.includes("\n"));
+    }
+
+    const bashLine = formatToolCallHeader(
+      "bash",
+      { command: "echo\nhello\nworld", timeout: 30 },
+      { isRunning: true, isError: false, durationMs: undefined },
+      cjkCwd,
+      plainTheme,
+    );
+    assert.ok(bashLine.startsWith("◢ BASH // echo hello world [30s]"));
+
+    const readLine = formatToolCallHeader(
+      "read",
+      { path: path.join(cjkCwd, "src/index.ts"), offset: 20, limit: 50 },
+      { isRunning: false, isError: false, durationMs: 42 },
+      cjkCwd,
+      plainTheme,
+    );
+    assert.ok(readLine.includes("▸ READ // src/index.ts [L20..+50] · 42ms"));
+
+    const editLine = formatToolCallHeader(
+      "edit",
+      { path: path.join(cjkCwd, "a.ts"), edits: [{ oldText: "1", newText: "2" }, { oldText: "3", newText: "4" }] },
+      { isRunning: false, isError: true, durationMs: 1250 },
+      cjkCwd,
+      plainTheme,
+    );
+    assert.ok(editLine.includes("✕ EDIT // a.ts [×2] · 1.3s"));
+
+    const dispatchLine = formatToolCallHeader(
+      "herdr_dispatch",
+      { workers: [{ role: "scout" }, { role: "implementer" }], wait: false },
+      { isRunning: false, isError: false, durationMs: 300 },
+      cjkCwd,
+      plainTheme,
+    );
+    assert.ok(dispatchLine.includes("▸ DISPATCH // 2 WORKERS [ASYNC] · 300ms"));
+
+    // file_path alias support
+    const readAliasLine = formatToolCallHeader(
+      "read",
+      { file_path: path.join(cjkCwd, "src/alias.ts") },
+      { isRunning: false, isError: false, durationMs: 12 },
+      cjkCwd,
+      plainTheme,
+    );
+    assert.ok(readAliasLine.includes("▸ READ // src/alias.ts · 12ms"));
+  });
+
+  // Narrow widths (1..35), emoji, newline, and ANSI injection safety tests
+  await test("cockpit-ui sanitizes ANSI/newlines and holds width bounds for width 1..35", () => {
+    const plainTheme = {
+      fg: (_color, text) => text,
+    };
+    const borderColor = (s) => s;
+    const evil = "\x1b[31mRED\x1b[0m\x1b]0;title\x07\nLINE2\r\t🚀\x00CTRL";
+    const cleaned = sanitizeSingleLine(evil);
+    assert.equal(cleaned.includes("\x1b"), false);
+    assert.equal(cleaned.includes("\n"), false);
+    assert.equal(cleaned.includes("\r"), false);
+    assert.equal(cleaned.includes("\t"), false);
+    assert.equal(cleaned.includes("\x00"), false);
+    assert.ok(cleaned.includes("RED") && cleaned.includes("LINE2") && cleaned.includes("🚀"));
+
+    for (let width = 1; width <= 35; width++) {
+      const header = formatHeaderLines(
+        {
+          deckTitle: evil,
+          isSubagent: width % 2 === 0,
+          terminalId: "t\n1\x1b[32m",
+          roleId: "impl\r\n🚀",
+          writable: true,
+          parentAddress: "p\n0",
+          activeTier: "plan\n",
+          cwd: `D:/${evil}/ws`,
+          gitBranch: `feat/${evil}`,
+          modelId: `model-${evil}`,
+          thinkingLevel: "high\n",
+        },
+        width,
+        plainTheme,
+      );
+      for (const line of header) {
+        const noReset = line.replace(/\x1b\[0m/g, "");
+        assert.equal(line.includes("\n"), false, `header newline leak at width ${width}`);
+        assert.equal(line.includes("\r"), false, `header CR leak at width ${width}`);
+        assert.equal(noReset.includes("\x1b"), false, `header ANSI leak at width ${width}`);
+        assert.ok(tuiVisibleWidth(line) <= width, `header overflow at width ${width}: ${tuiVisibleWidth(line)}`);
+      }
+
+      const top = formatEditorTopBorder(
+        width,
+        5,
+        {
+          isSubagent: width % 2 === 1,
+          terminalId: "t\n1",
+          roleId: evil,
+          writable: false,
+          thinkingLevel: "high",
+          activeTier: "deep",
+          isBashMode: width % 3 === 0,
+        },
+        borderColor,
+        plainTheme,
+      );
+      assert.equal(top.includes("\n"), false, `topBorder newline leak at width ${width}`);
+      assert.equal(top.replace(/\x1b\[0m/g, "").includes("\x1b"), false, `topBorder ANSI leak at width ${width}`);
+      assert.ok(tuiVisibleWidth(top) <= width, `topBorder overflow at width ${width}: ${tuiVisibleWidth(top)}`);
+
+      const bot = formatEditorBottomBorder(width, 2, true, borderColor, plainTheme);
+      assert.equal(bot.includes("\n"), false, `botBorder newline leak at width ${width}`);
+      assert.ok(tuiVisibleWidth(bot) <= width, `botBorder overflow at width ${width}: ${tuiVisibleWidth(bot)}`);
+
+      const footer = formatFooterLine(
+        {
+          cwd: `D:/${evil}`,
+          gitBranch: evil,
+          terminalId: `t${evil}`,
+          liveWorkers: 3,
+          contextPercent: 88,
+          contextTokens: 880000,
+          contextWindow: 1000000,
+          cacheHitPct: 95,
+          tokPerSec: 42,
+          totalCost: 9.99,
+          modelId: evil,
+          thinkingLevel: "high",
+        },
+        width,
+        plainTheme,
+      );
+      assert.equal(footer.includes("\n"), false, `footer newline leak at width ${width}`);
+      assert.equal(footer.includes("\r"), false, `footer CR leak at width ${width}`);
+      assert.equal(footer.replace(/\x1b\[0m/g, "").includes("\x1b"), false, `footer ANSI leak at width ${width}`);
+      assert.ok(tuiVisibleWidth(footer) <= width, `footer overflow at width ${width}: ${tuiVisibleWidth(footer)}`);
+    }
+
+    const toolLine = formatToolCallHeader(
+      "bash",
+      { command: `echo ${evil}` },
+      { isRunning: true, isError: false, durationMs: undefined },
+      parentCwd,
+      plainTheme,
+    );
+    assert.equal(toolLine.includes("\n"), false);
+    assert.equal(toolLine.includes("\r"), false);
+    assert.equal(toolLine.includes("\x1b"), false);
+  });
+
+  // wrapToolRenderer contract preservation tests
+  await test("wrapToolRenderer preserves edit Box, write preview, bash timer, and handles non-Text lastComponent", () => {
+    const plainTheme = { fg: (_c, s) => s };
+    const controller = new CockpitUiController({
+      isSubagent: false,
+      terminalId: "t1",
+      isWorking: () => false,
+      getPhase: () => "idle",
+      getTokPerSec: () => null,
+      getCacheHitPct: () => null,
+      getActiveTool: () => null,
+      getRoleId: () => null,
+      isRoleWritable: () => false,
+      getParentAddress: () => null,
+      getActiveTier: () => null,
+      getLiveWorkerCount: () => 0,
+    });
+    if (!controller.isEnabled()) {
+      controller.handleToggleCommand("on", { mode: "rpc", ui: {} });
+    }
+
+    // edit: returns Box with children[0] = title Text, children[1] = diff preview
+    const editTitle = new TuiText("old edit title", 0, 0);
+    const editDiff = { render: () => ["-old", "+new"], invalidate() {} };
+    const editBox = { children: [editTitle, editDiff], render: () => [editTitle.render()[0], ...editDiff.render()], invalidate() {} };
+    const wrappedEdit = controller.wrapToolRenderer("edit", () => ({
+      renderCall: () => editBox,
+    }));
+    const editRes = wrappedEdit.renderCall(
+      { path: path.join(parentCwd, "foo.ts") },
+      plainTheme,
+      { cwd: parentCwd, isPartial: false, executionStarted: true, isError: false, durationMs: 10, state: {} },
+    );
+    assert.equal(editRes, editBox, "edit must return original Box instance");
+    assert.equal(editBox.children[1], editDiff, "edit must preserve diff child");
+    assert.ok(editTitle.render()[0].includes("▸ EDIT // foo.ts"));
+
+    // write: preserves lines[1..N] code preview while replacing line 0
+    const writeState = {};
+    let writeRenderCalls = 0;
+    const writeInner = {
+      render: () => ["write bar.ts", "const x = 1;", "export default x;"],
+      invalidate() {},
+    };
+    const wrappedWrite = controller.wrapToolRenderer("write", () => ({
+      renderCall: (_args, _theme, ctx) => {
+        writeRenderCalls++;
+        assert.equal(ctx.lastComponent, writeRenderCalls > 1 ? writeInner : undefined);
+        return writeInner;
+      },
+    }));
+    const writeRes1 = wrappedWrite.renderCall(
+      { path: path.join(parentCwd, "bar.ts") },
+      plainTheme,
+      { cwd: parentCwd, isPartial: false, executionStarted: true, isError: false, durationMs: 5, state: writeState },
+    );
+    const lines = writeRes1.render(80);
+    assert.equal(lines.length, 3);
+    assert.ok(lines[0].includes("▸ WRITE // bar.ts"));
+    assert.equal(lines[1], "const x = 1;");
+    assert.equal(lines[2], "export default x;");
+    wrappedWrite.renderCall(
+      { path: path.join(parentCwd, "bar.ts") },
+      plainTheme,
+      { cwd: parentCwd, isPartial: false, executionStarted: true, isError: false, durationMs: 5, state: writeState },
+    );
+    assert.equal(writeState.__baseWriteComp, writeInner);
+
+    // bash: calls base.renderCall so elapsed timer state is started, and handles non-Text lastComponent safely
+    const bashState = {};
+    const wrappedBash = controller.wrapToolRenderer("bash", () => ({
+      renderCall: (_args, _theme, ctx) => {
+        ctx.state.startedAt = 123456;
+        return { render: () => ["$ ls"], invalidate() {} }; // non-Text component (no setText)
+      },
+    }));
+    const bashRes = wrappedBash.renderCall(
+      { command: "ls" },
+      plainTheme,
+      {
+        cwd: parentCwd,
+        isPartial: true,
+        executionStarted: true,
+        isError: false,
+        durationMs: undefined,
+        state: bashState,
+        lastComponent: { render: () => ["not a text"], invalidate() {} },
+      },
+    );
+    assert.equal(bashState.startedAt, 123456, "bash must invoke base.renderCall to set startedAt");
+    assert.ok(bashRes.render(80)[0].includes("◢ BASH // ls"));
+
+    // edit: renderResult rebuilding callComponent.children keeps EDIT // header,
+    // and box.render re-applies header if async diff swaps children[0]
+    const editState = {};
+    const editBox2 = {
+      children: [new TuiText("native edit header", 0, 0), { render: () => ["diff-1"], invalidate() {} }],
+      render(w) {
+        return [...this.children[0].render(w), ...this.children[1].render(w)];
+      },
+      invalidate() {},
+    };
+    const wrappedEdit2 = controller.wrapToolRenderer("edit", () => ({
+      renderCall: (_args, _theme, ctx) => {
+        ctx.state.callComponent = editBox2;
+        return editBox2;
+      },
+      renderResult: (_result, _options, _theme, ctx) => {
+        // Simulate edit.js rebuilding callComponent.children[0] with native text
+        ctx.state.callComponent.children = [
+          new TuiText("edit rebuilt-native.ts", 0, 0),
+          { render: () => ["diff-final"], invalidate() {} },
+        ];
+        return new TuiText("ok", 0, 0);
+      },
+    }));
+    const editArgs2 = { path: path.join(parentCwd, "rebuilt.ts") };
+    const editRes2 = wrappedEdit2.renderCall(editArgs2, plainTheme, {
+      cwd: parentCwd,
+      isPartial: true,
+      executionStarted: true,
+      isError: false,
+      durationMs: undefined,
+      state: editState,
+    });
+    assert.ok(editRes2.render(80)[0].includes("◢ EDIT // rebuilt.ts"));
+    // Simulate async diff callback swapping children[0] directly before render
+    editBox2.children[0] = new TuiText("async native header", 0, 0);
+    assert.ok(editRes2.render(80)[0].includes("◢ EDIT // rebuilt.ts"), "box.render guard must keep header");
+    // Now renderResult rebuilds children[0]
+    wrappedEdit2.renderResult(
+      { content: [{ type: "text", text: "ok" }] },
+      { isPartial: false, expanded: false },
+      plainTheme,
+      { args: editArgs2, cwd: parentCwd, isError: false, durationMs: 42, state: editState },
+    );
+    const editAfterResult = editBox2.render(80);
+    assert.ok(editAfterResult[0].includes("▸ EDIT // rebuilt.ts"), "renderResult must keep tactical EDIT // header");
+    assert.ok(editAfterResult[0].includes("42ms"));
+    assert.equal(editAfterResult[1], "diff-final");
+
+    // write: ultra-long path + narrow width (36) must not leave wrapped path fragments
+    const longRelPath = "very/deeply/nested/directory/structure/for/testing/extremely-long-filename-component.ts";
+    const longWriteText = new TuiText(
+      `write ${longRelPath}\n\nconst alpha = 1;\nconst beta = 2;\nexport { alpha, beta };`,
+      0,
+      0,
+    );
+    const wrappedWriteLong = controller.wrapToolRenderer("write", () => ({
+      renderCall: () => longWriteText,
+    }));
+    const writeLongComp = wrappedWriteLong.renderCall(
+      { path: path.join(parentCwd, longRelPath) },
+      plainTheme,
+      { cwd: parentCwd, isPartial: false, executionStarted: true, isError: false, durationMs: 12, state: {} },
+    );
+    const narrowLines = writeLongComp.render(36);
+    assert.ok(narrowLines[0].includes("WRITE //"), "first line should be tactical header");
+    assert.equal(narrowLines[1].trim(), "", "blank separator line should follow header directly");
+    assert.equal(narrowLines[2].trim(), "const alpha = 1;");
+    assert.equal(narrowLines[3].trim(), "const beta = 2;");
+    assert.equal(narrowLines[4].trim(), "export { alpha, beta };");
+    assert.equal(
+      narrowLines.slice(1).some((l) => l.includes("deeply") || l.includes("filename-component")),
+      false,
+      "no wrapped path fragments should remain in lines[1..]",
+    );
+  });
+
+  // Column-2 vertical rail alignment tests
+  await test("cockpit-ui aligns top rail, editor paddingX, bottom rail, and footer at column 2 (width 80)", () => {
+    const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+    const ansiTheme = { fg: (_color, text) => `\x1b[33m${text}\x1b[0m` };
+    const borderColor = (s) => `\x1b[90m${s}\x1b[0m`;
+    const width = 80;
+
+    const topMain = stripAnsi(
+      formatEditorTopBorder(
+        width,
+        0,
+        {
+          isSubagent: false,
+          terminalId: "t3x",
+          thinkingLevel: "high",
+          activeTier: "plan",
+          isBashMode: false,
+        },
+        borderColor,
+        ansiTheme,
+      ),
+    );
+    assert.equal(tuiVisibleWidth(topMain), width);
+    assert.equal(topMain.indexOf("◈"), 2, `topMain ◈ should be at column 2, got: ${JSON.stringify(topMain)}`);
+    assert.ok(topMain.endsWith(" ─"), `topMain should end with ' ─', got: ${JSON.stringify(topMain)}`);
+
+    const topSub = stripAnsi(
+      formatEditorTopBorder(
+        width,
+        0,
+        {
+          isSubagent: true,
+          terminalId: "t9a",
+          roleId: "implementer",
+          writable: true,
+          thinkingLevel: "medium",
+          isBashMode: false,
+        },
+        borderColor,
+        ansiTheme,
+      ),
+    );
+    assert.equal(tuiVisibleWidth(topSub), width);
+    assert.equal(topSub.indexOf("◆"), 2, `topSub ◆ should be at column 2, got: ${JSON.stringify(topSub)}`);
+
+    const botIdle = stripAnsi(formatEditorBottomBorder(width, 0, false, borderColor, ansiTheme));
+    assert.equal(tuiVisibleWidth(botIdle), width);
+    assert.equal(botIdle.indexOf("◇"), 2, `botIdle ◇ should be at column 2, got: ${JSON.stringify(botIdle)}`);
+    assert.ok(botIdle.endsWith("↵ TRANSMIT · ESC ─"), `botIdle right rail mismatch: ${JSON.stringify(botIdle)}`);
+
+    const botWorking = stripAnsi(formatEditorBottomBorder(width, 0, true, borderColor, ansiTheme));
+    assert.equal(tuiVisibleWidth(botWorking), width);
+    assert.equal(botWorking.indexOf("◆"), 2, `botWorking ◆ should be at column 2, got: ${JSON.stringify(botWorking)}`);
+
+    const footer = stripAnsi(
+      formatFooterLine(
+        {
+          cwd: "D:/UnityProjects/AdventureRPG",
+          gitBranch: "main",
+          terminalId: "t3x",
+          liveWorkers: 0,
+          contextPercent: 25,
+          contextTokens: 250000,
+          contextWindow: 1000000,
+          cacheHitPct: 90,
+          tokPerSec: 45,
+          totalCost: 1.23,
+          modelId: "gemini-helium",
+          thinkingLevel: "high",
+        },
+        width,
+        ansiTheme,
+      ),
+    );
+    assert.equal(tuiVisibleWidth(footer), width);
+    assert.equal(footer.indexOf("◈"), 2, `footer ◈ should be at column 2, got: ${JSON.stringify(footer)}`);
+    assert.ok(footer.endsWith("  "), `footer should end with 2-space right margin, got: ${JSON.stringify(footer)}`);
+    assert.ok(!footer.includes("HIGH"), `footer should omit duplicate thinking level, got: ${JSON.stringify(footer)}`);
+    assert.ok(footer.includes("· 45 tok/s"), `footer mid segments should use ' · ' separator, got: ${JSON.stringify(footer)}`);
+
+    const footerWide = stripAnsi(
+      formatFooterLine(
+        {
+          cwd: "D:/UnityProjects/AdventureRPG",
+          gitBranch: "main",
+          terminalId: "t3x",
+          liveWorkers: 0,
+          contextPercent: 25,
+          contextTokens: 250000,
+          contextWindow: 1000000,
+          cacheHitPct: 90,
+          tokPerSec: 45,
+          totalCost: 1.23,
+          modelId: "gemini-helium",
+          thinkingLevel: "high",
+        },
+        140,
+        ansiTheme,
+      ),
+    );
+    assert.ok(footerWide.includes("· CH 90% · 45 tok/s"), `footerWide mid segments should use ' · ' separator, got: ${JSON.stringify(footerWide)}`);
+    assert.ok(footerWide.includes("$1.23 · gemini-helium"), `footerWide right side should show cost · model, got: ${JSON.stringify(footerWide)}`);
+    assert.ok(!footerWide.includes("HIGH"), `footerWide should omit duplicate HIGH, got: ${JSON.stringify(footerWide)}`);
+
+    // Middle fill of formatEditorTopBorder must use theme border color, not highlighted borderColor
+    const taggedTheme = {
+      fg: (color, text) => (color === "border" ? `\x1b[38;5;240m${text}\x1b[0m` : text),
+      bold: (text) => text,
+    };
+    const taggedBorderColor = (s) => `\x1b[38;5;208m${s}\x1b[0m`;
+    const topColored = formatEditorTopBorder(
+      80,
+      0,
+      {
+        isSubagent: false,
+        terminalId: "t3x",
+        thinkingLevel: "high",
+        activeTier: "deep",
+        isBashMode: false,
+      },
+      taggedBorderColor,
+      taggedTheme,
+    );
+    assert.ok(
+      topColored.startsWith("\x1b[38;5;208m─ \x1b[0m"),
+      `topColored should keep left anchor in borderColor: ${JSON.stringify(topColored)}`,
+    );
+    assert.ok(
+      topColored.endsWith("\x1b[38;5;208m ─\x1b[0m"),
+      `topColored should keep right anchor in borderColor: ${JSON.stringify(topColored)}`,
+    );
+    assert.ok(
+      /\x1b\[38;5;240m─+···─+\x1b\[0m/.test(topColored),
+      `topColored middle fill should use theme 'border' color, not borderColor: ${JSON.stringify(topColored)}`,
+    );
+
+    // Footer omits CH 0% and omits $0.00 when totalCost is 0
+    const footerZero = stripAnsi(
+      formatFooterLine(
+        {
+          cwd: "D:/UnityProjects/AdventureRPG",
+          gitBranch: "main",
+          terminalId: "t3x",
+          liveWorkers: 0,
+          contextPercent: 25,
+          contextTokens: 250000,
+          contextWindow: 1000000,
+          cacheHitPct: 0,
+          tokPerSec: 45,
+          totalCost: 0,
+          modelId: "gemini-helium",
+          thinkingLevel: "high",
+        },
+        width,
+        ansiTheme,
+      ),
+    );
+    assert.ok(!footerZero.includes("CH 0%"), `footerZero should omit CH 0%, got: ${JSON.stringify(footerZero)}`);
+    assert.ok(!footerZero.includes("$0.00"), `footerZero should omit $0.00, got: ${JSON.stringify(footerZero)}`);
+    assert.ok(!footerZero.includes("HIGH"), `footerZero should omit duplicate HIGH, got: ${JSON.stringify(footerZero)}`);
+
+    // CockpitEditor default paddingX === 2 renders empty text line with 2-col left padding
+    const stubTui = { requestRender() {}, terminal: { rows: 40, columns: width } };
+    const stubEditorTheme = {
+      borderColor: (s) => s,
+      selectList: {
+        selectedPrefix: (s) => s,
+        selectedText: (s) => s,
+        description: (s) => s,
+        scrollInfo: (s) => s,
+        noMatch: (s) => s,
+      },
+    };
+    const stubKb = { matches: () => false };
+    const editor = new CockpitEditor(stubTui, stubEditorTheme, stubKb, {
+      getBorderInput: () => ({
+        isSubagent: false,
+        terminalId: "t3x",
+        thinkingLevel: "high",
+        isBashMode: false,
+      }),
+      isWorking: () => false,
+      getUiTheme: () => ansiTheme,
+    });
+    if (typeof editor.render === "function") {
+      const rendered = editor.render(width).map(stripAnsi);
+      assert.ok(rendered.length >= 3, `expected >= 3 rendered editor lines, got ${rendered.length}`);
+      assert.equal(rendered[0].indexOf("◈"), 2, `editor top border ◈ should be at column 2`);
+      assert.ok(rendered[1].startsWith("  "), `editor empty input line should start with 2 spaces, got: ${JSON.stringify(rendered[1])}`);
+      assert.equal(rendered[rendered.length - 1].indexOf("◇"), 2, `editor bottom border ◇ should be at column 2`);
+    }
+  });
+
+  // CockpitUiController restore() safety & non-TUI zero calls
+  await test("CockpitUiController restore() preserves third-party editor and non-TUI makes zero UI calls", () => {
+    const telemetry = {
+      isSubagent: false,
+      terminalId: "t1",
+      isWorking: () => false,
+      getPhase: () => "idle",
+      getTokPerSec: () => null,
+      getCacheHitPct: () => null,
+      getActiveTool: () => null,
+      getRoleId: () => null,
+      isRoleWritable: () => false,
+      getParentAddress: () => null,
+      getActiveTier: () => null,
+      getLiveWorkerCount: () => 0,
+    };
+    const controller = new CockpitUiController(telemetry);
+
+    // Non-TUI mode must do zero UI calls
+    let uiCalls = 0;
+    const rpcCtx = {
+      mode: "rpc",
+      ui: new Proxy({}, { get: () => () => { uiCalls++; } }),
+    };
+    controller.apply(rpcCtx);
+    controller.restore(rpcCtx);
+    controller.syncWorkingState(rpcCtx, true);
+    assert.equal(uiCalls, 0);
+
+    // Restore when ourEditorFactory was never mounted must NOT clear third-party editor
+    const thirdPartyEditor = () => ({});
+    let currentEditor = thirdPartyEditor;
+    let setEditorCalls = 0;
+    const tuiCtx = {
+      mode: "tui",
+      cwd: parentCwd,
+      model: { id: "m" },
+      thinkingLevel: "off",
+      isIdle: () => true,
+      sessionManager: { getBranch: () => [] },
+      getContextUsage: () => null,
+      ui: {
+        theme: { fg: (_c, s) => s },
+        setHeader() {},
+        setFooter() {},
+        getEditorComponent: () => currentEditor,
+        setEditorComponent: (f) => { setEditorCalls++; currentEditor = f; },
+        setWorkingIndicator() {},
+        setWorkingMessage() {},
+        setHiddenThinkingLabel() {},
+        notify() {},
+      },
+    };
+    controller.restore(tuiCtx);
+    assert.equal(setEditorCalls, 0);
+    assert.equal(currentEditor, thirdPartyEditor);
+  });
+
+  // parseBridgeCommand security boundary tests
+  await test("parseBridgeCommand validates set_theme protocol boundaries", () => {
+    assert.deepEqual(
+      parseBridgeCommand(JSON.stringify({ id: "1", type: "set_theme", theme: "grays-vermilion" })),
+      { id: "1", type: "set_theme", theme: "grays-vermilion" },
+    );
+    assert.equal(
+      parseBridgeCommand(JSON.stringify({ id: "2", type: "set_theme", theme: "../evil" })),
+      null,
+    );
+    assert.equal(
+      parseBridgeCommand(JSON.stringify({ id: "3", type: "set_theme", theme: "grays\nvermilion" })),
+      null,
+    );
+    assert.equal(
+      parseBridgeCommand(JSON.stringify({ id: "4", type: "set_theme", theme: "grays-vermilion\n" })),
+      null,
+    );
+    assert.equal(parseBridgeCommand(""), null);
+    assert.equal(
+      parseBridgeCommand(JSON.stringify({ id: "5", type: "set_theme", theme: "" })),
+      null,
+    );
+    assert.equal(
+      parseBridgeCommand(JSON.stringify({ id: "6", type: "set_theme", theme: "a".repeat(65) })),
+      null,
+    );
   });
 
   console.log(results.join("\n"));

@@ -35,6 +35,9 @@ const {
   cockpitPhaseMeta,
   splitMetricParts,
   buildOscilloscopeSeries,
+  DEFAULT_DECK_TITLE,
+  resolveDeckTitle,
+  splitDeckTitleSegments,
 } = await import(modelUrl);
 
 test("safeTerminalFileId sanitizes unsafe filename chars", () => {
@@ -1417,4 +1420,30 @@ test("cockpit formatting and phase helpers handle live phases, thresholds, and m
   assert.equal(oscMulti.hasSignal, true);
   assert.equal(oscMulti.peak, 400);
   assert.equal(oscMulti.normalized.length, 4);
+});
+
+test("resolveDeckTitle and splitDeckTitleSegments support configurable masthead title", () => {
+  assert.equal(DEFAULT_DECK_TITLE, "GRAY'S CONTROL CENTER");
+  assert.equal(resolveDeckTitle(), "GRAY'S CONTROL CENTER");
+  assert.equal(resolveDeckTitle({ sharedTitle: "  ", propTitle: "PI DECK" }), "PI DECK");
+  assert.equal(
+    resolveDeckTitle({ sharedTitle: "CUSTOM OPS", propTitle: "PI DECK" }),
+    "CUSTOM OPS",
+  );
+
+  assert.deepEqual(splitDeckTitleSegments("GRAY'S CONTROL CENTER"), {
+    lead: "GRAY'S",
+    sep: null,
+    rest: "CONTROL CENTER",
+  });
+  assert.deepEqual(splitDeckTitleSegments("PI // DECK"), {
+    lead: "PI",
+    sep: "//",
+    rest: "DECK",
+  });
+  assert.deepEqual(splitDeckTitleSegments("NEXUS"), {
+    lead: null,
+    sep: null,
+    rest: "NEXUS",
+  });
 });

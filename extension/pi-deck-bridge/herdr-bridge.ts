@@ -146,7 +146,8 @@ export type TelemetrySnapshot = MainTelemetrySnapshot | SubagentTelemetrySnapsho
 
 export type BridgeCommand =
   | { id: string; type: "select_tier"; cmdName: string }
-  | { id: string; type: "sync_workers" };
+  | { id: string; type: "sync_workers" }
+  | { id: string; type: "set_theme"; theme: string };
 
 export interface HerdrBridgeOptions {
   terminalId: string;
@@ -569,6 +570,36 @@ export function writeSubagentTouchedSpool(
   writeFileAtomic(filePath, json);
 }
 
+const THEME_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+
+export function parseBridgeCommand(raw: string): BridgeCommand | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : null;
+  if (!id) return null;
+
+  if (obj.type === "select_tier" && typeof obj.cmdName === "string" && obj.cmdName.trim()) {
+    return { id, type: "select_tier", cmdName: obj.cmdName.trim() };
+  }
+  if (obj.type === "sync_workers") {
+    return { id, type: "sync_workers" };
+  }
+  if (obj.type === "set_theme" && typeof obj.theme === "string") {
+    if (/[\x00-\x1f\x7f]/.test(obj.theme)) return null;
+    const theme = obj.theme.trim();
+    if (!THEME_NAME_PATTERN.test(theme)) return null;
+    return { id, type: "set_theme", theme };
+  }
+  return null;
+}
+
 export class HerdrBridge {
   readonly terminalId: string;
   readonly isSubagent: boolean;
@@ -782,21 +813,6 @@ export class HerdrBridge {
     return true;
   }
 
-  private parseCommand(raw: unknown): BridgeCommand | null {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-    const obj = raw as Record<string, unknown>;
-    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : null;
-    if (!id) return null;
-
-    if (obj.type === "select_tier" && typeof obj.cmdName === "string" && obj.cmdName.trim()) {
-      return { id, type: "select_tier", cmdName: obj.cmdName.trim() };
-    }
-    if (obj.type === "sync_workers") {
-      return { id, type: "sync_workers" };
-    }
-    return null;
-  }
-
   private checkCommandFile(): void {
     if (this.disposed || !this.onCommand) return;
     if (!fs.existsSync(this.cmdPath)) return;
@@ -814,15 +830,7 @@ export class HerdrBridge {
       // Best effort delete
     }
 
-    if (!rawText.trim()) return;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawText.replace(/^\uFEFF/, ""));
-    } catch {
-      return;
-    }
-
-    const cmd = this.parseCommand(parsed);
+    const cmd = parseBridgeCommand(rawText);
     if (!cmd) return;
     if (!this.rememberCmdId(cmd.id)) return;
 

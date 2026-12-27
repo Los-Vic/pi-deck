@@ -1501,3 +1501,38 @@ export function buildOscilloscopeSeries(history, liveVal = null, maxPoints = 10)
     hasSignal: true,
   };
 }
+
+export const DEFAULT_DECK_TITLE = "GRAY'S CONTROL CENTER";
+
+export function resolveDeckTitle({ sharedTitle = null, propTitle = null } = {}) {
+  if (typeof sharedTitle === "string") {
+    const clean = sharedTitle.replace(/[\r\n\t]+/g, " ").trim();
+    if (clean) return clean;
+  }
+  if (typeof propTitle === "string") {
+    const clean = propTitle.replace(/[\r\n\t]+/g, " ").trim();
+    if (clean) return clean;
+  }
+  return DEFAULT_DECK_TITLE;
+}
+
+export function splitDeckTitleSegments(title) {
+  const raw = typeof title === "string" && title.trim() ? title.trim() : DEFAULT_DECK_TITLE;
+  const slashIdx = raw.indexOf("//");
+  if (slashIdx > 0) {
+    const lead = raw.slice(0, slashIdx).trim();
+    const rest = raw.slice(slashIdx + 2).trim();
+    if (lead && rest) {
+      return { lead, sep: "//", rest };
+    }
+  }
+  const spaceIdx = raw.indexOf(" ");
+  if (spaceIdx > 0) {
+    const lead = raw.slice(0, spaceIdx).trim();
+    const rest = raw.slice(spaceIdx + 1).trim();
+    if (lead && rest) {
+      return { lead, sep: null, rest };
+    }
+  }
+  return { lead: null, sep: null, rest: raw };
+}

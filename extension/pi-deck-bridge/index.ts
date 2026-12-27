@@ -1,5 +1,8 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CockpitUiController, sanitizeSingleLine } from "./cockpit-ui.ts";
 import { HARNESS_ENTRY_TYPE, HarnessStore } from "./harness-store.ts";
 import {
   buildContextInfo,
@@ -89,10 +92,10 @@ function extractMessageText(content: unknown): string {
 
 export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   const HC_TERMINAL_ID = process.env.HC_TERMINAL_ID?.trim() || "";
-  if (!HC_TERMINAL_ID) return;
+  const hasHerdr = Boolean(HC_TERMINAL_ID);
 
   const harnessStore = new HarnessStore();
-  const isSubagent = harnessStore.isSubagent;
+  const isSubagent = hasHerdr && harnessStore.isSubagent;
   const touchedStore = new TouchedStore();
   const preDispatchSnapshots = new Map<string, Promise<WorkspacePreSnapshot>>();
   const pendingWritableByWorker = new Map<string, WorkspacePreSnapshot>();
@@ -159,7 +162,10 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         const msg = entry.message as { role?: unknown; usage?: unknown; isError?: unknown };
         if (msg.role === "assistant" && msg.usage) {
           const { pct, cacheRead, promptTotal } = computeCacheHitPct(msg.usage);
-          if (promptTotal > 0) {
+          const rawOut = (msg.usage as { output?: unknown }).output;
+          const outTokens =
+            typeof rawOut === "number" && Number.isFinite(rawOut) && rawOut > 0 ? rawOut : 0;
+          if (promptTotal > 0 && (outTokens > 0 || cacheRead > 0)) {
             cockpit.sessionCacheRead += cacheRead;
             cockpit.sessionPromptTotal += promptTotal;
             cockpit.cacheHitPct = pct;
@@ -170,7 +176,10 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         }
       } else if (entry.type === "usage" && entry.usage) {
         const { pct, cacheRead, promptTotal } = computeCacheHitPct(entry.usage);
-        if (promptTotal > 0) {
+        const rawOut = (entry.usage as { output?: unknown }).output;
+        const outTokens =
+          typeof rawOut === "number" && Number.isFinite(rawOut) && rawOut > 0 ? rawOut : 0;
+        if (promptTotal > 0 && (outTokens > 0 || cacheRead > 0)) {
           cockpit.sessionCacheRead += cacheRead;
           cockpit.sessionPromptTotal += promptTotal;
           cockpit.cacheHitPct = pct;
@@ -238,12 +247,151 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   };
 
   const publish = (immediate = false): void => {
+    if (!hasHerdr) return;
     if (immediate) herdrBridge?.publishNow();
     else herdrBridge?.schedulePublish();
   };
 
+  const getActiveTool = (): CockpitActiveTool | null => {
+    let activeTool: CockpitActiveTool | null = null;
+    for (const tool of cockpit.activeTools.values()) {
+      activeTool = tool;
+    }
+    return activeTool;
+  };
+
+  const getSessionCacheHitPct = (): number | null => {
+    if (cockpit.sessionPromptTotal <= 0) return null;
+    return Math.max(
+      0,
+      Math.min(100, Math.round((cockpit.sessionCacheRead / cockpit.sessionPromptTotal) * 100)),
+    );
+  };
+
+  const cockpitUi = new CockpitUiController({
+    isSubagent,
+    terminalId: HC_TERMINAL_ID,
+    isWorking: () => isWorking,
+    getPhase: () => cockpit.phase,
+    getTokPerSec: () => cockpit.tokPerSec,
+    getCacheHitPct: () => cockpit.cacheHitPct ?? getSessionCacheHitPct(),
+    getActiveTool,
+    getRoleId: (ctx) => harnessStore.getRoleIdentity(ctx.cwd, isTrusted(ctx))?.roleId ?? null,
+    isRoleWritable: (ctx) => harnessStore.getRoleIdentity(ctx.cwd, isTrusted(ctx))?.writable ?? false,
+    getParentAddress: () => harnessStore.selfParentAddress ?? (process.env.HC_PARENT_TERMINAL_ID?.trim() || null),
+    getActiveTier: (ctx) => {
+      try {
+        const bar = harnessStore.resolveTierBar(
+          ctx.cwd,
+          isTrusted(ctx),
+          ctx.model?.provider,
+          ctx.model?.id,
+          ctx.thinkingLevel,
+        );
+        const active = bar.items.find((i) => i.active);
+        return active?.cmdName ?? null;
+      } catch {
+        return null;
+      }
+    },
+    getLiveWorkerCount: () => {
+      if (isSubagent) return 0;
+      return harnessStore.snapshot().filter((w) => w.status === "working" || w.status === "blocked").length;
+    },
+    getEditorPaddingX: () => {
+      const rawPad = (pi as { getSettings?: () => { editorPaddingX?: unknown } }).getSettings?.()?.editorPaddingX;
+      return typeof rawPad === "number" && Number.isFinite(rawPad) && rawPad >= 2 ? Math.floor(rawPad) : 2;
+    },
+  });
+
+  const DECK_THEME_PLATINUM = "grays-platinum";
+  const DECK_THEME_VERMILION = "grays-vermilion";
+  const VALID_DECK_THEMES = new Set([DECK_THEME_PLATINUM, DECK_THEME_VERMILION]);
+
+  const getPiSettingsPath = (): string => {
+    const agentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
+    return path.join(agentDir, "settings.json");
+  };
+
+  const readCurrentPiTheme = (): string | null => {
+    try {
+      const settingsPath = getPiSettingsPath();
+      if (!fs.existsSync(settingsPath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
+      return typeof parsed.theme === "string" ? parsed.theme : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const applyDeckTheme = async (
+    themeName: string,
+    ctx: ExtensionContext,
+    syncHerdr: boolean,
+  ): Promise<void> => {
+    if (!VALID_DECK_THEMES.has(themeName)) {
+      const safeName = sanitizeSingleLine(themeName).slice(0, 64);
+      ctx.ui.notify(
+        `未知主题 "${safeName}"，可选：platinum (${DECK_THEME_PLATINUM}) / vermilion (${DECK_THEME_VERMILION})`,
+        "warning",
+      );
+      return;
+    }
+    const res = ctx.ui.setTheme(themeName);
+    if (!res.success) {
+      ctx.ui.notify(`切换主题失败: ${res.error || themeName}`, "warning");
+      return;
+    }
+    if (syncHerdr && Boolean(HC_TERMINAL_ID)) {
+      try {
+        const execRes = await pi.exec("herdr-app", ["do", "app.theme", "--name", themeName]);
+        if (execRes.code === 0) {
+          ctx.ui.notify(`已三端同步切换主题 → ${themeName}`, "info");
+          return;
+        }
+      } catch {
+        // Fall through to Pi-only notification
+      }
+    }
+    ctx.ui.notify(`已切换 Pi 主题 → ${themeName}`, "info");
+  };
+
+  pi.registerCommand("cockpit-ui", {
+    description: "Toggle Pi Deck tactical Cockpit TUI chrome (on|off|toggle)",
+    handler: async (args, ctx) => {
+      cockpitUi.handleToggleCommand(args ?? "", ctx);
+    },
+  });
+
+  pi.registerCommand("cockpit-theme", {
+    description: "Sync Pi + settings.json + Herdr theme (platinum|vermilion)",
+    handler: async (args, ctx) => {
+      const token = (args ?? "").trim().toLowerCase();
+      let nextTheme: string;
+      if (!token) {
+        const cur = readCurrentPiTheme();
+        nextTheme = cur === DECK_THEME_VERMILION ? DECK_THEME_PLATINUM : DECK_THEME_VERMILION;
+      } else if (token === "platinum" || token === "a" || token === DECK_THEME_PLATINUM) {
+        nextTheme = DECK_THEME_PLATINUM;
+      } else if (token === "vermilion" || token === "c" || token === DECK_THEME_VERMILION) {
+        nextTheme = DECK_THEME_VERMILION;
+      } else {
+        ctx.ui.notify("用法：/cockpit-theme [platinum|vermilion]", "warning");
+        return;
+      }
+      await applyDeckTheme(nextTheme, ctx, true);
+    },
+  });
+
+  pi.registerToolRenderer((toolName, next) => cockpitUi.wrapToolRenderer(toolName, next));
+
+  const syncUi = (ctx: ExtensionContext | undefined, force = false): void => {
+    if (!ctx || ctx.mode !== "tui") return;
+    cockpitUi.syncWorkingState(ctx, force);
+  };
+
   const flushSubagentTouchedSpool = (isFinal: boolean): void => {
-    if (!isSubagent) return;
+    if (!hasHerdr || !isSubagent) return;
     const parentAddr = harnessStore.selfParentAddress || process.env.HC_PARENT_TERMINAL_ID?.trim() || null;
     if (!parentAddr) return;
     const files = touchedStore.exportSpoolItems();
@@ -427,6 +575,10 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       await handleSelectTier(cmd.cmdName);
       return;
     }
+    if (cmd.type === "set_theme") {
+      await applyDeckTheme(cmd.theme, ctx, false);
+      return;
+    }
     if (cmd.type === "sync_workers") {
       try {
         const { newlySettledWorkers } = await harnessStore.syncLiveTerminals(ctx.cwd, isTrusted(ctx));
@@ -449,7 +601,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
 
   const startPoller = (epoch: number): void => {
     stopPoller();
-    if (isSubagent) return;
+    if (!hasHerdr || isSubagent) return;
     hcPollTimer = setInterval(() => {
       if (epoch !== sessionEpoch) return;
       const ctx = liveContext();
@@ -490,7 +642,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   };
 
   const ensureHerdrBridge = (): void => {
-    if (herdrBridge) return;
+    if (!hasHerdr || herdrBridge) return;
     herdrBridge = new HerdrBridge({
       terminalId: HC_TERMINAL_ID,
       isSubagent,
@@ -522,15 +674,20 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       touchedStore.restoreFromBranch(ctx.sessionManager.getBranch(), ctx.cwd);
       ensureHerdrBridge();
       herdrBridge?.publishNow();
-      void harnessStore
-        .resolveSelfParentAddress()
-        .then((parentAddr) => {
-          if (epoch === sessionEpoch && parentAddr) {
-            flushSubagentTouchedSpool(false);
-            herdrBridge?.publishNow();
-          }
-        })
-        .catch(() => {});
+      if (ctx.mode === "tui") {
+        cockpitUi.apply(ctx);
+      }
+      if (hasHerdr) {
+        void harnessStore
+          .resolveSelfParentAddress()
+          .then((parentAddr) => {
+            if (epoch === sessionEpoch && parentAddr) {
+              flushSubagentTouchedSpool(false);
+              herdrBridge?.publishNow();
+            }
+          })
+          .catch(() => {});
+      }
       return;
     }
 
@@ -543,15 +700,18 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     herdrBridge?.publishNow();
 
     if (ctx.mode === "tui") {
+      cockpitUi.apply(ctx);
       startPoller(epoch);
-      void harnessStore
-        .syncLiveTerminals(ctx.cwd, trusted)
-        .then(({ changed, newlySettledWorkers }) => {
-          if (epoch !== sessionEpoch) return;
-          if (newlySettledWorkers.length > 0) consumeWritableSnapshots(newlySettledWorkers, epoch);
-          if (changed) publish(true);
-        })
-        .catch(() => {});
+      if (hasHerdr) {
+        void harnessStore
+          .syncLiveTerminals(ctx.cwd, trusted)
+          .then(({ changed, newlySettledWorkers }) => {
+            if (epoch !== sessionEpoch) return;
+            if (newlySettledWorkers.length > 0) consumeWritableSnapshots(newlySettledWorkers, epoch);
+            if (changed) publish(true);
+          })
+          .catch(() => {});
+      }
     }
   });
 
@@ -567,6 +727,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       cockpit.tokPerSecLive = false;
       setCockpitPhase("thinking", now);
     }
+    syncUi(ctx, true);
     herdrBridge?.schedulePublish();
   });
 
@@ -582,6 +743,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       cockpit.tokPerSecLive = false;
       if (cockpit.activeTools.size === 0) setCockpitPhase("thinking", now);
     }
+    syncUi(ctx, true);
     herdrBridge?.schedulePublish();
   });
 
@@ -590,6 +752,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     if (!isSubagent) {
       cockpit.tokPerSecLive = false;
     }
+    syncUi(ctx);
     herdrBridge?.schedulePublish();
   });
 
@@ -604,6 +767,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       cockpit.turnStartedAt = null;
       setCockpitPhase("idle");
     }
+    syncUi(ctx, true);
     herdrBridge?.schedulePublish();
   });
 
@@ -681,6 +845,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
 
     if (phaseChanged || now - cockpit.lastStreamPublishAt >= STREAM_PUBLISH_THROTTLE_MS) {
       cockpit.lastStreamPublishAt = now;
+      syncUi(ctx, phaseChanged);
       herdrBridge?.schedulePublish();
     }
   });
@@ -715,15 +880,15 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         | undefined;
       if (usage) {
         const { pct, cacheRead, promptTotal } = computeCacheHitPct(usage);
-        if (promptTotal > 0) {
-          cockpit.sessionCacheRead += cacheRead;
-          cockpit.sessionPromptTotal += promptTotal;
-          cockpit.cacheHitPct = pct;
-        }
         const outTokens =
           typeof usage.output === "number" && Number.isFinite(usage.output) && usage.output > 0
             ? usage.output
             : 0;
+        if (promptTotal > 0 && (outTokens > 0 || cacheRead > 0)) {
+          cockpit.sessionCacheRead += cacheRead;
+          cockpit.sessionPromptTotal += promptTotal;
+          cockpit.cacheHitPct = pct;
+        }
         const streamedEst = Math.round(cockpit.streamChars / 4);
         const hasBufferedReasoning =
           streamedEst < outTokens * 0.5 && cockpit.streamRequestAt !== null;
@@ -772,6 +937,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         startedAt: now,
       });
       setCockpitPhase(event.toolName === "herdr_dispatch" ? "waiting_sub" : "tool", now);
+      syncUi(ctx, true);
     }
     if (event.toolName === "edit" || event.toolName === "write") {
       touchedStore.captureBeforeTool(event.toolCallId, event.toolName, event.args, ctx.cwd);
@@ -820,6 +986,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         cockpit.streamChars = 0;
         setCockpitPhase("thinking", now);
       }
+      syncUi(ctx, true);
     }
     if (event.toolName === "edit" || event.toolName === "write") {
       if (touchedStore.finalizeAfterTool(event.toolCallId, event.isError)) {
@@ -877,11 +1044,13 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
 
   pi.on("model_select", (_event, ctx) => {
     currentCtx = ctx;
+    syncUi(ctx, true);
     publish(true);
   });
 
   pi.on("thinking_level_select", (_event, ctx) => {
     currentCtx = ctx;
+    syncUi(ctx, true);
     publish(true);
   });
 
@@ -897,6 +1066,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       setCockpitPhase("idle");
       flushPersistence();
     }
+    syncUi(ctx, true);
     publish(true);
   });
 
@@ -914,15 +1084,20 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       harnessStore.setSelfTurnCount(countBranchUserTurns(ctx));
       touchedStore.restoreFromBranch(ctx.sessionManager.getBranch(), ctx.cwd);
       herdrBridge?.publishNow();
-      void harnessStore
-        .resolveSelfParentAddress()
-        .then((parentAddr) => {
-          if (epoch === sessionEpoch && parentAddr) {
-            flushSubagentTouchedSpool(false);
-            herdrBridge?.publishNow();
-          }
-        })
-        .catch(() => {});
+      if (ctx.mode === "tui") {
+        cockpitUi.apply(ctx);
+      }
+      if (hasHerdr) {
+        void harnessStore
+          .resolveSelfParentAddress()
+          .then((parentAddr) => {
+            if (epoch === sessionEpoch && parentAddr) {
+              flushSubagentTouchedSpool(false);
+              herdrBridge?.publishNow();
+            }
+          })
+          .catch(() => {});
+      }
       return;
     }
     const trusted = isTrusted(ctx);
@@ -931,6 +1106,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     harnessStore.restoreFromBranch(branch, ctx.cwd, trusted);
     restoreCockpitFromBranch(branch);
     if (ctx.mode === "tui") {
+      cockpitUi.apply(ctx);
       startPoller(epoch);
     } else {
       stopPoller();
@@ -947,6 +1123,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     sessionEpoch += 1;
     isWorking = false;
     stopPoller();
+    cockpitUi.dispose();
     try {
       herdrBridge?.dispose();
     } finally {

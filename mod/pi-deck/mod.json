@@ -5,6 +5,16 @@
       "title": "Pi Deck: Refresh",
       "command": "pi-deck.refresh",
       "words": "pi deck harness workers touched context"
+    },
+    {
+      "title": "Pi Deck: Configure Title",
+      "command": "pi-deck.title",
+      "words": "pi deck title rename header control center"
+    },
+    {
+      "title": "Pi Deck: Cycle Theme (Platinum / Vermilion)",
+      "command": "pi-deck.theme",
+      "words": "pi deck theme platinum vermilion color dark"
     }
   ]
 }

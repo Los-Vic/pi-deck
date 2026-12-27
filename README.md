@@ -32,6 +32,11 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 - **TOUCHED Unified Ledger**:
   - Merges main session and subagent file edits with role attribution dots, `×N` edit count chips, GitHub-style proportional diffstat bars, and inline/modal unified diff viewing.
 - **Zero External Icon Dependencies**: All required SVG icons are bundled in `mod/pi-deck/icons/`.
+- **Dual Neutral-Carbon Themes (`grays-platinum` / `grays-vermilion` + `/cockpit-theme` + `/cockpit-ui`)**:
+  - Matching Pi 1.12 and Herdr dark themes with neutral carbon bases (`R ≈ G ≈ B`): `grays-platinum` (Platinum & Jade) and `grays-vermilion` (Matte Carbon & Braun Vermilion), synced across Pi TUI, `settings.json`, and Herdr via `/cockpit-theme [platinum|vermilion]` or the top-bar theme dial.
+  - Tactical 3-line header (distinguishing main session vs subagent pods), rotating radar working indicator (`◢ ◣ ◤ ◥`), fire-control `CustomEditor` borders, single-line responsive avionics footer, and tactical tool-call headers (`bash`, `read`, `edit`, `write`, `herdr_dispatch`) while preserving native tool outputs and diffs.
+  - Runtime toggle via `/cockpit-ui [on|off|toggle]` (persisted to `~/.pi/agent/cockpit-ui.json`, enabled by default).
+  - Header title automatically follows `"pi-deck.title"` in `~/.config/herdr-app/shared.json` (defaults to `"GRAY'S CONTROL CENTER"`).
 
 ### 中文
 - **AGENTS 多会话列表**：支持按优先级/按空间分组，显示短终端地址徽标（`t39` / `t40`）、清理冗余前缀、活跃子会话徽标、置顶与状态高亮。
@@ -53,6 +58,11 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 - **TOUCHED 统一改动账本**：
   - 自动合并主会话与子会话的文件改动，带角色归属色点、`×N` 编辑次数、比例 diffstat 条与内联/弹窗 Diff 浏览。
 - **零外部图标依赖**：所需 SVG 图标已内置在 `mod/pi-deck/icons/`。
+- **双旗舰无偏色碳黑主题（`grays-platinum` / `grays-vermilion` + `/cockpit-theme` + `/cockpit-ui`）**：
+  - 提供极夜铂银 `grays-platinum` 与博朗赤橙 `grays-vermilion` 两套双端（Pi + Herdr）暗色主题，支持 `/cockpit-theme [platinum|vermilion]` 与顶栏切色按钮三端一键同步切换。
+  - 集成 3 行战术启动铭牌 Header（主会话 / 子智能体 pod 一眼可辨）、旋转雷达流式指示器（`◢ ◣ ◤ ◥`）、火控台 `CustomEditor` 边框、单行响应式航电 Footer 与高频工具调用头战术化（保留原生输出框与 Diff 高亮）。
+  - 支持 `/cockpit-ui [on|off|toggle]` 实时开关并持久化到 `~/.pi/agent/cockpit-ui.json`（默认开启）。
+  - Header 标题自动同步 `~/.config/herdr-app/shared.json` 中的 `"pi-deck.title"`（默认 `"GRAY'S CONTROL CENTER"`）。
 
 ---
 
@@ -61,7 +71,12 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 ```text
 pi-deck/
 ├── mod/pi-deck/                 # Herdr GPUI mod (with bundled icons/)
-├── extension/pi-deck-bridge/    # Pi telemetry & command bridge extension
+├── extension/pi-deck-bridge/    # Pi telemetry, command bridge & Cockpit TUI
+├── themes/
+│   ├── grays-platinum.json        # Pi 1.12 dark theme (Platinum & Jade)
+│   ├── herdr-grays-platinum.json  # Herdr app & terminal theme (Platinum & Jade)
+│   ├── grays-vermilion.json       # Pi 1.12 dark theme (Matte Carbon & Vermilion)
+│   └── herdr-grays-vermilion.json # Herdr app & terminal theme (Matte Carbon & Vermilion)
 ├── examples/
 │   ├── layout-snippet.json      # Minimal Herdr sidebar block snippet
 │   └── harness.example.json     # Optional tiers/roles config template
@@ -105,6 +120,8 @@ cd pi-deck
 This installs:
 - Mod → `~/.config/herdr-app/mods/pi-deck`
 - Extension → `~/.pi/agent/extensions/pi-deck-bridge` (or `$PI_CODING_AGENT_DIR/extensions/pi-deck-bridge`)
+- Pi Themes → `~/.pi/agent/themes/grays-vermilion.json` (default), `~/.pi/agent/themes/grays-platinum.json` (enable with `"theme": "grays-vermilion"` in `~/.pi/agent/settings.json` or `/cockpit-theme`)
+- Herdr Themes → `~/.config/herdr-app/themes/grays-platinum.json`, `~/.config/herdr-app/themes/grays-vermilion.json`
 
 ### 2. Mount `pi-deck` in Your Herdr Layout / 在 Herdr 布局中挂载侧栏
 
