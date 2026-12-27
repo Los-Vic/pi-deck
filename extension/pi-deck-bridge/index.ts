@@ -3,10 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { CockpitUiController, sanitizeSingleLine } from "./cockpit-ui.ts";
+import { buildCostLedgerKey, CostLedgerStore } from "./cost-ledger.ts";
 import { HARNESS_ENTRY_TYPE, HarnessStore } from "./harness-store.ts";
 import {
   buildContextInfo,
   buildModelInfo,
+  discoverPromptShortcuts,
   HerdrBridge,
   sanitizeTouchedFileForTelemetry,
   sanitizeWorkerForTelemetry,
@@ -97,6 +99,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   const harnessStore = new HarnessStore();
   const isSubagent = hasHerdr && harnessStore.isSubagent;
   const touchedStore = new TouchedStore();
+  const costLedger = hasHerdr ? new CostLedgerStore() : undefined;
   const preDispatchSnapshots = new Map<string, Promise<WorkspacePreSnapshot>>();
   const pendingWritableByWorker = new Map<string, WorkspacePreSnapshot>();
 
@@ -246,8 +249,73 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     return turns;
   };
 
+  const recordCostLedger = (ctxOverride?: ExtensionContext): void => {
+    if (!hasHerdr || !costLedger) return;
+    const ctx = ctxOverride ?? liveContext();
+    if (!ctx) return;
+    const trusted = isTrusted(ctx);
+    const model = buildModelInfo(ctx);
+    const context = buildContextInfo(ctx);
+    const turns = harnessStore.selfTurns;
+
+    let sessionId = "";
+    let sessionName: string | null = null;
+    try {
+      sessionId = ctx.sessionManager.getSessionId() || "";
+    } catch {
+      sessionId = "";
+    }
+    try {
+      sessionName = ctx.sessionManager.getSessionName() ?? null;
+    } catch {
+      sessionName = null;
+    }
+
+    const role = isSubagent ? harnessStore.getRoleIdentity(ctx.cwd, trusted) : null;
+    const parentAddress = isSubagent
+      ? (role?.parentAddress ?? process.env.HC_PARENT_TERMINAL_ID?.trim() ?? null)
+      : null;
+
+    let tierId: string | null = null;
+    if (isSubagent) {
+      tierId = role?.tierId ?? null;
+    } else {
+      try {
+        const tierBar = harnessStore.resolveTierBar(
+          ctx.cwd,
+          trusted,
+          ctx.model?.provider,
+          ctx.model?.id,
+          ctx.thinkingLevel,
+        );
+        tierId = tierBar.items.find((i) => i.active)?.tierId ?? null;
+      } catch {
+        tierId = null;
+      }
+    }
+
+    const cacheHitPct = isSubagent ? null : (getSessionCacheHitPct() ?? cockpit.cacheHitPct ?? null);
+    costLedger.upsert({
+      sessionId,
+      terminalId: HC_TERMINAL_ID,
+      isSubagent,
+      parentAddress,
+      role: role?.roleId ?? null,
+      cwd: ctx.cwd,
+      sessionName,
+      provider: model?.provider ?? "",
+      modelId: model?.id ?? "",
+      tierId,
+      turns,
+      tokens: context.tokens,
+      cost: context.cost,
+      cacheHitPct,
+    });
+  };
+
   const publish = (immediate = false): void => {
     if (!hasHerdr) return;
+    recordCostLedger();
     if (immediate) herdrBridge?.publishNow();
     else herdrBridge?.schedulePublish();
   };
@@ -424,6 +492,23 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     if (isSubagent) {
       const role = harnessStore.getRoleIdentity(ctx.cwd, trusted);
       const parentAddress = role?.parentAddress ?? process.env.HC_PARENT_TERMINAL_ID?.trim() ?? null;
+      let sessionId = "";
+      try {
+        sessionId = ctx.sessionManager.getSessionId() || "";
+      } catch {
+        sessionId = "";
+      }
+      const startedAt = costLedger?.bootStartedAt;
+      const ledgerKey =
+        startedAt !== undefined
+          ? buildCostLedgerKey({
+              isSubagent: true,
+              sessionId,
+              terminalId: HC_TERMINAL_ID,
+              bootStartedAt: startedAt,
+              pid: process.pid,
+            })
+          : undefined;
       return {
         version: TELEMETRY_VERSION,
         terminalId: HC_TERMINAL_ID,
@@ -432,6 +517,9 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         role,
         parentAddress,
         cwd: ctx.cwd,
+        sessionId,
+        ...(ledgerKey ? { ledgerKey } : {}),
+        ...(startedAt !== undefined ? { startedAt } : {}),
         oscStatus,
         updatedAt: Date.now(),
         status,
@@ -480,6 +568,18 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       sessionName = null;
     }
 
+    const startedAt = costLedger?.bootStartedAt;
+    const ledgerKey =
+      startedAt !== undefined
+        ? buildCostLedgerKey({
+            isSubagent: false,
+            sessionId,
+            terminalId: HC_TERMINAL_ID,
+            bootStartedAt: startedAt,
+            pid: process.pid,
+          })
+        : undefined;
+
     return {
       version: TELEMETRY_VERSION,
       terminalId: HC_TERMINAL_ID,
@@ -490,6 +590,8 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       cwd: ctx.cwd,
       sessionId,
       sessionName,
+      ...(ledgerKey ? { ledgerKey } : {}),
+      ...(startedAt !== undefined ? { startedAt } : {}),
       oscStatus,
       updatedAt: Date.now(),
       status,
@@ -498,6 +600,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       turns: harnessStore.selfTurns,
       cockpit: buildCockpitMetrics(),
       tierBar,
+      promptBar: discoverPromptShortcuts(ctx.cwd, trusted),
       configuredRoles: Object.keys(cfg.roles),
       workers,
       touched: {
@@ -592,6 +695,52 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         // Ignore sync error
       }
       herdrBridge?.publishNow();
+      return;
+    }
+    if (ctx.mode !== "tui") return;
+    if (cmd.type === "run_slash") {
+      const line = cmd.args ? `/${cmd.command} ${cmd.args}` : `/${cmd.command}`;
+      const preview = sanitizeSingleLine(line);
+      const shortPreview = preview.length > 80 ? `${preview.slice(0, 79)}…` : preview;
+      if (cmd.mode === "draft") {
+        ctx.ui.setEditorText(line);
+        ctx.ui.notify(`已填入草稿: ${shortPreview}`, "info");
+        return;
+      }
+      const busy = isWorking || (typeof ctx.isIdle === "function" && !ctx.isIdle());
+      pi.sendUserMessage(line, {
+        expandPromptTemplates: true,
+        ...(busy ? { deliverAs: "followUp" } : {}),
+      });
+      ctx.ui.notify(busy ? `已加入队列: ${shortPreview}` : `已执行: ${shortPreview}`, "info");
+      return;
+    }
+    if (cmd.type === "dispatch_role") {
+      const promptText = `请使用 herdr_dispatch 派发角色 "${cmd.roleId}"（传 wait: true 同步等待回报）执行以下任务：\n\n${cmd.task}`;
+      if (cmd.mode === "draft") {
+        ctx.ui.setEditorText(promptText);
+        ctx.ui.notify(`已填入派发草稿: ${cmd.roleId}`, "info");
+        return;
+      }
+      const busy = isWorking || (typeof ctx.isIdle === "function" && !ctx.isIdle());
+      pi.sendUserMessage(promptText, busy ? { deliverAs: "followUp" } : undefined);
+      ctx.ui.notify(busy ? `已队列派发请求: ${cmd.roleId}` : `已发起派发: ${cmd.roleId}`, "info");
+      return;
+    }
+    if (cmd.type === "quote_to_main") {
+      const header = cmd.sourceLabel ? `> [${cmd.sourceLabel}]\n` : "";
+      const block = `${header}${cmd.text.trim()}`;
+      const existing = typeof ctx.ui.getEditorText === "function" ? ctx.ui.getEditorText() : "";
+      const hasExisting = Boolean(existing && existing.trim());
+      if (hasExisting) {
+        ctx.ui.setEditorText(`${existing.trimEnd()}\n\n`);
+      }
+      if (typeof ctx.ui.pasteToEditor === "function") {
+        ctx.ui.pasteToEditor(block);
+      } else {
+        ctx.ui.setEditorText(hasExisting ? `${existing.trimEnd()}\n\n${block}` : block);
+      }
+      ctx.ui.notify("已回填至主会话输入框", "info");
     }
   };
 
@@ -670,6 +819,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     isWorking = false;
     preDispatchSnapshots.clear();
     pendingWritableByWorker.clear();
+    costLedger?.resetCache();
 
     if (isSubagent) {
       harnessStore.reset();
@@ -755,6 +905,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     if (!isSubagent) {
       cockpit.tokPerSecLive = false;
     }
+    recordCostLedger(ctx);
     syncUi(ctx);
     herdrBridge?.schedulePublish();
   });
@@ -1082,6 +1233,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     }
     preDispatchSnapshots.clear();
     pendingWritableByWorker.clear();
+    costLedger?.resetCache();
     if (isSubagent) {
       harnessStore.reset();
       harnessStore.setSelfTurnCount(countBranchUserTurns(ctx));
@@ -1118,6 +1270,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", () => {
+    recordCostLedger(undefined);
     if (isSubagent) {
       flushSubagentTouchedSpool(true);
     } else {

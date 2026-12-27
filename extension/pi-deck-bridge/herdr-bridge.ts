@@ -89,6 +89,13 @@ export interface TelemetryCockpitMetrics {
   speedHistory: number[];
 }
 
+export interface PromptShortcutView {
+  name: string;
+  description: string;
+  argumentHint: string | null;
+  scope: "project" | "global";
+}
+
 export interface MainTelemetrySnapshot {
   version: 1;
   terminalId: string;
@@ -99,6 +106,8 @@ export interface MainTelemetrySnapshot {
   cwd: string;
   sessionId: string;
   sessionName: string | null;
+  ledgerKey?: string;
+  startedAt?: number;
   oscStatus?: boolean;
   updatedAt: number;
   detailRevision?: number;
@@ -108,6 +117,7 @@ export interface MainTelemetrySnapshot {
   turns: number;
   cockpit?: TelemetryCockpitMetrics;
   tierBar: { items: TierCommandView[]; isCustomModel: boolean };
+  promptBar?: PromptShortcutView[];
   configuredRoles: string[];
   workers: Array<
     WorkerRecord & {
@@ -131,6 +141,9 @@ export interface SubagentTelemetrySnapshot {
   role: SubagentRoleIdentity | null;
   parentAddress: string | null;
   cwd: string;
+  sessionId?: string;
+  ledgerKey?: string;
+  startedAt?: number;
   oscStatus?: boolean;
   updatedAt: number;
   detailRevision?: number;
@@ -149,7 +162,10 @@ export type TelemetrySnapshot = MainTelemetrySnapshot | SubagentTelemetrySnapsho
 export type BridgeCommand =
   | { id: string; type: "select_tier"; cmdName: string }
   | { id: string; type: "sync_workers" }
-  | { id: string; type: "set_theme"; theme: string };
+  | { id: string; type: "set_theme"; theme: string }
+  | { id: string; type: "run_slash"; command: string; args?: string; mode?: "send" | "draft" }
+  | { id: string; type: "dispatch_role"; roleId: string; task: string; mode?: "send" | "draft" }
+  | { id: string; type: "quote_to_main"; text: string; sourceLabel?: string };
 
 export interface HerdrBridgeOptions {
   terminalId: string;
@@ -295,7 +311,7 @@ export function sanitizeTouchedFileForTelemetry(file: TouchedFileEntry): Touched
   };
 }
 
-function writeFileAtomic(targetPath: string, content: string): void {
+export function tryWriteFileAtomic(targetPath: string, content: string): boolean {
   const seq = (atomicWriteSeq = (atomicWriteSeq + 1) & 0x7fffffff);
   const tmpPath = `${targetPath}.${process.pid}.${seq}.tmp`;
   const retryDelays = [10, 20, 35, 50];
@@ -305,7 +321,7 @@ function writeFileAtomic(targetPath: string, content: string): void {
     for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
       try {
         fs.renameSync(tmpPath, targetPath);
-        return;
+        return true;
       } catch (renameErr) {
         lastRenameErr = renameErr;
         const code = (renameErr as NodeJS.ErrnoException | undefined)?.code;
@@ -325,12 +341,14 @@ function writeFileAtomic(targetPath: string, content: string): void {
       } catch {
         // Ignore temp cleanup failure
       }
-      return;
+      return true;
     }
     throw lastRenameErr;
   } catch {
+    let fallbackOk = false;
     try {
       fs.writeFileSync(targetPath, content, "utf8");
+      fallbackOk = true;
     } catch {
       // Non-fatal telemetry write failure
     }
@@ -339,7 +357,12 @@ function writeFileAtomic(targetPath: string, content: string): void {
     } catch {
       // Ignore
     }
+    return fallbackOk;
   }
+}
+
+export function writeFileAtomic(targetPath: string, content: string): void {
+  tryWriteFileAtomic(targetPath, content);
 }
 
 function unlinkFileWithRetry(targetPath: string, tombstoneOnLock = false): void {
@@ -510,6 +533,7 @@ export function cleanupStaleTelemetryFiles(
 
   for (const name of entries) {
     if (removed >= MAX_CLEANUP_FILES_PER_BOOT) break;
+    if (name === "cost-ledger.json" || name === "cost-ledger.lock") continue;
     if (name.startsWith(`${keepSafeId}.`)) continue;
     const fullPath = path.join(telemetryDir, name);
     let stat: fs.Stats;
@@ -615,6 +639,116 @@ export function writeSubagentTouchedSpool(
 }
 
 const THEME_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+const PROMPT_NAME_PATTERN = /^[a-z0-9][a-z0-9_:-]{0,63}$/i;
+const ROLE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/i;
+const PROMPT_CACHE_TTL_MS = 3000;
+
+interface PromptCacheEntry {
+  expiresAt: number;
+  items: PromptShortcutView[];
+}
+
+const promptShortcutCache = new Map<string, PromptCacheEntry>();
+
+function stripQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function parsePromptFrontmatter(content: string): { description: string; argumentHint: string | null } {
+  const normalized = content.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  if (!normalized.startsWith("---\n") && normalized !== "---") {
+    return { description: "", argumentHint: null };
+  }
+  const endIdx = normalized.indexOf("\n---", 3);
+  if (endIdx < 0) {
+    return { description: "", argumentHint: null };
+  }
+  const block = normalized.slice(4, endIdx);
+  let description = "";
+  let argumentHint: string | null = null;
+  for (const rawLine of block.split("\n")) {
+    const colonIdx = rawLine.indexOf(":");
+    if (colonIdx <= 0) continue;
+    const key = rawLine.slice(0, colonIdx).trim();
+    const val = stripQuotes(rawLine.slice(colonIdx + 1));
+    if (key === "description" && val) {
+      description = val.slice(0, 240);
+    } else if ((key === "argument-hint" || key === "argumentHint") && val) {
+      argumentHint = val.slice(0, 160);
+    }
+  }
+  return { description, argumentHint };
+}
+
+function scanPromptDir(dir: string, scope: "project" | "global", out: Map<string, PromptShortcutView>): void {
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.endsWith(".md")) continue;
+    const name = entry.slice(0, -3);
+    if (!PROMPT_NAME_PATTERN.test(name)) continue;
+    const fullPath = path.join(dir, entry);
+    let raw: string;
+    try {
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+      raw = fs.readFileSync(fullPath, "utf8");
+    } catch {
+      continue;
+    }
+    const { description, argumentHint } = parsePromptFrontmatter(raw);
+    out.set(name, { name, description, argumentHint, scope });
+  }
+}
+
+export function discoverPromptShortcuts(
+  cwd: string,
+  trusted: boolean,
+  homeDir?: string,
+): PromptShortcutView[] {
+  const safeCwd = typeof cwd === "string" ? cwd.trim() : "";
+  const agentDir = homeDir
+    ? path.join(path.resolve(homeDir), ".pi", "agent")
+    : resolveAgentDir();
+  const cacheKey = `${safeCwd}::${trusted ? "1" : "0"}::${agentDir}`;
+  const now = Date.now();
+  const cached = promptShortcutCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.items.map((item) => ({ ...item }));
+  }
+
+  const byName = new Map<string, PromptShortcutView>();
+  const globalDir = path.join(agentDir, "prompts");
+  scanPromptDir(globalDir, "global", byName);
+
+  if (trusted && safeCwd) {
+    const projectDir = path.join(safeCwd, ".pi", "prompts");
+    scanPromptDir(projectDir, "project", byName);
+  }
+
+  const items = [...byName.values()].sort((a, b) => {
+    if (a.scope !== b.scope) return a.scope === "project" ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  if (promptShortcutCache.size > 32) {
+    promptShortcutCache.clear();
+  }
+  promptShortcutCache.set(cacheKey, { expiresAt: now + PROMPT_CACHE_TTL_MS, items });
+  return items.map((item) => ({ ...item }));
+}
 
 export function parseBridgeCommand(raw: string): BridgeCommand | null {
   if (typeof raw !== "string" || !raw.trim()) return null;
@@ -640,6 +774,49 @@ export function parseBridgeCommand(raw: string): BridgeCommand | null {
     const theme = obj.theme.trim();
     if (!THEME_NAME_PATTERN.test(theme)) return null;
     return { id, type: "set_theme", theme };
+  }
+  if (obj.type === "run_slash" && typeof obj.command === "string") {
+    const command = obj.command.trim();
+    if (!PROMPT_NAME_PATTERN.test(command)) return null;
+    const mode: "send" | "draft" = obj.mode === "draft" ? "draft" : "send";
+    const out: BridgeCommand = { id, type: "run_slash", command, mode };
+    if (typeof obj.args === "string") {
+      const cleanedArgs = obj.args
+        .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+        .trim()
+        .slice(0, 2000);
+      if (cleanedArgs) out.args = cleanedArgs;
+    }
+    return out;
+  }
+  if (obj.type === "dispatch_role" && typeof obj.roleId === "string" && typeof obj.task === "string") {
+    const roleId = obj.roleId.trim();
+    if (!ROLE_ID_PATTERN.test(roleId)) return null;
+    const task = obj.task
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+      .trim()
+      .slice(0, 8000);
+    if (!task) return null;
+    const mode: "send" | "draft" = obj.mode === "draft" ? "draft" : "send";
+    return { id, type: "dispatch_role", roleId, task, mode };
+  }
+  if (obj.type === "quote_to_main" && typeof obj.text === "string") {
+    const text = obj.text
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+      .trim()
+      .slice(0, 32000);
+    if (!text) return null;
+    const out: BridgeCommand = { id, type: "quote_to_main", text };
+    if (typeof obj.sourceLabel === "string") {
+      const cleanedLabel = obj.sourceLabel
+        .replace(/[\x00-\x1f\x7f]/g, "")
+        .trim()
+        .slice(0, 120);
+      if (cleanedLabel) out.sourceLabel = cleanedLabel;
+    }
+    return out;
   }
   return null;
 }

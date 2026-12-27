@@ -765,6 +765,9 @@ export function roleVisual(role) {
   if (r === "scout") return { glyph: "◇", short: "scout", colorKey: "ansi6" };
   if (r === "implementer" || r === "impl") return { glyph: "◆", short: "impl", colorKey: "accent" };
   if (r === "reviewer" || r === "review") return { glyph: "◈", short: "rev", colorKey: "ansi5" };
+  if (r === "unity-verifier" || r.endsWith("-verifier")) {
+    return { glyph: "◈", short: "VERIFY", colorKey: "ansi6" };
+  }
   let hash = 0;
   for (let i = 0; i < r.length; i++) {
     hash = ((hash << 5) - hash + r.charCodeAt(i)) | 0;
@@ -1717,4 +1720,243 @@ export function splitDeckTitleSegments(title) {
     }
   }
   return { lead: null, sep: null, rest: raw };
+}
+
+export const LONG_TURN_NOTIFY_MS = 20_000;
+
+export function computeDeckWindowTitle({
+  project = null,
+  mainWorking = false,
+  liveWorkerCount = 0,
+  blockedCount = 0,
+} = {}) {
+  const cleanProject = typeof project === "string" ? project.replace(/[\r\n\t]+/g, " ").trim() : "";
+  if (!cleanProject) return null;
+  const blocked = Math.max(0, Math.floor(Number(blockedCount) || 0));
+  const live = Math.max(0, Math.floor(Number(liveWorkerCount) || 0));
+  if (blocked > 0) return `[! BLOCKED] ${cleanProject} — Herdr`;
+  if (mainWorking && live > 0) return `[WORKING · ${live}W] ${cleanProject} — Herdr`;
+  if (live > 0) return `[${live}W LIVE] ${cleanProject} — Herdr`;
+  if (mainWorking) return `[WORKING] ${cleanProject} — Herdr`;
+  return `${cleanProject} — Herdr`;
+}
+
+const ALERT_WORKER_STATUSES = new Set(["blocked", "error", "timeout"]);
+
+export function detectDeckNotificationEvents(prevSnap, nextSnap, now = Date.now()) {
+  if (!prevSnap || !nextSnap) return [];
+  if (prevSnap.terminalId && nextSnap.terminalId && prevSnap.terminalId !== nextSnap.terminalId) {
+    return [];
+  }
+  const events = [];
+
+  if (prevSnap.status === "working" && nextSnap.status === "idle") {
+    const startedAt =
+      typeof prevSnap.workingSince === "number" && Number.isFinite(prevSnap.workingSince) && prevSnap.workingSince > 0
+        ? prevSnap.workingSince
+        : typeof prevSnap.turnStartedAt === "number" && Number.isFinite(prevSnap.turnStartedAt) && prevSnap.turnStartedAt > 0
+          ? prevSnap.turnStartedAt
+          : null;
+    if (startedAt !== null) {
+      const durationMs = Math.max(0, now - startedAt);
+      if (durationMs >= LONG_TURN_NOTIFY_MS) {
+        events.push({
+          kind: "turn_done",
+          terminalId: nextSnap.terminalId || prevSnap.terminalId || null,
+          project: nextSnap.project || prevSnap.project || null,
+          durationMs,
+        });
+      }
+    }
+  }
+
+  const prevStates = prevSnap.workerStates && typeof prevSnap.workerStates === "object"
+    ? prevSnap.workerStates
+    : {};
+  const nextStates = nextSnap.workerStates && typeof nextSnap.workerStates === "object"
+    ? nextSnap.workerStates
+    : {};
+  const nextMeta = nextSnap.workerMeta && typeof nextSnap.workerMeta === "object"
+    ? nextSnap.workerMeta
+    : {};
+
+  for (const [workerKey, status] of Object.entries(nextStates)) {
+    if (!ALERT_WORKER_STATUSES.has(status)) continue;
+    if (prevStates[workerKey] === status) continue;
+    const meta = nextMeta[workerKey] || {};
+    events.push({
+      kind: "worker_alert",
+      terminalId: nextSnap.terminalId || prevSnap.terminalId || null,
+      workerAddress: meta.address || workerKey,
+      role: meta.role || "worker",
+      status,
+      summary: typeof meta.summary === "string" ? meta.summary : "",
+    });
+  }
+
+  return events;
+}
+
+function resolveLedgerCutoffMs(range, now) {
+  if (range === "all") return 0;
+  if (range === "30d") return now - 30 * 86_400_000;
+  if (range === "today") {
+    const d = new Date(now);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+  }
+  // default: 7d
+  return now - 7 * 86_400_000;
+}
+
+function buildBreakdown(map, totalCost) {
+  const rows = [];
+  for (const [label, acc] of map.entries()) {
+    const sharePct = totalCost > 0 ? Math.max(0, Math.min(100, (acc.cost / totalCost) * 100)) : 0;
+    rows.push({
+      label,
+      cost: acc.cost,
+      tokens: acc.tokens,
+      count: acc.count,
+      sharePct,
+    });
+  }
+  rows.sort((a, b) => b.cost - a.cost || b.count - a.count || a.label.localeCompare(b.label));
+  return rows;
+}
+
+export function summarizeCostLedger({
+  entries = [],
+  liveEntries = [],
+  range = "7d",
+  now = Date.now(),
+} = {}) {
+  const safeRange = range === "today" || range === "7d" || range === "30d" || range === "all"
+    ? range
+    : "7d";
+  const merged = new Map();
+
+  const ingest = (raw) => {
+    if (!raw || typeof raw !== "object" || typeof raw.key !== "string" || !raw.key) return;
+    const cost = typeof raw.cost === "number" && Number.isFinite(raw.cost) && raw.cost > 0 ? raw.cost : 0;
+    const tokens = typeof raw.tokens === "number" && Number.isFinite(raw.tokens) && raw.tokens >= 0 ? raw.tokens : null;
+    const updatedAt = typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0;
+    const startedAt = typeof raw.startedAt === "number" && Number.isFinite(raw.startedAt) && raw.startedAt > 0
+      ? raw.startedAt
+      : updatedAt;
+    const cacheHitPct = typeof raw.cacheHitPct === "number" && Number.isFinite(raw.cacheHitPct)
+      ? Math.max(0, Math.min(100, raw.cacheHitPct))
+      : null;
+
+    const normalized = {
+      ...raw,
+      cost,
+      tokens,
+      turns: typeof raw.turns === "number" && Number.isFinite(raw.turns) && raw.turns >= 0 ? Math.floor(raw.turns) : 0,
+      updatedAt,
+      startedAt,
+      cacheHitPct,
+      project: typeof raw.project === "string" && raw.project.trim() ? raw.project.trim() : "unknown",
+      modelId: typeof raw.modelId === "string" ? raw.modelId.trim() : "",
+      tierId: typeof raw.tierId === "string" && raw.tierId.trim() ? raw.tierId.trim() : null,
+      isSubagent: Boolean(raw.isSubagent),
+    };
+
+    const existing = merged.get(normalized.key);
+    if (!existing) {
+      merged.set(normalized.key, normalized);
+      return;
+    }
+
+    const pickCost = normalized.cost >= existing.cost ? normalized.cost : existing.cost;
+    const pickUpdated = Math.max(normalized.updatedAt, existing.updatedAt);
+    const pickStarted = existing.startedAt > 0 && normalized.startedAt > 0
+      ? Math.min(existing.startedAt, normalized.startedAt)
+      : (existing.startedAt || normalized.startedAt);
+    const pickNewer = normalized.updatedAt >= existing.updatedAt ? normalized : existing;
+    const pickOther = pickNewer === normalized ? existing : normalized;
+
+    merged.set(normalized.key, {
+      ...pickOther,
+      ...pickNewer,
+      cost: pickCost,
+      tokens: pickNewer.tokens !== null ? pickNewer.tokens : pickOther.tokens,
+      turns: Math.max(existing.turns, normalized.turns),
+      cacheHitPct: pickNewer.cacheHitPct !== null ? pickNewer.cacheHitPct : pickOther.cacheHitPct,
+      startedAt: pickStarted,
+      updatedAt: pickUpdated,
+    });
+  };
+
+  if (Array.isArray(entries)) {
+    for (const e of entries) ingest(e);
+  }
+  if (Array.isArray(liveEntries)) {
+    for (const e of liveEntries) ingest(e);
+  }
+
+  const cutoff = resolveLedgerCutoffMs(safeRange, now);
+  const filtered = [];
+  for (const e of merged.values()) {
+    if (e.updatedAt >= cutoff) filtered.push(e);
+  }
+  filtered.sort((a, b) => b.updatedAt - a.updatedAt);
+
+  let totalCost = 0;
+  let mainCost = 0;
+  let subCost = 0;
+  let totalTokens = 0;
+  let mainCount = 0;
+  let subCount = 0;
+  let cacheSum = 0;
+  let cacheWeight = 0;
+
+  const projectMap = new Map();
+  const tierModelMap = new Map();
+
+  for (const e of filtered) {
+    totalCost += e.cost;
+    if (e.isSubagent) {
+      subCost += e.cost;
+      subCount += 1;
+    } else {
+      mainCost += e.cost;
+      mainCount += 1;
+    }
+    if (e.tokens !== null) totalTokens += e.tokens;
+    if (e.cacheHitPct !== null) {
+      cacheSum += e.cacheHitPct;
+      cacheWeight += 1;
+    }
+
+    const pKey = e.project || "unknown";
+    const pAcc = projectMap.get(pKey) || { cost: 0, tokens: 0, count: 0 };
+    pAcc.cost += e.cost;
+    pAcc.tokens += e.tokens ?? 0;
+    pAcc.count += 1;
+    projectMap.set(pKey, pAcc);
+
+    const tmKey = e.tierId ? `/${e.tierId}` : (e.modelId || "unknown");
+    const tmAcc = tierModelMap.get(tmKey) || { cost: 0, tokens: 0, count: 0 };
+    tmAcc.cost += e.cost;
+    tmAcc.tokens += e.tokens ?? 0;
+    tmAcc.count += 1;
+    tierModelMap.set(tmKey, tmAcc);
+  }
+
+  const avgCacheHitPct = cacheWeight > 0 ? Math.round(cacheSum / cacheWeight) : null;
+
+  return {
+    range: safeRange,
+    totalCost,
+    mainCost,
+    subCost,
+    totalTokens,
+    mainCount,
+    subCount,
+    avgCacheHitPct,
+    byProject: buildBreakdown(projectMap, totalCost),
+    byTierOrModel: buildBreakdown(tierModelMap, totalCost),
+    recent: filtered.slice(0, 30),
+  };
 }

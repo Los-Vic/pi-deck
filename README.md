@@ -22,17 +22,19 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
   - Project folder basename, session name, telemetry freshness clock, and **stale detection** (warns when `working` stops updating for ≥60s).
   - Orbital **Context Reactor Ring** (`PathBuilder` + `paint_path`) with exact `tokens / window` and remaining capacity.
   - **2×2 Live Flight Telemetry Matrix & Dual-Trace Visor**: Live phase indicator, `tok/s` (buffered-reasoning anchor guard), TTFT, prompt cache hit ratio (neutral cold-cache styling), active tool target/timer, plus throughput spectrum and cubic-Bezier oscilloscope traces.
-  - **Total Cost Roll-up (`Σ`)**: Sums the main session cost plus deduplicated subagent costs (handles reused singleton terminals without double-counting), rendered with a **Main vs Sub cost breakdown bar** and detailed hover tooltip.
-  - Configured **ROLES color legend** and chamfered fire-control **Tier switcher** (`/plan`, `/deep`, `/exec`, etc., including armed busy-turn queueing).
+  - **Total Cost Roll-up (`Σ`) & Cross-Session Cost Ledger**: Sums the main session cost plus deduplicated subagent costs with a **Main vs Sub cost breakdown bar**; click the `BURN` cell (or run `Pi Deck: Open Cost Ledger`) to open the persistent **Cost & Cache Ledger** (`TODAY` / `7D` / `30D` / `ALL` rollups, average cache hit %, project & tier/model share bars, and recent session history).
+  - Chamfered fire-control **Tier switcher** (`/plan`, `/deep`, `/exec`, etc., including armed busy-turn queueing) and **Prompt Launch Bar** (auto-discovers global `~/.pi/agent/prompts/*.md` and trusted project `.pi/prompts/*.md` shortcuts for 1-click execution or argument/draft launch).
+  - **Window-Level Notifications & Dynamic Title**: Edge-triggered Herdr notifications (with click-to-focus) when long turns (`≥20s`) finish in the background or workers hit `blocked`/`error`/`timeout`, plus live OS window title status (`[WORKING · 2W] <project> — Herdr`).
   - **Clean Exit vs Lock/Wake Resilience**: Clears cached cockpit state immediately when Pi exits back to a live shell (ignoring sticky `pane.app`/`program.key="pi"` and expiring zombie snapshots), while preserving bounded retries across lock/wake.
 - **HARNESS Orchestration View**:
+  - **Interactive `ROLES` Dispatch Bays**: Persistent role callsign bays (`DISPATCH ▸`) that open a tactical task composer to dispatch a subagent or prefill the main editor.
   - **Mini Gantt Timeline**: Shows up to 6 recent worker runs aligned newest-first with the Settled list, short terminal labels, and reused run markers (`*`).
   - Live worker cards with `R/W` / `R/O` badges, turn progress pips, mini context bar, touched file count, and Focus / Peek / Kill (2-click confirm) actions.
   - Settled worker rows showing role badge, summary, file count, cost, duration, and **one-click purge** for settled read-only panes.
 - **Live Worker Dossier Modal** (click any worker):
   - Auto-refreshes via `watchFolder` + 1s live timer.
   - **Two-layer structured header**: identity & actions bar + 4 telemetry tiles (`MODEL`, `CONTEXT`, `TURNS`, `TIMING`).
-  - **3 Tabs**: `Report` (Markdown + one-click Copy), `Task` (spec Markdown + Open Spec), and **`Files`** (master-detail list of files modified by that worker + virtualized `Net`/`Latest` diff viewer).
+  - **3 Tabs**: `Report` (Markdown + one-click `Copy` and **`Quote to Main`** to paste sanitized findings into the main Pi editor), `Task` (spec Markdown + Open Spec), and **`Files`** (master-detail list of files modified by that worker + virtualized `Net`/`Latest` diff viewer).
   - Keyboard shortcuts: `Esc` close, `1`/`2`/`3` switch tabs, `[`/`]` prev/next worker.
 - **TOUCHED Unified Ledger**:
   - Merges main session and subagent file edits with role attribution dots, `×N` edit count chips, GitHub-style proportional diffstat bars, and inline/modal unified diff viewing.
@@ -51,17 +53,19 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
   - 展示项目目录、会话名、遥测新鲜度及 **stale 告警**（`working` 状态超过 60s 未更新自动提醒）。
   - 基于 GPUI `PathBuilder` + `paint_path` 绘制 **轨道反应堆上下文环形进度图**，并精确对齐 `tokens / window` 与剩余容量。
   - **2×2 实时飞行遥测矩阵与双轨示波视窗**：实时阶段引擎、输出速度 `tok/s`（含缓冲推理锚点防护）、首字延迟 TTFT、缓存命中率（冷缓存中性配色不误报）、当前工具目标/计时，以及吞吐频谱与三次贝塞尔示波曲线。
-  - **主/子总花费汇总（`Σ`）**：自动累加主会话与子会话花费（对复用终端去重避免重复计算），配合 **Main vs Sub 成本占比条** 与悬停明细 tooltip。
-  - **ROLES 角色色点图例** 与切角火控 **Tier 档位切换栏**（支持忙碌轮次预装排队）。
+  - **主/子总花费汇总（`Σ`）与跨会话成本账本（`Cost Ledger`）**：自动累加主会话与子会话花费（对复用终端去重避免重复计算），配合 **Main vs Sub 成本占比条**；点击 `BURN` 单元格（或命令面板 `Pi Deck: Open Cost Ledger`）可打开跨会话成本与缓存账本（支持 `TODAY` / `7D` / `30D` / `ALL` 统计、平均缓存命中率、按项目与档位/模型占比条及最近会话流水）。
+  - 切角火控 **Tier 档位切换栏**（支持忙碌轮次预装排队）与 **Prompt 快捷发射条**（自动扫描全局 `~/.pi/agent/prompts/*.md` 与授信项目 `.pi/prompts/*.md`，支持无参一键触发与带参/草稿弹窗发射）。
+  - **长耗时后台通知与动态窗口标题**：连续运行 `≥20s` 后台完成或子会话进入 `blocked`/`error`/`timeout` 时弹出可点击跳转的原生通知，并实时同步系统窗口标题状态（如 `[WORKING · 2W] <project> — Herdr`）。
   - **退出即清理与休眠/唤醒容错**：当 Pi 在终端中退出回到 shell 时立即清空缓存的驾驶舱状态（忽略残留的 `pane.app`/`program.key="pi"` 并过期僵尸快照），同时保留系统锁屏/唤醒时的瞬态重试保护。
 - **HARNESS 编排视图**：
+  - **常驻可交互 `ROLES` 派发舱位**：点击任意角色舱位（`DISPATCH ▸`）即可弹出轻量任务卡直接派发子会话或填入主输入框草稿。
   - **迷你 Gantt 时间轴**：展示最近 6 次 worker 运行，按最新在前与 Settled 列表一一对应，带短终端标与复用标记（`*`）。
   - 实时 worker 卡片包含 `R/W` / `R/O` 权限标、轮次进度点、迷你上下文条、改动文件数及 `Focus / Peek / Kill（二次确认）` 操作。
   - Settled 列表同时展示角色、摘要、改动文件数、花费、耗时，并支持 **一键清理已结束的只读子窗格**。
 - **实时 Worker 二级窗口**（点击任意 worker）：
   - 基于 `watchFolder` + 1s 走表实时更新，内置请求序号防竞态。
   - **双层结构化头部**：身份与操作栏 + 4 格指标卡（`MODEL` / `CONTEXT` / `TURNS` / `TIMING`）。
-  - **3 个标签页**：`Report`（Markdown + 一键复制）、`Task`（任务全文 + 打开 Spec 文件）、**`Files`**（该子 agent 的改动文件清单 + 虚拟列表 `Net`/`Latest` Diff 视图）。
+  - **3 个标签页**：`Report`（Markdown + 一键复制 + **`Quote to Main` 一键回填主会话输入框**）、`Task`（任务全文 + 打开 Spec 文件）、**`Files`**（该子 agent 的改动文件清单 + 虚拟列表 `Net`/`Latest` Diff 视图）。
   - 快捷键：`Esc` 关闭、`1`/`2`/`3` 切标签、`[`/`]` 切换上/下一个 worker。
 - **TOUCHED 统一改动账本**：
   - 自动合并主会话与子会话的文件改动，带角色归属色点、`×N` 编辑次数、比例 diffstat 条与内联/弹窗 Diff 浏览。

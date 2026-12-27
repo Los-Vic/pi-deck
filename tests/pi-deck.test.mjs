@@ -46,6 +46,10 @@ const {
   DEFAULT_DECK_TITLE,
   resolveDeckTitle,
   splitDeckTitleSegments,
+  LONG_TURN_NOTIFY_MS,
+  computeDeckWindowTitle,
+  detectDeckNotificationEvents,
+  summarizeCostLedger,
 } = await import(modelUrl);
 
 test("safeTerminalFileId sanitizes unsafe filename chars", () => {
@@ -1633,4 +1637,257 @@ test("exiting Pi in a live shell clears cached telemetry immediately while prese
     ),
     false,
   );
+});
+
+test("computeDeckWindowTitle formats all operational states and returns null without project", () => {
+  assert.equal(computeDeckWindowTitle({}), null);
+  assert.equal(computeDeckWindowTitle({ project: "  " }), null);
+  assert.equal(
+    computeDeckWindowTitle({ project: "AdventureRPG" }),
+    "AdventureRPG — Herdr",
+  );
+  assert.equal(
+    computeDeckWindowTitle({ project: "AdventureRPG", mainWorking: true }),
+    "[WORKING] AdventureRPG — Herdr",
+  );
+  assert.equal(
+    computeDeckWindowTitle({ project: "AdventureRPG", liveWorkerCount: 2 }),
+    "[2W LIVE] AdventureRPG — Herdr",
+  );
+  assert.equal(
+    computeDeckWindowTitle({ project: "AdventureRPG", mainWorking: true, liveWorkerCount: 3 }),
+    "[WORKING · 3W] AdventureRPG — Herdr",
+  );
+  assert.equal(
+    computeDeckWindowTitle({ project: "AdventureRPG", mainWorking: true, liveWorkerCount: 2, blockedCount: 1 }),
+    "[! BLOCKED] AdventureRPG — Herdr",
+  );
+});
+
+test("detectDeckNotificationEvents suppresses initial hydration, short turns, and unchanged worker states", () => {
+  const now = 1_800_000_100_000;
+
+  // Initial hydration must never emit notifications
+  assert.deepEqual(
+    detectDeckNotificationEvents(null, {
+      terminalId: "t1",
+      project: "Proj",
+      status: "idle",
+      workerStates: { t2: "blocked" },
+    }, now),
+    [],
+  );
+
+  // Short turn (< LONG_TURN_NOTIFY_MS) does not notify
+  assert.deepEqual(
+    detectDeckNotificationEvents(
+      {
+        terminalId: "t1",
+        project: "Proj",
+        status: "working",
+        turnStartedAt: now - (LONG_TURN_NOTIFY_MS - 500),
+        workerStates: { t2: "blocked" },
+      },
+      {
+        terminalId: "t1",
+        project: "Proj",
+        status: "idle",
+        workerStates: { t2: "blocked" },
+      },
+      now,
+    ),
+    [],
+  );
+
+  // Long turn + newly blocked & errored workers emit both event kinds
+  const events = detectDeckNotificationEvents(
+    {
+      terminalId: "t1",
+      project: "Proj",
+      status: "working",
+      turnStartedAt: now - LONG_TURN_NOTIFY_MS - 5000,
+      workerStates: { t2: "working", t3: "completed" },
+    },
+    {
+      terminalId: "t1",
+      project: "Proj",
+      status: "idle",
+      workerStates: { t2: "blocked", t3: "error" },
+      workerMeta: {
+        t2: { address: "t2", role: "implementer", summary: "awaiting approval" },
+        t3: { address: "t3", role: "scout", summary: "timeout hit" },
+      },
+    },
+    now,
+  );
+  assert.equal(events.length, 3);
+  assert.deepEqual(events[0], {
+    kind: "turn_done",
+    terminalId: "t1",
+    project: "Proj",
+    durationMs: LONG_TURN_NOTIFY_MS + 5000,
+  });
+  assert.deepEqual(events[1], {
+    kind: "worker_alert",
+    terminalId: "t1",
+    workerAddress: "t2",
+    role: "implementer",
+    status: "blocked",
+    summary: "awaiting approval",
+  });
+  assert.deepEqual(events[2], {
+    kind: "worker_alert",
+    terminalId: "t1",
+    workerAddress: "t3",
+    role: "scout",
+    status: "error",
+    summary: "timeout hit",
+  });
+});
+
+test("summarizeCostLedger merges live entries without double-counting, filters ranges, and sorts breakdowns", () => {
+  const now = new Date(2026, 11, 27, 15, 0, 0).getTime();
+  const todayMorning = new Date(2026, 11, 27, 9, 0, 0).getTime();
+  const twoDaysAgo = now - 2 * 86_400_000;
+  const tenDaysAgo = now - 10 * 86_400_000;
+  const fortyDaysAgo = now - 40 * 86_400_000;
+
+  const entries = [
+    {
+      key: "main:s1",
+      project: "Alpha",
+      isSubagent: false,
+      tierId: "plan",
+      modelId: "m-plan",
+      cost: 2.0,
+      tokens: 1000,
+      turns: 3,
+      cacheHitPct: 80,
+      startedAt: todayMorning - 1000,
+      updatedAt: todayMorning,
+    },
+    {
+      key: "sub:t2:s2",
+      project: "Alpha",
+      isSubagent: true,
+      tierId: "fast",
+      modelId: "m-fast",
+      cost: 1.0,
+      tokens: 500,
+      turns: 2,
+      cacheHitPct: 60,
+      startedAt: twoDaysAgo,
+      updatedAt: twoDaysAgo,
+    },
+    {
+      key: "main:s3",
+      project: "Beta",
+      isSubagent: false,
+      tierId: null,
+      modelId: "m-beta",
+      cost: 3.0,
+      tokens: 2000,
+      turns: 4,
+      cacheHitPct: null,
+      startedAt: tenDaysAgo,
+      updatedAt: tenDaysAgo,
+    },
+    {
+      key: "main:s4",
+      project: "Old",
+      isSubagent: false,
+      tierId: "deep",
+      modelId: "m-old",
+      cost: 10.0,
+      tokens: 5000,
+      turns: 10,
+      cacheHitPct: 90,
+      startedAt: fortyDaysAgo,
+      updatedAt: fortyDaysAgo,
+    },
+  ];
+  const liveEntries = [
+    // Newer higher-cost live update for main:s1 must overwrite, NOT add
+    {
+      key: "main:s1",
+      project: "Alpha",
+      isSubagent: false,
+      tierId: "plan",
+      modelId: "m-plan",
+      cost: 3.0,
+      tokens: 1500,
+      turns: 5,
+      cacheHitPct: 90,
+      startedAt: todayMorning,
+      updatedAt: now,
+    },
+  ];
+
+  const today = summarizeCostLedger({ entries, liveEntries, range: "today", now });
+  assert.equal(today.mainCount, 1);
+  assert.equal(today.subCount, 0);
+  assert.equal(today.totalCost, 3.0);
+  assert.equal(today.totalTokens, 1500);
+  assert.equal(today.avgCacheHitPct, 90);
+  assert.equal(today.recent[0].startedAt, todayMorning - 1000);
+
+  const week = summarizeCostLedger({ entries, liveEntries, range: "7d", now });
+  assert.equal(week.mainCount, 1);
+  assert.equal(week.subCount, 1);
+  assert.equal(week.totalCost, 4.0);
+  assert.equal(week.mainCost, 3.0);
+  assert.equal(week.subCost, 1.0);
+  assert.equal(week.avgCacheHitPct, 75);
+  assert.equal(week.byTierOrModel[0].label, "/plan");
+  assert.equal(week.byTierOrModel[0].sharePct, 75);
+  assert.equal(week.byTierOrModel[1].label, "/fast");
+  assert.equal(week.byTierOrModel[1].sharePct, 25);
+
+  const month = summarizeCostLedger({ entries, liveEntries, range: "30d", now });
+  assert.equal(month.totalCost, 7.0);
+  assert.equal(month.byProject[0].label, "Alpha");
+  assert.equal(month.byProject[1].label, "Beta");
+
+  const all = summarizeCostLedger({ entries, liveEntries, range: "all", now });
+  assert.equal(all.totalCost, 17.0);
+  assert.equal(all.byProject[0].label, "Old");
+});
+
+test("detectDeckNotificationEvents prefers workingSince over shorter final turnStartedAt", () => {
+  const now = 1_000_000;
+  const prevSnap = {
+    terminalId: "t1",
+    project: "AdventureRPG",
+    status: "working",
+    workingSince: now - 35_000,
+    turnStartedAt: now - 4_000,
+    workerStates: {},
+    workerMeta: {},
+  };
+  const nextSnap = {
+    terminalId: "t1",
+    project: "AdventureRPG",
+    status: "idle",
+    workingSince: null,
+    turnStartedAt: null,
+    workerStates: {},
+    workerMeta: {},
+  };
+  const events = detectDeckNotificationEvents(prevSnap, nextSnap, now);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, "turn_done");
+  assert.equal(events[0].durationMs, 35_000);
+});
+
+test("roleVisual compacts unity-verifier and *-verifier to VERIFY", () => {
+  assert.deepEqual(roleVisual("unity-verifier"), {
+    glyph: "◈",
+    short: "VERIFY",
+    colorKey: "ansi6",
+  });
+  assert.deepEqual(roleVisual("doc-verifier"), {
+    glyph: "◈",
+    short: "VERIFY",
+    colorKey: "ansi6",
+  });
 });

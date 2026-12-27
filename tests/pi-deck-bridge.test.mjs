@@ -69,12 +69,16 @@ const { TouchedStore, TOUCHED_ENTRY_TYPE } = await import(pathToFileURL(path.joi
 const {
   HerdrBridge,
   parseBridgeCommand,
+  discoverPromptShortcuts,
   writeSubagentTouchedSpool,
   getTelemetryDir,
   safeTerminalFileId,
   cleanupStaleTelemetryFiles,
 } = await import(
   pathToFileURL(path.join(extDir, "herdr-bridge.ts")).href
+);
+const { CostLedgerStore, MAX_COST_LEDGER_ENTRIES } = await import(
+  pathToFileURL(path.join(extDir, "cost-ledger.ts")).href
 );
 const { HarnessStore } = await import(pathToFileURL(path.join(extDir, "harness-store.ts")).href);
 const {
@@ -1571,6 +1575,309 @@ try {
     assert.equal(fs.existsSync(tombstonePath), false);
     assert.equal(fs.existsSync(liveLongPath), true);
     fs.unlinkSync(liveLongPath);
+  });
+
+  await test("parseBridgeCommand validates run_slash, dispatch_role, and quote_to_main", () => {
+    // run_slash
+    assert.deepEqual(
+      parseBridgeCommand(
+        JSON.stringify({ id: "r1", type: "run_slash", command: "verify", args: "  --fast\x00\x07  " }),
+      ),
+      { id: "r1", type: "run_slash", command: "verify", mode: "send", args: "--fast" },
+    );
+    assert.deepEqual(
+      parseBridgeCommand(
+        JSON.stringify({ id: "r2", type: "run_slash", command: "doccheck", mode: "draft" }),
+      ),
+      { id: "r2", type: "run_slash", command: "doccheck", mode: "draft" },
+    );
+    assert.equal(
+      parseBridgeCommand(JSON.stringify({ id: "r3", type: "run_slash", command: "../bad" })),
+      null,
+    );
+    const longArgs = parseBridgeCommand(
+      JSON.stringify({ id: "r4", type: "run_slash", command: "cmd:sub", args: "x".repeat(2500) }),
+    );
+    assert.equal(longArgs.args.length, 2000);
+
+    // dispatch_role
+    assert.deepEqual(
+      parseBridgeCommand(
+        JSON.stringify({ id: "d1", type: "dispatch_role", roleId: "implementer", task: "  fix bug  " }),
+      ),
+      { id: "d1", type: "dispatch_role", roleId: "implementer", task: "fix bug", mode: "send" },
+    );
+    assert.equal(
+      parseBridgeCommand(JSON.stringify({ id: "d2", type: "dispatch_role", roleId: "bad role", task: "x" })),
+      null,
+    );
+    assert.equal(
+      parseBridgeCommand(JSON.stringify({ id: "d3", type: "dispatch_role", roleId: "scout", task: "   " })),
+      null,
+    );
+    const longTask = parseBridgeCommand(
+      JSON.stringify({ id: "d4", type: "dispatch_role", roleId: "scout", task: "t".repeat(9000), mode: "draft" }),
+    );
+    assert.equal(longTask.task.length, 8000);
+    assert.equal(longTask.mode, "draft");
+
+    // quote_to_main
+    assert.deepEqual(
+      parseBridgeCommand(
+        JSON.stringify({ id: "q1", type: "quote_to_main", text: "  report body  ", sourceLabel: "SCOUT\nT2" }),
+      ),
+      { id: "q1", type: "quote_to_main", text: "report body", sourceLabel: "SCOUTT2" },
+    );
+    assert.equal(
+      parseBridgeCommand(JSON.stringify({ id: "q2", type: "quote_to_main", text: "   " })),
+      null,
+    );
+    const longQuote = parseBridgeCommand(
+      JSON.stringify({ id: "q3", type: "quote_to_main", text: "q".repeat(35000), sourceLabel: "L".repeat(200) }),
+    );
+    assert.equal(longQuote.text.length, 32000);
+    assert.equal(longQuote.sourceLabel.length, 120);
+  });
+
+  await test("discoverPromptShortcuts scans global/project prompts, respects trusted flag, and sorts", () => {
+    const fakeHome = path.join(tmpRoot, "prompt-home");
+    const globalDir = path.join(fakeHome, ".pi", "agent", "prompts");
+    const projCwd = path.join(tmpRoot, "prompt-proj");
+    const projDir = path.join(projCwd, ".pi", "prompts");
+    fs.mkdirSync(globalDir, { recursive: true });
+    fs.mkdirSync(projDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(globalDir, "zeta.md"),
+      "---\ndescription: Global zeta\nargumentHint: \"<target>\"\n---\nbody",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(globalDir, "shared.md"),
+      "---\ndescription: Global shared\n---\nbody",
+      "utf8",
+    );
+    fs.writeFileSync(path.join(globalDir, "bad name!.md"), "---\ndescription: invalid\n---", "utf8");
+
+    fs.writeFileSync(
+      path.join(projDir, "shared.md"),
+      "---\ndescription: \"Project shared\"\nargument-hint: \"[scope]\"\n---\nbody",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(projDir, "alpha.md"),
+      "---\ndescription: Project alpha\n---\nbody",
+      "utf8",
+    );
+
+    const untrusted = discoverPromptShortcuts(projCwd, false, fakeHome);
+    assert.deepEqual(
+      untrusted.map((x) => `${x.scope}:${x.name}`),
+      ["global:shared", "global:zeta"],
+    );
+
+    const trusted = discoverPromptShortcuts(projCwd, true, fakeHome);
+    assert.deepEqual(
+      trusted.map((x) => `${x.scope}:${x.name}`),
+      ["project:alpha", "project:shared", "global:zeta"],
+    );
+    const sharedItem = trusted.find((x) => x.name === "shared");
+    assert.equal(sharedItem.description, "Project shared");
+    assert.equal(sharedItem.argumentHint, "[scope]");
+    const zetaItem = trusted.find((x) => x.name === "zeta");
+    assert.equal(zetaItem.argumentHint, "<target>");
+  });
+
+  await test("CostLedgerStore upserts idempotently, preserves earliest startedAt, and caps at 400 entries", () => {
+    const ledgerDir = path.join(tmpRoot, "ledger-test");
+    const store = new CostLedgerStore(ledgerDir, 1000);
+
+    // Zero usage does not create file
+    assert.equal(
+      store.upsert({
+        sessionId: "empty",
+        terminalId: "t1",
+        isSubagent: false,
+        parentAddress: null,
+        role: null,
+        cwd: parentCwd,
+        sessionName: null,
+        provider: "p",
+        modelId: "m",
+        tierId: null,
+        turns: 0,
+        tokens: 0,
+        cost: 0,
+        cacheHitPct: null,
+        now: 1000,
+      }),
+      false,
+    );
+    assert.equal(fs.existsSync(store.filePath), false);
+
+    // First valid write
+    assert.equal(
+      store.upsert({
+        sessionId: "s1",
+        terminalId: "t1",
+        isSubagent: false,
+        parentAddress: null,
+        role: null,
+        cwd: parentCwd,
+        sessionName: "Main Run",
+        provider: "google-vertex",
+        modelId: "gemini-helium",
+        tierId: "plan",
+        turns: 2,
+        tokens: 5000,
+        cost: 0.12,
+        cacheHitPct: 88,
+        now: 2000,
+        bootStartedAt: 1000,
+      }),
+      true,
+    );
+
+    // Identical signature skips disk write
+    assert.equal(
+      store.upsert({
+        sessionId: "s1",
+        terminalId: "t1",
+        isSubagent: false,
+        parentAddress: null,
+        role: null,
+        cwd: parentCwd,
+        sessionName: "Main Run",
+        provider: "google-vertex",
+        modelId: "gemini-helium",
+        tierId: "plan",
+        turns: 2,
+        tokens: 5000,
+        cost: 0.12,
+        cacheHitPct: 88,
+        now: 3000,
+        bootStartedAt: 2500,
+      }),
+      false,
+    );
+
+    // Updated cost keeps earliest startedAt
+    assert.equal(
+      store.upsert({
+        sessionId: "s1",
+        terminalId: "t1",
+        isSubagent: false,
+        parentAddress: null,
+        role: null,
+        cwd: parentCwd,
+        sessionName: "Main Run",
+        provider: "google-vertex",
+        modelId: "gemini-helium",
+        tierId: "plan",
+        turns: 3,
+        tokens: 8000,
+        cost: 0.25,
+        cacheHitPct: 91,
+        now: 4000,
+        bootStartedAt: 3500,
+      }),
+      true,
+    );
+    const doc1 = store.readDocument();
+    assert.equal(doc1.entries.length, 1);
+    assert.equal(doc1.entries[0].startedAt, 1000);
+    assert.equal(doc1.entries[0].updatedAt, 4000);
+    assert.equal(doc1.entries[0].cost, 0.25);
+
+    // Cap at MAX_COST_LEDGER_ENTRIES (400)
+    for (let i = 0; i < MAX_COST_LEDGER_ENTRIES + 15; i++) {
+      store.upsert({
+        sessionId: `cap-${i}`,
+        terminalId: "t9",
+        isSubagent: false,
+        parentAddress: null,
+        role: null,
+        cwd: parentCwd,
+        sessionName: null,
+        provider: "p",
+        modelId: "m",
+        tierId: null,
+        turns: 1,
+        tokens: 100,
+        cost: 0.01,
+        cacheHitPct: null,
+        now: 10_000 + i,
+      });
+    }
+    const docCap = store.readDocument();
+    assert.equal(docCap.entries.length, MAX_COST_LEDGER_ENTRIES);
+    assert.equal(docCap.entries[0].sessionId, `cap-${MAX_COST_LEDGER_ENTRIES + 14}`);
+  });
+
+  await test("cleanupStaleTelemetryFiles preserves cost-ledger.json and cost-ledger.lock", () => {
+    const cleanDir = path.join(tmpRoot, "cleanup-ledger-keep");
+    fs.mkdirSync(cleanDir, { recursive: true });
+    const ledgerPath = path.join(cleanDir, "cost-ledger.json");
+    const lockPath = path.join(cleanDir, "cost-ledger.lock");
+    const deadPath = path.join(cleanDir, "dead999.json");
+    fs.writeFileSync(ledgerPath, JSON.stringify({ version: 1, updatedAt: 1, entries: [] }), "utf8");
+    fs.writeFileSync(lockPath, "99999:1", "utf8");
+    fs.writeFileSync(deadPath, JSON.stringify({ version: 1, pid: 999999, exited: true }), "utf8");
+    const oldTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    fs.utimesSync(ledgerPath, oldTime, oldTime);
+    fs.utimesSync(lockPath, oldTime, oldTime);
+    fs.utimesSync(deadPath, oldTime, oldTime);
+
+    cleanupStaleTelemetryFiles(cleanDir, "keepme");
+    assert.equal(fs.existsSync(ledgerPath), true, "cost-ledger.json must not be deleted");
+    assert.equal(fs.existsSync(lockPath), true, "cost-ledger.lock must not be deleted");
+    assert.equal(fs.existsSync(deadPath), false, "dead telemetry json should be cleaned");
+  });
+
+  await test("CostLedgerStore does not overwrite corrupt ledger JSON on upsert", () => {
+    const corruptDir = path.join(tmpRoot, "ledger-corrupt");
+    fs.mkdirSync(corruptDir, { recursive: true });
+    const ledgerPath = path.join(corruptDir, "cost-ledger.json");
+    const corruptContent = "{not valid json";
+    fs.writeFileSync(ledgerPath, corruptContent, "utf8");
+
+    const store = new CostLedgerStore(corruptDir, 1000);
+    assert.equal(store.readDocument(), null);
+    assert.equal(
+      store.upsert({
+        sessionId: "s-new",
+        terminalId: "t1",
+        isSubagent: false,
+        parentAddress: null,
+        role: null,
+        cwd: parentCwd,
+        sessionName: "New Run",
+        provider: "p",
+        modelId: "m",
+        tierId: "fast",
+        turns: 1,
+        tokens: 500,
+        cost: 0.05,
+        cacheHitPct: 50,
+        now: 2000,
+      }),
+      false,
+    );
+    assert.equal(fs.readFileSync(ledgerPath, "utf8"), corruptContent);
+  });
+
+  await test("parseBridgeCommand strips ANSI and control chars from quote_to_main", () => {
+    const cmd = parseBridgeCommand(
+      JSON.stringify({
+        id: "q1",
+        type: "quote_to_main",
+        text: "\x1b[32mhello\x1b[0m\x07\n\tworld",
+        sourceLabel: "impl\x07",
+      }),
+    );
+    assert.equal(cmd?.type, "quote_to_main");
+    assert.equal(cmd?.text, "hello\n\tworld");
+    assert.equal(cmd?.sourceLabel, "impl");
   });
 
   console.log(results.join("\n"));

@@ -15,6 +15,11 @@
       "title": "Pi Deck: Cycle Theme (Platinum / Vermilion)",
       "command": "pi-deck.theme",
       "words": "pi deck theme platinum vermilion color dark"
+    },
+    {
+      "title": "Pi Deck: Open Cost Ledger",
+      "command": "pi-deck.ledger",
+      "words": "pi deck cost ledger burn tokens cache history"
     }
   ]
 }

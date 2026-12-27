@@ -25,6 +25,7 @@ import {
   openOverlay,
   closeOverlay,
   nextCommand,
+  setWindowTitle,
   checking,
 } from "herdr";
 import {
@@ -66,6 +67,9 @@ import {
   DEFAULT_DECK_TITLE,
   resolveDeckTitle,
   splitDeckTitleSegments,
+  computeDeckWindowTitle,
+  detectDeckNotificationEvents,
+  summarizeCostLedger,
 } from "./deck_model.js";
 
 const FOLDS_STORAGE_KEY = "pi-deck.folds";
@@ -1196,6 +1200,8 @@ export default class PiDeck extends View {
       this.modalWatching = false;
       this.copiedReport = false;
       this.copiedReportTask = null;
+      this.quotedReport = false;
+      this.quotedReportTask = null;
       this.modalConfirmKill = false;
       this.modalConfirmKillTask = null;
       this.modalFocus = cx.focus_handle();
@@ -1318,6 +1324,88 @@ export default class PiDeck extends View {
       return;
     }
 
+    if (this.modal === "command") {
+      this.commandName = String(props()?.command ?? "");
+      this.commandHint = props()?.argumentHint ? String(props().argumentHint) : "";
+      this.commandDesc = props()?.description ? String(props().description) : "";
+      this.commandScope = props()?.scope === "project" ? "project" : "global";
+      this.commandTargetId = props()?.targetId ?? null;
+      this.commandArgs = "";
+      this.commandFocused = true;
+      this.modalSubmitting = false;
+      this.modalFocus = cx.focus_handle();
+      if (!checking()) {
+        this.commandInput = InputState.new({
+          value: "",
+          placeholder: this.commandHint || "optional arguments...",
+        });
+        this.commandInput.on("change", (_e, cx) => {
+          this.commandArgs = this.commandInput?.value() ?? "";
+          cx.notify();
+        });
+        this.commandInput.on("submit", (_e, cx) => this.submitCommandModal("send", cx));
+        this.commandInput.on("focus", (_e, cx) => {
+          this.commandFocused = true;
+          cx.notify();
+        });
+        this.commandInput.on("blur", (_e, cx) => {
+          this.commandFocused = false;
+          cx.notify();
+        });
+        this.commandInput.focus();
+        this.commandFocusTask = cx.timer.after(80, () => {
+          if (!this.closed) this.commandInput?.focus();
+        });
+      }
+      return;
+    }
+
+    if (this.modal === "dispatch") {
+      this.dispatchRoleId = String(props()?.roleId ?? "worker");
+      this.dispatchTargetId = props()?.targetId ?? null;
+      this.dispatchTask = "";
+      this.dispatchFocused = true;
+      this.modalSubmitting = false;
+      this.modalFocus = cx.focus_handle();
+      if (!checking()) {
+        this.dispatchInput = InputState.new({
+          value: "",
+          placeholder: `Describe task for ${this.dispatchRoleId}...`,
+        });
+        this.dispatchInput.on("change", (_e, cx) => {
+          this.dispatchTask = this.dispatchInput?.value() ?? "";
+          cx.notify();
+        });
+        this.dispatchInput.on("submit", (_e, cx) => this.submitDispatchModal("send", cx));
+        this.dispatchInput.on("focus", (_e, cx) => {
+          this.dispatchFocused = true;
+          cx.notify();
+        });
+        this.dispatchInput.on("blur", (_e, cx) => {
+          this.dispatchFocused = false;
+          cx.notify();
+        });
+        this.dispatchInput.focus();
+        this.dispatchFocusTask = cx.timer.after(80, () => {
+          if (!this.closed) this.dispatchInput?.focus();
+        });
+      }
+      return;
+    }
+
+    if (this.modal === "ledger") {
+      this.ledgerRange = "7d";
+      this.ledgerEntries = [];
+      this.ledgerLiveEntries = Array.isArray(props()?.liveEntries) ? props().liveEntries : [];
+      this.ledgerLoading = false;
+      this.modalFocus = cx.focus_handle();
+      this.modalFocus.focus();
+      if (!checking()) {
+        this.refreshLedgerModal(cx);
+      }
+      return;
+    }
+
     // Main panel / floating window state
     this.folds = loadFolds();
     this.agentChanged = loadAgentChanged();
@@ -1354,6 +1442,8 @@ export default class PiDeck extends View {
     this.queuedTierCmd = null;
     this.cleaningWorkers = false;
     this.archiveShowAll = false;
+    this.prevNotifySnap = null;
+    this.lastWindowTitle = null;
 
     // Inline diff state
     this.selectedDiffKey = null;
@@ -1394,6 +1484,8 @@ export default class PiDeck extends View {
           this.openTitleModal();
         } else if (cmd === "theme") {
           this.cycleTheme(cx);
+        } else if (cmd === "ledger") {
+          this.openLedgerModal();
         }
         cx.notify();
       }
@@ -1427,12 +1519,30 @@ export default class PiDeck extends View {
     this.modalTickTask = null;
     this.copiedReportTask?.cancel();
     this.copiedReportTask = null;
+    this.quotedReportTask?.cancel();
+    this.quotedReportTask = null;
     this.modalConfirmKillTask?.cancel();
     this.modalConfirmKillTask = null;
     this.titleFocusTask?.cancel();
     this.titleFocusTask = null;
     this.titleInput?.release();
     this.titleInput = null;
+    this.commandFocusTask?.cancel();
+    this.commandFocusTask = null;
+    this.commandInput?.release();
+    this.commandInput = null;
+    this.dispatchFocusTask?.cancel();
+    this.dispatchFocusTask = null;
+    this.dispatchInput?.release();
+    this.dispatchInput = null;
+    if (!checking() && !this.modal && this.lastWindowTitle !== null) {
+      try {
+        setWindowTitle(null);
+      } catch {
+        // Ignore title reset errors
+      }
+      this.lastWindowTitle = null;
+    }
   }
 
   applyPendingPins(list) {
@@ -1516,34 +1626,68 @@ export default class PiDeck extends View {
     cx.notify();
   }
 
+  sendBridgeCommand(
+    targetId,
+    cmdBody,
+    cx,
+    errorTitle = "Command failed",
+    onFinally = null,
+    onSuccess = null,
+  ) {
+    if (!targetId || !cmdBody) {
+      if (typeof onFinally === "function") onFinally();
+      return;
+    }
+    const cmdPath = `${telemetryDir()}/${safeTerminalFileId(targetId)}.cmd.json`;
+    const payload = JSON.stringify({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ...cmdBody,
+    });
+    cx.spawn(async (cx) => {
+      let succeeded = false;
+      try {
+        let lastErr = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const prev = await readTextFile(cmdPath);
+            await writeTextFile(cmdPath, payload, prev);
+            lastErr = null;
+            break;
+          } catch (e) {
+            lastErr = e;
+            if (attempt < 2) await cx.sleep(30);
+          }
+        }
+        if (lastErr) throw lastErr;
+        succeeded = true;
+      } catch (e) {
+        if (errorTitle) {
+          notify({
+            title: errorTitle,
+            body: String(e?.message ?? e),
+            level: "error",
+          });
+        }
+      } finally {
+        if (succeeded && typeof onSuccess === "function") onSuccess();
+        if (typeof onFinally === "function") onFinally();
+        if (!this.closed) cx.notify();
+      }
+    });
+  }
+
   cycleTheme(cx) {
     const curAccent = String(theme()?.accent || "").toLowerCase();
     const isVermilion = curAccent === "#df6848" || curAccent === "#e56b4e";
     const nextTheme = isVermilion ? "grays-platinum" : "grays-vermilion";
     run("app.theme", { name: nextTheme });
-    const targetId = this.targetId;
-    if (targetId) {
-      const cmdPath = `${telemetryDir()}/${safeTerminalFileId(targetId)}.cmd.json`;
-      const payload = JSON.stringify({
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        type: "set_theme",
-        theme: nextTheme,
-      });
-      cx.spawn(async (cx) => {
-        try {
-          for (let attempt = 0; attempt < 3; attempt++) {
-            try {
-              const prev = await readTextFile(cmdPath);
-              await writeTextFile(cmdPath, payload, prev);
-              break;
-            } catch {
-              if (attempt < 2) await cx.sleep(30);
-            }
-          }
-        } catch {
-          // Ignore if target bridge is unavailable
-        }
-      });
+    if (this.targetId) {
+      this.sendBridgeCommand(
+        this.targetId,
+        { type: "set_theme", theme: nextTheme },
+        cx,
+        null,
+      );
     }
     cx.notify();
   }
@@ -2109,6 +2253,84 @@ export default class PiDeck extends View {
           orchestratorId: resolved.targetId,
           workers: mergedWorkers,
         });
+
+        // 2.3 Long-turn/worker notifications & dynamic OS window title (main panel only)
+        if (!this.modal && !props()?.overlay && !checking()) {
+          const projectName = targetTel?.cwd ? formatPathTail(targetTel.cwd, 1).name : null;
+          const workerStates = {};
+          const workerMeta = {};
+          let liveWorkerCount = 0;
+          let blockedCount = 0;
+          for (const w of mergedWorkers) {
+            const key = w.address || w.id;
+            if (key) {
+              workerStates[key] = w.status;
+              workerMeta[key] = {
+                address: w.address || null,
+                role: w.role || "worker",
+                summary: w.taskPreview || w.reportText || "",
+              };
+            }
+            if (w.status === "working" || w.status === "blocked") liveWorkerCount += 1;
+            if (w.status === "blocked") blockedCount += 1;
+          }
+          const nextNotifySnap = targetTel
+            ? {
+                terminalId: resolved.targetId,
+                project: projectName,
+                status: targetTel.status || "idle",
+                turnStartedAt: targetTel.cockpit?.turnStartedAt ?? null,
+                workingSince: this.prevNotifySnap?.terminalId === resolved.targetId && targetTel.status === "working"
+                  ? (this.prevNotifySnap?.workingSince ?? Date.now())
+                  : (targetTel.status === "working" ? Date.now() : null),
+                workerStates,
+                workerMeta,
+              }
+            : null;
+          const events = detectDeckNotificationEvents(this.prevNotifySnap, nextNotifySnap, Date.now());
+          const winActive = window()?.active !== false;
+          const focusedTerm =
+            ctxData.focused?.terminal ||
+            ctxData.panes.find((p) => p.focused)?.terminal ||
+            null;
+          for (const ev of events) {
+            if (ev.kind === "turn_done") {
+              if (!winActive || focusedTerm !== ev.terminalId) {
+                notify({
+                  title: `${ev.project || ev.terminalId || "Pi"} · Turn Complete`,
+                  body: `Completed in ${formatDuration(ev.durationMs)}`,
+                  level: "success",
+                  action: ev.terminalId ? { name: "agent.focus", args: { terminal: ev.terminalId } } : undefined,
+                });
+              }
+            } else if (ev.kind === "worker_alert") {
+              const roleLabel = String(ev.role || "worker").toUpperCase();
+              const focusAddr = ev.workerAddress || ev.terminalId;
+              notify({
+                title: `${roleLabel} · ${String(ev.status).toUpperCase()}`,
+                body: ev.summary ? String(ev.summary).slice(0, 120) : (ev.workerAddress || "Check worker status"),
+                level: ev.status === "blocked" ? "warning" : "error",
+                action: focusAddr ? { name: "agent.focus", args: { terminal: focusAddr } } : undefined,
+              });
+            }
+          }
+          this.prevNotifySnap = nextNotifySnap;
+
+          const nextTitle = computeDeckWindowTitle({
+            project: projectName,
+            mainWorking: targetTel?.status === "working",
+            liveWorkerCount,
+            blockedCount,
+          });
+          if (nextTitle !== this.lastWindowTitle) {
+            try {
+              setWindowTitle(nextTitle);
+            } catch {
+              // Ignore title errors
+            }
+            this.lastWindowTitle = nextTitle;
+          }
+        }
         if (this.selectedDiffKey && mergedTouched.files.length > 0) {
           const detailIds = this.collectDiffDetailTargets(mergedTouched.files);
           const details = (
@@ -2193,40 +2415,16 @@ export default class PiDeck extends View {
     if (this.tierBusyCmd) return;
     this.queuedTierCmd = null;
     this.tierBusyCmd = cmdName;
-    const cmdPath = `${telemetryDir()}/${safeTerminalFileId(this.targetId)}.cmd.json`;
-    const payload = JSON.stringify({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      type: "select_tier",
-      cmdName,
-    });
     cx.notify();
-
-    cx.spawn(async (cx) => {
-      try {
-        let lastErr = null;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            const prev = await readTextFile(cmdPath);
-            await writeTextFile(cmdPath, payload, prev);
-            lastErr = null;
-            break;
-          } catch (e) {
-            lastErr = e;
-            if (attempt < 2) await cx.sleep(30);
-          }
-        }
-        if (lastErr) throw lastErr;
-      } catch (e) {
-        notify({
-          title: "Tier switch failed",
-          body: String(e?.message ?? e),
-          level: "error",
-        });
-      } finally {
+    this.sendBridgeCommand(
+      this.targetId,
+      { type: "select_tier", cmdName },
+      cx,
+      "Tier switch failed",
+      () => {
         this.tierBusyCmd = null;
-        if (!this.closed) cx.notify();
-      }
-    });
+      },
+    );
   }
 
   killWorker(addr, cx) {
@@ -2491,6 +2689,9 @@ export default class PiDeck extends View {
     this.copiedReport = false;
     this.copiedReportTask?.cancel();
     this.copiedReportTask = null;
+    this.quotedReport = false;
+    this.quotedReportTask?.cancel();
+    this.quotedReportTask = null;
     this.workerFilesData = collectWorkerFiles({
       worker: this.worker,
       subTelemetry: this.modalSubTelemetry,
@@ -2556,6 +2757,32 @@ export default class PiDeck extends View {
     this.copiedReportTask = cx.timer.after(1800, (cx) => {
       if (!this.closed) {
         this.copiedReport = false;
+        cx.notify();
+      }
+    });
+    cx.notify();
+  }
+
+  quoteModalReport(worker, cx) {
+    if (!worker?.reportText || !this.orchestratorId) return;
+    const roleLabel = String(worker.role || "worker").toUpperCase();
+    const addrLabel = worker.address ? ` ${worker.address}` : "";
+    const sourceLabel = `${roleLabel}${addrLabel} REPORT`;
+    this.sendBridgeCommand(
+      this.orchestratorId,
+      {
+        type: "quote_to_main",
+        text: String(worker.reportText),
+        sourceLabel,
+      },
+      cx,
+      "Quote to Main failed",
+    );
+    this.quotedReport = true;
+    this.quotedReportTask?.cancel();
+    this.quotedReportTask = cx.timer.after(1800, (cx) => {
+      if (!this.closed) {
+        this.quotedReport = false;
         cx.notify();
       }
     });
@@ -3377,14 +3604,51 @@ export default class PiDeck extends View {
           )
           .child(div().flex_1())
           .when(this.workerTab === "report" && Boolean(w.reportText), (e) =>
-            e.child(
-              actionBtn(
-                "dw-copy-report",
-                this.copiedReport ? "Copied ✓" : "Copy",
-                false,
-                (_e, cx) => this.copyModalReport(w.reportText, cx),
+            e
+              .when(Boolean(this.orchestratorId), (q) =>
+                q.child(
+                  div()
+                    .id("dw-quote-report")
+                    .relative()
+                    .h(22)
+                    .px(9)
+                    .font_family(monoFont())
+                    .text_size(9.5)
+                    .font_bold()
+                    .text_color(this.quotedReport ? t.ansi2 : t.foreground)
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover((s) => s.bg(withAlpha(t.accent, "22")).text_color(t.foreground))
+                    .child(
+                      renderChamferFrame({
+                        cutX: 10,
+                        cutY: 26,
+                        fillFrom: this.quotedReport
+                          ? withAlpha(t.ansi2, "24")
+                          : withAlpha(t.accent, "32"),
+                        fillTo: withAlpha(t.surface, "cc"),
+                        borderCol: this.quotedReport ? t.ansi2 : t.accent,
+                        accentCol: this.quotedReport ? t.ansi2 : t.accent,
+                      }),
+                    )
+                    .on_click((_e, cx) => this.quoteModalReport(w, cx))
+                    .child(
+                      div()
+                        .relative()
+                        .child(this.quotedReport ? "Quoted ✓" : "Quote to Main"),
+                    ),
+                ),
+              )
+              .child(
+                actionBtn(
+                  "dw-copy-report",
+                  this.copiedReport ? "Copied ✓" : "Copy",
+                  false,
+                  (_e, cx) => this.copyModalReport(w.reportText, cx),
+                ),
               ),
-            ),
           )
           .when(this.workerTab === "task" && Boolean(w.taskFile), (e) =>
             e.child(
@@ -4114,6 +4378,7 @@ export default class PiDeck extends View {
 
     const hairline = withAlpha(t.border, "77");
     const hudCell = ({
+      id = null,
       label,
       num,
       unit = "",
@@ -4123,8 +4388,10 @@ export default class PiDeck extends View {
       badge = null,
       tooltipText = "",
       liveDot = false,
+      onClick = null,
     }) =>
       v_flex()
+        .when(Boolean(id), (el) => el.id(id))
         .flex_1()
         .min_w(0)
         .px(7)
@@ -4132,6 +4399,13 @@ export default class PiDeck extends View {
         .pb(3.5)
         .gap(1.5)
         .when(Boolean(tooltipText), (el) => el.tooltip(tooltipText))
+        .when(typeof onClick === "function", (el) =>
+          el
+            .cursor_pointer()
+            .hover((s) => s.bg(withAlpha(t.accent, "12")))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click(onClick),
+        )
         .child(
           h_flex()
             .w_full()
@@ -4466,6 +4740,7 @@ export default class PiDeck extends View {
                           .child(div().w(1).flex_none().bg(hairline))
                           .child(
                             hudCell({
+                              id: "deck-burn-ledger",
                               label: "BURN",
                               num: totalCostText || "—",
                               unit: subCostText ? "Σ" : "",
@@ -4473,7 +4748,10 @@ export default class PiDeck extends View {
                               barPct: burnFill,
                               barColor: subCostText ? t.ansi5 : t.accent,
                               badge: subCostText || null,
-                              tooltipText: costTooltip || "Session cost",
+                              tooltipText: costTooltip
+                                ? `${costTooltip} · Click to open Cost Ledger`
+                                : "Session cost · Click to open Cost Ledger",
+                              onClick: () => this.openLedgerModal(),
                             }),
                           ),
                       ),
@@ -4736,7 +5014,92 @@ export default class PiDeck extends View {
                   ),
                 ),
             ),
+          )
+          // Row 7 (conditional): Prompt Shortcut Launch Bar
+          .when(Array.isArray(tel.promptBar) && tel.promptBar.length > 0, (e) =>
+            e.child(this.renderPromptBar(tel.promptBar, t)),
           ),
+      );
+  }
+
+  renderPromptBar(promptBar, t) {
+    if (!Array.isArray(promptBar) || promptBar.length === 0) return null;
+    return h_flex()
+      .w_full()
+      .gap(4)
+      .flex_wrap()
+      .children(
+        promptBar.map((item) => {
+          const isProject = item.scope === "project";
+          const hasHint = Boolean(item.argumentHint);
+          const tip = [
+            item.description,
+            hasHint ? `Args: ${item.argumentHint}` : "Click to run · Right-click to draft",
+            isProject ? "Project prompt" : "Global prompt",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          return div()
+            .id(`deck-prompt-${item.name}`)
+            .relative()
+            .flex_none()
+            .h(20)
+            .px(6)
+            .font_family(monoFont())
+            .text_size(8.5)
+            .font_semibold()
+            .text_color(isProject ? t.foreground : t.muted)
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .hover((s) => s.bg(withAlpha(t.accent, "18")).text_color(t.foreground))
+            .tooltip(tip)
+            .child(
+              renderChamferFrame({
+                cutX: 6,
+                cutY: 22,
+                fillFrom: isProject ? withAlpha(t.raised, "ee") : withAlpha(t.background, "cc"),
+                borderCol: isProject ? withAlpha(t.accent, "66") : withAlpha(t.border, "99"),
+                accentCol: isProject ? withAlpha(t.accent, "88") : null,
+                leftRailCol: isProject ? t.accent : null,
+              }),
+            )
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_mouse_down("right", (_e, cx) => {
+              cx.stop_propagation();
+              this.openCommandModal(item, this.targetId);
+            })
+            .on_click((_e, cx) => {
+              if (hasHint) {
+                this.openCommandModal(item, this.targetId);
+              } else {
+                this.sendBridgeCommand(
+                  this.targetId,
+                  { type: "run_slash", command: item.name, mode: "send" },
+                  cx,
+                  `/${item.name} failed`,
+                );
+              }
+            })
+            .child(
+              div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(3)
+                .child(
+                  div()
+                    .text_color(isProject ? t.accent : t.dim)
+                    .child("▸"),
+                )
+                .child(
+                  div().child(
+                    `/${String(item.name).toUpperCase()}${hasHint ? "…" : ""}`,
+                  ),
+                ),
+            );
+        }),
       );
   }
 
@@ -4755,12 +5118,17 @@ export default class PiDeck extends View {
       const callsign = String(rv.short || roleId).toUpperCase();
 
       return h_flex()
+        .id(`deck-role-bay-${roleId}`)
         .relative()
         .flex_1()
         .min_w(0)
         .h(27)
         .overflow_hidden()
-        .tooltip(`Autonomous unit bay armed: ${roleId}`)
+        .cursor_pointer()
+        .hover((s) => s.bg(withAlpha(dotCol, "18")))
+        .tooltip(`Click to dispatch task to ${roleId}`)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click(() => this.openRoleDispatchModal(roleId, this.targetId))
         .child(
           renderChamferFrame({
             cutX: 6,
@@ -4808,7 +5176,7 @@ export default class PiDeck extends View {
                 .text_size(7)
                 .font_bold()
                 .text_color(t.dim)
-                .child("ARMED"),
+                .child("DISPATCH ▸"),
             )
             .child(div().size(4).flex_none().bg(dotCol)),
         );
@@ -6545,11 +6913,942 @@ export default class PiDeck extends View {
       );
   }
 
+  openCommandModal(item, targetId) {
+    if (!item?.name) return;
+    openOverlay({
+      mod: "pi-deck",
+      kind: "dialog",
+      width: 440,
+      height: 224,
+      props: {
+        modal: "command",
+        command: item.name,
+        description: item.description || "",
+        argumentHint: item.argumentHint || "",
+        scope: item.scope || "global",
+        targetId: targetId || this.targetId || null,
+      },
+    });
+  }
+
+  submitCommandModal(mode = "send", cx) {
+    if (this.modalSubmitting) return;
+    if (!this.commandName || !this.commandTargetId) {
+      const id = props()?.overlay;
+      if (id) closeOverlay(id);
+      return;
+    }
+    const args = String(this.commandArgs ?? "").trim();
+    const cmdBody = {
+      type: "run_slash",
+      command: this.commandName,
+      mode: mode === "draft" ? "draft" : "send",
+      ...(args ? { args } : {}),
+    };
+    this.modalSubmitting = true;
+    this.sendBridgeCommand(
+      this.commandTargetId,
+      cmdBody,
+      cx,
+      `/${this.commandName} failed`,
+      () => {
+        this.modalSubmitting = false;
+      },
+      () => {
+        const id = props()?.overlay;
+        if (id) closeOverlay(id);
+      },
+    );
+  }
+
+  renderCommandModal(t) {
+    const close = () => {
+      const id = props()?.overlay;
+      if (id) closeOverlay(id);
+    };
+    const isProject = this.commandScope === "project";
+    const actionBtn = (id, label, primary, onClick) =>
+      div()
+        .id(id)
+        .relative()
+        .h(26)
+        .px(11)
+        .font_family(monoFont())
+        .text_size(9.5)
+        .font_bold()
+        .text_color(primary ? t.foreground : t.muted)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .hover((s) => s.bg(withAlpha(t.accent, "18")).text_color(t.foreground))
+        .child(
+          renderChamferFrame({
+            cutX: 10,
+            cutY: 26,
+            fillFrom: primary ? withAlpha(t.accent, "32") : withAlpha(t.surface, "cc"),
+            fillTo: primary ? withAlpha(t.surface, "cc") : null,
+            borderCol: primary ? t.accent : withAlpha(t.border, "99"),
+            accentCol: primary ? t.accent : null,
+          }),
+        )
+        .on_click(onClick)
+        .child(div().relative().child(label));
+
+    return v_flex()
+      .id("deck-command-modal")
+      .track_focus(this.modalFocus)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          close();
+          cx.stop_propagation();
+        }
+      })
+      .relative()
+      .size_full()
+      .p(16)
+      .gap(10)
+      .bg(t.background)
+      .text_color(t.foreground)
+      .overflow_hidden()
+      .child(
+        renderChamferFrame({
+          cutX: 3.5,
+          cutY: 7,
+          fillFrom: withAlpha(t.accent, "16"),
+          fillTo: withAlpha(t.surface, "f4"),
+          borderCol: withAlpha(t.accent, "66"),
+          accentCol: t.accent,
+          leftRailCol: t.accent,
+        }),
+      )
+      .child(
+        h_flex()
+          .relative()
+          .items_center()
+          .justify_between()
+          .child(
+            h_flex()
+              .gap(5)
+              .items_center()
+              .font_family(monoFont())
+              .child(div().text_size(10).text_color(t.accent).child("▸"))
+              .child(
+                div()
+                  .text_size(10.5)
+                  .font_bold()
+                  .text_color(t.foreground)
+                  .child(`EXECUTE // /${String(this.commandName).toUpperCase()}`),
+              )
+              .child(
+                div()
+                  .px(4)
+                  .py(0.5)
+                  .bg(isProject ? withAlpha(t.accent, "22") : withAlpha(t.raised, "cc"))
+                  .text_size(7.5)
+                  .font_bold()
+                  .text_color(isProject ? t.accent : t.dim)
+                  .child(isProject ? "PROJECT" : "GLOBAL"),
+              ),
+          )
+          .child(
+            div()
+              .font_family(monoFont())
+              .text_size(8.5)
+              .text_color(t.dim)
+              .child("ESC"),
+          ),
+      )
+      .child(
+        div()
+          .relative()
+          .font_family(monoFont())
+          .text_size(9)
+          .text_color(t.muted)
+          .truncate()
+          .child(this.commandDesc || "Enter optional arguments and execute or save to draft."),
+      )
+      .when(Boolean(this.commandInput), (el) =>
+        el.child(
+          div()
+            .relative()
+            .w_full()
+            .child(
+              Input.new(this.commandInput)
+                .h(32)
+                .px(9)
+                .border_1()
+                .border_color(this.commandFocused ? t.accent : withAlpha(t.border, "aa"))
+                .bg(withAlpha(t.background, "ee"))
+                .font_family(monoFont())
+                .text_size(11.5)
+                .text_color(t.foreground),
+            ),
+        ),
+      )
+      .child(
+        div()
+          .relative()
+          .font_family(monoFont())
+          .text_size(8.5)
+          .text_color(t.dim)
+          .child(`PREVIEW: /${this.commandName}${this.commandArgs?.trim() ? ` ${this.commandArgs.trim()}` : ""}`),
+      )
+      .child(div().flex_1())
+      .child(
+        h_flex()
+          .relative()
+          .w_full()
+          .items_center()
+          .justify_between()
+          .child(
+            actionBtn("deck-cmd-draft", "TO DRAFT", false, (_e, cx) =>
+              this.submitCommandModal("draft", cx),
+            ),
+          )
+          .child(
+            h_flex()
+              .gap(6)
+              .items_center()
+              .child(actionBtn("deck-cmd-cancel", "CANCEL", false, close))
+              .child(
+                actionBtn("deck-cmd-exec", "EXECUTE", true, (_e, cx) =>
+                  this.submitCommandModal("send", cx),
+                ),
+              ),
+          ),
+      );
+  }
+
+  openRoleDispatchModal(roleId, targetId) {
+    if (!roleId) return;
+    openOverlay({
+      mod: "pi-deck",
+      kind: "dialog",
+      width: 480,
+      height: 246,
+      props: {
+        modal: "dispatch",
+        roleId,
+        targetId: targetId || this.targetId || null,
+      },
+    });
+  }
+
+  submitDispatchModal(mode = "send", cx) {
+    if (this.modalSubmitting) return;
+    const task = String(this.dispatchTask ?? "").trim();
+    if (!task) {
+      notify({
+        title: "Task required",
+        body: "Please enter a task description before dispatching.",
+        level: "warning",
+      });
+      return;
+    }
+    if (!this.dispatchTargetId || !this.dispatchRoleId) {
+      const id = props()?.overlay;
+      if (id) closeOverlay(id);
+      return;
+    }
+    this.modalSubmitting = true;
+    this.sendBridgeCommand(
+      this.dispatchTargetId,
+      {
+        type: "dispatch_role",
+        roleId: this.dispatchRoleId,
+        task,
+        mode: mode === "draft" ? "draft" : "send",
+      },
+      cx,
+      `Dispatch ${this.dispatchRoleId} failed`,
+      () => {
+        this.modalSubmitting = false;
+      },
+      () => {
+        const id = props()?.overlay;
+        if (id) closeOverlay(id);
+      },
+    );
+  }
+
+  renderDispatchModal(t) {
+    const close = () => {
+      const id = props()?.overlay;
+      if (id) closeOverlay(id);
+    };
+    const rv = roleVisual(this.dispatchRoleId);
+    const roleCol = t[rv.colorKey] ?? t.accent;
+    const actionBtn = (id, label, primary, onClick) =>
+      div()
+        .id(id)
+        .relative()
+        .h(26)
+        .px(11)
+        .font_family(monoFont())
+        .text_size(9.5)
+        .font_bold()
+        .text_color(primary ? t.foreground : t.muted)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .cursor_pointer()
+        .hover((s) => s.bg(withAlpha(roleCol, "18")).text_color(t.foreground))
+        .child(
+          renderChamferFrame({
+            cutX: 10,
+            cutY: 26,
+            fillFrom: primary ? withAlpha(roleCol, "32") : withAlpha(t.surface, "cc"),
+            fillTo: primary ? withAlpha(t.surface, "cc") : null,
+            borderCol: primary ? roleCol : withAlpha(t.border, "99"),
+            accentCol: primary ? roleCol : null,
+          }),
+        )
+        .on_click(onClick)
+        .child(div().relative().child(label));
+
+    return v_flex()
+      .id("deck-dispatch-modal")
+      .track_focus(this.modalFocus)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          close();
+          cx.stop_propagation();
+        }
+      })
+      .relative()
+      .size_full()
+      .p(16)
+      .gap(10)
+      .bg(t.background)
+      .text_color(t.foreground)
+      .overflow_hidden()
+      .child(
+        renderChamferFrame({
+          cutX: 3.5,
+          cutY: 7,
+          fillFrom: withAlpha(roleCol, "16"),
+          fillTo: withAlpha(t.surface, "f4"),
+          borderCol: withAlpha(roleCol, "66"),
+          accentCol: roleCol,
+          leftRailCol: roleCol,
+        }),
+      )
+      .child(
+        h_flex()
+          .relative()
+          .items_center()
+          .justify_between()
+          .child(
+            h_flex()
+              .gap(5)
+              .items_center()
+              .font_family(monoFont())
+              .child(div().text_size(10).text_color(roleCol).child(rv.glyph || "◈"))
+              .child(
+                div()
+                  .text_size(10.5)
+                  .font_bold()
+                  .text_color(t.foreground)
+                  .child(`DISPATCH // ${String(this.dispatchRoleId).toUpperCase()}`),
+              ),
+          )
+          .child(
+            div()
+              .font_family(monoFont())
+              .text_size(8.5)
+              .text_color(t.dim)
+              .child("ENTER · SEND  /  ESC"),
+          ),
+      )
+      .child(
+        div()
+          .relative()
+          .font_family(monoFont())
+          .text_size(8.5)
+          .text_color(t.muted)
+          .child(`Sends a herdr_dispatch request for "${this.dispatchRoleId}" (wait: true) to the main orchestrator.`),
+      )
+      .when(Boolean(this.dispatchInput), (el) =>
+        el.child(
+          div()
+            .relative()
+            .w_full()
+            .child(
+              Input.new(this.dispatchInput)
+                .h(34)
+                .px(9)
+                .border_1()
+                .border_color(this.dispatchFocused ? roleCol : withAlpha(t.border, "aa"))
+                .bg(withAlpha(t.background, "ee"))
+                .font_family(monoFont())
+                .text_size(11.5)
+                .text_color(t.foreground),
+            ),
+        ),
+      )
+      .child(div().flex_1())
+      .child(
+        h_flex()
+          .relative()
+          .w_full()
+          .items_center()
+          .justify_between()
+          .child(
+            actionBtn("deck-disp-draft", "TO DRAFT", false, (_e, cx) =>
+              this.submitDispatchModal("draft", cx),
+            ),
+          )
+          .child(
+            h_flex()
+              .gap(6)
+              .items_center()
+              .child(actionBtn("deck-disp-cancel", "CANCEL", false, close))
+              .child(
+                actionBtn("deck-disp-send", "DISPATCH", true, (_e, cx) =>
+                  this.submitDispatchModal("send", cx),
+                ),
+              ),
+          ),
+      );
+  }
+
+  collectLiveLedgerEntries() {
+    const entries = [];
+    const pushSnap = (tel, fallbackAddr) => {
+      if (!tel || typeof tel !== "object") return;
+      const cost =
+        typeof tel.context?.cost === "number" && Number.isFinite(tel.context.cost)
+          ? tel.context.cost
+          : 0;
+      const tokens =
+        typeof tel.context?.tokens === "number" && Number.isFinite(tel.context.tokens)
+          ? tel.context.tokens
+          : null;
+      const turns = typeof tel.turns === "number" && Number.isFinite(tel.turns) ? tel.turns : 0;
+      if (cost <= 0 && (tokens ?? 0) <= 0 && turns <= 0) return;
+
+      const isSub = Boolean(tel.isSubagent);
+      const termId = String(tel.terminalId || fallbackAddr || "term");
+      const safeTerm = safeTerminalFileId(termId);
+      const sessId = String(tel.sessionId || "").trim();
+      const updatedAt = typeof tel.updatedAt === "number" ? tel.updatedAt : Date.now();
+      const startedAt =
+        typeof tel.startedAt === "number" && Number.isFinite(tel.startedAt) && tel.startedAt > 0
+          ? tel.startedAt
+          : updatedAt;
+      const key =
+        typeof tel.ledgerKey === "string" && tel.ledgerKey.trim()
+          ? tel.ledgerKey.trim()
+          : isSub
+            ? `sub:${safeTerm}:${sessId || `${tel.pid || 0}:${startedAt}`}`
+            : `main:${sessId || `${safeTerm}:${startedAt}`}`;
+      const project = tel.cwd ? formatPathTail(tel.cwd, 1).name : "unknown";
+      const tierId = isSub
+        ? (tel.role?.tierId ?? null)
+        : (tel.tierBar?.items?.find((i) => i.active)?.tierId ?? null);
+      entries.push({
+        key,
+        sessionId: sessId,
+        terminalId: termId,
+        isSubagent: isSub,
+        parentAddress: tel.parentAddress ?? null,
+        role: isSub ? (tel.role?.roleId ?? null) : null,
+        cwd: tel.cwd || "",
+        project,
+        sessionName: tel.sessionName ?? null,
+        provider: tel.model?.provider || "",
+        modelId: tel.model?.id || "",
+        tierId,
+        startedAt,
+        updatedAt,
+        turns,
+        tokens,
+        cost,
+        cacheHitPct: tel.cockpit?.sessionCacheHitPct ?? tel.cockpit?.cacheHitPct ?? null,
+      });
+    };
+
+    for (const [addr, tel] of Object.entries(this.telemetryMap || {})) {
+      pushSnap(tel, addr);
+    }
+    for (const [addr, tel] of Object.entries(this.subTelemetryMap || {})) {
+      pushSnap(tel, addr);
+    }
+    return entries;
+  }
+
+  openLedgerModal() {
+    openOverlay({
+      mod: "pi-deck",
+      kind: "dialog",
+      width: 0.74,
+      height: 0.78,
+      props: {
+        modal: "ledger",
+        liveEntries: this.collectLiveLedgerEntries(),
+      },
+    });
+  }
+
+  refreshLedgerModal(cx) {
+    if (this.closed || this.modal !== "ledger" || checking()) return;
+    this.ledgerLoading = true;
+    cx.notify();
+    const ledgerPath = `${telemetryDir()}/cost-ledger.json`;
+    cx.spawn(async (cx) => {
+      try {
+        const raw = await readTextFile(ledgerPath);
+        if (this.closed) return;
+        const parsed = parseJsonSafe(raw);
+        this.ledgerEntries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+      } catch {
+        if (!this.closed) this.ledgerEntries = [];
+      } finally {
+        this.ledgerLoading = false;
+        if (!this.closed) cx.notify();
+      }
+    });
+  }
+
+  renderLedgerModal(t) {
+    const close = () => {
+      const id = props()?.overlay;
+      if (id) closeOverlay(id);
+    };
+    const summary = summarizeCostLedger({
+      entries: this.ledgerEntries,
+      liveEntries: this.ledgerLiveEntries,
+      range: this.ledgerRange,
+      now: Date.now(),
+    });
+    const ranges = [
+      { id: "today", label: "TODAY", key: "1" },
+      { id: "7d", label: "7D", key: "2" },
+      { id: "30d", label: "30D", key: "3" },
+      { id: "all", label: "ALL", key: "4" },
+    ];
+    const topProject = summary.byProject[0] ?? null;
+
+    const kpiCard = (label, value, sub, col) =>
+      v_flex()
+        .relative()
+        .flex_1()
+        .min_w(0)
+        .p(10)
+        .gap(3)
+        .overflow_hidden()
+        .child(
+          renderChamferFrame({
+            cutX: 5,
+            cutY: 16,
+            fillFrom: withAlpha(t.surface, "ee"),
+            fillTo: withAlpha(t.background, "cc"),
+            borderCol: withAlpha(t.border, "aa"),
+            accentCol: withAlpha(col, "88"),
+          }),
+        )
+        .child(
+          div()
+            .relative()
+            .font_family(monoFont())
+            .text_size(8)
+            .font_bold()
+            .text_color(t.dim)
+            .child(label),
+        )
+        .child(
+          div()
+            .relative()
+            .font_family(monoFont())
+            .text_size(16)
+            .font_bold()
+            .text_color(col)
+            .truncate()
+            .child(value),
+        )
+        .child(
+          div()
+            .relative()
+            .font_family(monoFont())
+            .text_size(8.5)
+            .text_color(t.muted)
+            .truncate()
+            .child(sub),
+        );
+
+    const renderBarList = (title, items, barColor) =>
+      v_flex()
+        .flex_1()
+        .min_w(0)
+        .p(10)
+        .gap(6)
+        .bg(withAlpha(t.surface, "cc"))
+        .border_1()
+        .border_color(withAlpha(t.border, "99"))
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(8.5)
+            .font_bold()
+            .text_color(t.dim)
+            .child(title),
+        )
+        .when(items.length === 0, (e) =>
+          e.child(
+            div()
+              .font_family(monoFont())
+              .text_size(9.5)
+              .text_color(t.dim)
+              .child("No entries in range."),
+          ),
+        )
+        .children(
+          items.slice(0, 6).map((item) =>
+            v_flex()
+              .w_full()
+              .gap(2)
+              .child(
+                h_flex()
+                  .w_full()
+                  .items_center()
+                  .gap(6)
+                  .font_family(monoFont())
+                  .text_size(9.5)
+                  .child(
+                    div()
+                      .flex_1()
+                      .min_w(0)
+                      .text_color(t.foreground)
+                      .truncate()
+                      .child(item.label),
+                  )
+                  .child(
+                    div()
+                      .flex_none()
+                      .text_color(t.muted)
+                      .child(formatCost(item.cost) || "$0.00"),
+                  )
+                  .child(
+                    div()
+                      .flex_none()
+                      .w(34)
+                      .text_right()
+                      .text_color(t.dim)
+                      .child(`${Math.round(item.sharePct)}%`),
+                  ),
+              )
+              .child(
+                div()
+                  .relative()
+                  .w_full()
+                  .h(3.5)
+                  .bg(withAlpha(t.raised, "ee"))
+                  .child(
+                    div()
+                      .h_full()
+                      .w(`${Math.max(item.cost > 0 ? 3 : 0, Math.round(item.sharePct))}%`)
+                      .bg(barColor),
+                  ),
+              ),
+          ),
+        );
+
+    return v_flex()
+      .id("deck-ledger-modal")
+      .track_focus(this.modalFocus)
+      .on_key_down((e, cx) => {
+        if (e.key === "escape") {
+          close();
+          cx.stop_propagation();
+        } else if (e.key === "1") {
+          this.ledgerRange = "today";
+          cx.notify();
+        } else if (e.key === "2") {
+          this.ledgerRange = "7d";
+          cx.notify();
+        } else if (e.key === "3") {
+          this.ledgerRange = "30d";
+          cx.notify();
+        } else if (e.key === "4") {
+          this.ledgerRange = "all";
+          cx.notify();
+        }
+      })
+      .size_full()
+      .p(16)
+      .gap(12)
+      .bg(t.background)
+      .text_color(t.foreground)
+      .overflow_hidden()
+      // Header
+      .child(
+        h_flex()
+          .w_full()
+          .items_center()
+          .justify_between()
+          .gap(10)
+          .child(
+            h_flex()
+              .gap(6)
+              .items_center()
+              .font_family(monoFont())
+              .child(div().text_size(11).text_color(t.accent).child("◈"))
+              .child(
+                div()
+                  .text_size(12)
+                  .font_bold()
+                  .text_color(t.foreground)
+                  .child("COST LEDGER // CROSS-SESSION BURN"),
+              ),
+          )
+          .child(
+            h_flex()
+              .gap(4)
+              .items_center()
+              .children(
+                ranges.map((r) => {
+                  const active = this.ledgerRange === r.id;
+                  return div()
+                    .id(`ledger-range-${r.id}`)
+                    .h(22)
+                    .px(8)
+                    .font_family(monoFont())
+                    .text_size(9)
+                    .font_bold()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .bg(active ? withAlpha(t.accent, "28") : withAlpha(t.surface, "cc"))
+                    .border_1()
+                    .border_color(active ? t.accent : withAlpha(t.border, "aa"))
+                    .text_color(active ? t.foreground : t.muted)
+                    .on_click((_e, cx) => {
+                      this.ledgerRange = r.id;
+                      cx.notify();
+                    })
+                    .child(r.label);
+                }),
+              )
+              .child(
+                div()
+                  .id("ledger-refresh")
+                  .h(22)
+                  .px(8)
+                  .font_family(monoFont())
+                  .text_size(9)
+                  .font_bold()
+                  .flex()
+                  .items_center()
+                  .cursor_pointer()
+                  .bg(withAlpha(t.surface, "cc"))
+                  .border_1()
+                  .border_color(withAlpha(t.border, "aa"))
+                  .text_color(t.muted)
+                  .hover((s) => s.text_color(t.foreground))
+                  .on_click((_e, cx) => this.refreshLedgerModal(cx))
+                  .child(this.ledgerLoading ? "…" : "↻"),
+              )
+              .child(
+                div()
+                  .id("ledger-close")
+                  .h(22)
+                  .px(8)
+                  .font_family(monoFont())
+                  .text_size(9)
+                  .font_bold()
+                  .flex()
+                  .items_center()
+                  .cursor_pointer()
+                  .bg(withAlpha(t.surface, "cc"))
+                  .border_1()
+                  .border_color(withAlpha(t.border, "aa"))
+                  .text_color(t.muted)
+                  .hover((s) => s.text_color(t.foreground))
+                  .on_click(close)
+                  .child("ESC"),
+              ),
+          ),
+      )
+      // KPI Row
+      .child(
+        h_flex()
+          .w_full()
+          .gap(8)
+          .child(
+            kpiCard(
+              "TOTAL BURN",
+              formatCost(summary.totalCost) || "$0.00",
+              `Main ${formatCost(summary.mainCost) || "$0.00"} · Sub ${formatCost(summary.subCost) || "$0.00"}`,
+              t.accent,
+            ),
+          )
+          .child(
+            kpiCard(
+              "AVG CACHE HIT",
+              summary.avgCacheHitPct !== null ? `${summary.avgCacheHitPct}%` : "—",
+              `${formatCompactTokens(summary.totalTokens)} total tokens`,
+              t.ansi2,
+            ),
+          )
+          .child(
+            kpiCard(
+              "SESSIONS / SUBS",
+              `${summary.mainCount} / ${summary.subCount}`,
+              `Range: ${String(summary.range).toUpperCase()}`,
+              t.ansi6 || t.accent,
+            ),
+          )
+          .child(
+            kpiCard(
+              "TOP PROJECT",
+              topProject ? topProject.label : "—",
+              topProject ? `${formatCost(topProject.cost) || "$0.00"} (${Math.round(topProject.sharePct)}%)` : "No data",
+              t.foreground,
+            ),
+          ),
+      )
+      // Middle 2-column Breakdowns
+      .child(
+        h_flex()
+          .w_full()
+          .gap(8)
+          .child(renderBarList("BY PROJECT", summary.byProject, t.accent))
+          .child(renderBarList("BY TIER / MODEL", summary.byTierOrModel, t.ansi5 || t.accent)),
+      )
+      // Bottom Recent Sessions list
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .bg(withAlpha(t.surface, "cc"))
+          .border_1()
+          .border_color(withAlpha(t.border, "99"))
+          .child(
+            h_flex()
+              .w_full()
+              .px(10)
+              .py(6)
+              .border_b(1)
+              .border_color(withAlpha(t.border, "88"))
+              .font_family(monoFont())
+              .text_size(8.5)
+              .font_bold()
+              .text_color(t.dim)
+              .child(div().w(68).child("TIME"))
+              .child(div().w(58).child("TYPE"))
+              .child(div().flex_1().min_w(0).child("PROJECT / SESSION"))
+              .child(div().w(120).child("TIER / MODEL"))
+              .child(div().w(54).text_right().child("TURNS"))
+              .child(div().w(64).text_right().child("CACHE"))
+              .child(div().w(72).text_right().child("COST")),
+          )
+          .child(
+            div()
+              .relative()
+              .flex_1()
+              .min_h(0)
+              .child(
+                div()
+                  .id("ledger-recent-scroll")
+                  .absolute()
+                  .inset_0()
+                  .overflow_y_scroll()
+                  .children(
+                    summary.recent.length === 0
+                      ? [
+                          div()
+                            .p(14)
+                            .font_family(monoFont())
+                            .text_size(10)
+                            .text_color(t.dim)
+                            .child("No sessions recorded for this time range."),
+                        ]
+                      : summary.recent.map((e, idx) =>
+                          h_flex()
+                            .w_full()
+                            .px(10)
+                            .py(5)
+                            .gap(4)
+                            .items_center()
+                            .border_b(1)
+                            .border_color(withAlpha(t.border, "33"))
+                            .when(idx % 2 === 1, (row) => row.bg(withAlpha(t.background, "55")))
+                            .font_family(monoFont())
+                            .text_size(9.5)
+                            .child(
+                              div()
+                                .w(68)
+                                .flex_none()
+                                .text_color(t.dim)
+                                .child(formatClockTime(e.updatedAt) || "—"),
+                            )
+                            .child(
+                              div()
+                                .w(58)
+                                .flex_none()
+                                .font_bold()
+                                .text_color(e.isSubagent ? (t.ansi5 || t.accent) : t.accent)
+                                .child(e.isSubagent ? (e.role || "SUB").toUpperCase().slice(0, 6) : "MAIN"),
+                            )
+                            .child(
+                              div()
+                                .flex_1()
+                                .min_w(0)
+                                .text_color(t.foreground)
+                                .truncate()
+                                .child(e.sessionName ? `${e.project} · ${e.sessionName}` : e.project),
+                            )
+                            .child(
+                              div()
+                                .w(120)
+                                .flex_none()
+                                .text_color(t.muted)
+                                .truncate()
+                                .child(e.tierId ? `/${e.tierId}` : (e.modelId || "—")),
+                            )
+                            .child(
+                              div()
+                                .w(54)
+                                .flex_none()
+                                .text_right()
+                                .text_color(t.muted)
+                                .child(String(e.turns ?? 0)),
+                            )
+                            .child(
+                              div()
+                                .w(64)
+                                .flex_none()
+                                .text_right()
+                                .text_color(e.cacheHitPct !== null && e.cacheHitPct >= 70 ? t.ansi2 : t.dim)
+                                .child(e.cacheHitPct !== null ? `${Math.round(e.cacheHitPct)}%` : "—"),
+                            )
+                            .child(
+                              div()
+                                .w(72)
+                                .flex_none()
+                                .text_right()
+                                .font_bold()
+                                .text_color(t.foreground)
+                                .child(formatCost(e.cost) || "$0.00"),
+                            ),
+                        ),
+                  ),
+              )
+              .child(Scrollbar.vertical("ledger-recent-scroll").absolute().inset_0()),
+          ),
+      );
+  }
+
   render(cx) {
     const t = theme();
     if (this.modal === "worker") return this.renderWorkerModal(t);
     if (this.modal === "diff") return this.renderDiffModal(t);
     if (this.modal === "title") return this.renderTitleModal(t);
+    if (this.modal === "command") return this.renderCommandModal(t);
+    if (this.modal === "dispatch") return this.renderDispatchModal(t);
+    if (this.modal === "ledger") return this.renderLedgerModal(t);
 
     this.handleVisibilityTransition(cx);
 
@@ -7203,14 +8502,13 @@ export default class PiDeck extends View {
                           t,
                         }),
                       )
-                      .when(this.folds.harness && workerCounts.total === 0, (e) => {
+                      .when(this.folds.harness, (e) => {
                         const rolesDock = this.renderRolesDock(tel?.configuredRoles, t);
-                        return rolesDock ? e.child(rolesDock) : e;
-                      })
-                      .when(this.folds.harness && workerCounts.total > 0, (e) => {
-                        const timelineCard = this.renderHarnessTimeline(workers, now, t);
+                        const timelineCard =
+                          workerCounts.total > 0 ? this.renderHarnessTimeline(workers, now, t) : null;
                         const blockedWorkers = liveWorkers.filter((w) => w.status === "blocked");
-                        const blockedBanner = this.renderBlockedBanner(blockedWorkers, now, t);
+                        const blockedBanner =
+                          workerCounts.total > 0 ? this.renderBlockedBanner(blockedWorkers, now, t) : null;
                         const cleanableAddrs = [
                           ...new Set(
                             settledWorkers
@@ -7222,6 +8520,7 @@ export default class PiDeck extends View {
                           v_flex()
                             .w_full()
                             .gap(6)
+                            .when(Boolean(rolesDock), (grp) => grp.child(rolesDock))
                             .when(Boolean(blockedBanner), (grp) => grp.child(blockedBanner))
                             .when(liveWorkers.length > 0, (grp) =>
                               grp
