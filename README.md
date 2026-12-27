@@ -7,7 +7,7 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 面向 **Herdr** 的侧栏驾驶舱 Mod，搭配 **Pi** 轻量级遥测桥接扩展使用：集中展示多会话状态、主/子会话上下文与总花费、子 agent 时间轴与实时详情、以及本次会话改动的统一 Diff。
 
 <p align="center">
-  <img src="assets/deck-sidebar.png" alt="pi-deck sidebar" width="320" />
+  <img src="assets/deck-sidebar.png" alt="pi-deck sidebar and Pi TUI cockpit" width="100%" />
 </p>
 
 ---
