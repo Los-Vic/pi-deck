@@ -372,9 +372,9 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     },
   });
 
-  const DECK_THEME_PLATINUM = "grays-platinum";
+  const DECK_THEME_AMETHYST = "grays-amethyst";
   const DECK_THEME_VERMILION = "grays-vermilion";
-  const VALID_DECK_THEMES = new Set([DECK_THEME_PLATINUM, DECK_THEME_VERMILION]);
+  const VALID_DECK_THEMES = new Set([DECK_THEME_AMETHYST, DECK_THEME_VERMILION]);
 
   const getPiSettingsPath = (): string => {
     const agentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
@@ -400,7 +400,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     if (!VALID_DECK_THEMES.has(themeName)) {
       const safeName = sanitizeSingleLine(themeName).slice(0, 64);
       ctx.ui.notify(
-        `未知主题 "${safeName}"，可选：platinum (${DECK_THEME_PLATINUM}) / vermilion (${DECK_THEME_VERMILION})`,
+        `未知主题 "${safeName}"，可选：amethyst (${DECK_THEME_AMETHYST}) / vermilion (${DECK_THEME_VERMILION})`,
         "warning",
       );
       return;
@@ -432,19 +432,25 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("cockpit-theme", {
-    description: "Sync Pi + settings.json + Herdr theme (platinum|vermilion)",
+    description: "Sync Pi + settings.json + Herdr theme (amethyst|vermilion)",
     handler: async (args, ctx) => {
       const token = (args ?? "").trim().toLowerCase();
       let nextTheme: string;
       if (!token) {
         const cur = readCurrentPiTheme();
-        nextTheme = cur === DECK_THEME_VERMILION ? DECK_THEME_PLATINUM : DECK_THEME_VERMILION;
-      } else if (token === "platinum" || token === "a" || token === DECK_THEME_PLATINUM) {
-        nextTheme = DECK_THEME_PLATINUM;
+        nextTheme = cur === DECK_THEME_VERMILION ? DECK_THEME_AMETHYST : DECK_THEME_VERMILION;
+      } else if (
+        token === "amethyst" ||
+        token === "purple" ||
+        token === "violet" ||
+        token === "a" ||
+        token === DECK_THEME_AMETHYST
+      ) {
+        nextTheme = DECK_THEME_AMETHYST;
       } else if (token === "vermilion" || token === "c" || token === DECK_THEME_VERMILION) {
         nextTheme = DECK_THEME_VERMILION;
       } else {
-        ctx.ui.notify("用法：/cockpit-theme [platinum|vermilion]", "warning");
+        ctx.ui.notify("用法：/cockpit-theme [amethyst|vermilion]", "warning");
         return;
       }
       await applyDeckTheme(nextTheme, ctx, true);

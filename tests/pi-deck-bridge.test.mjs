@@ -721,9 +721,24 @@ try {
     assert.ok(spread <= 8, `${label} (${hex}) is not neutral carbon (RGB spread ${spread} > 8)`);
   };
 
-  // Theme schema validation tests (grays-platinum & grays-vermilion)
-  for (const themeName of ["grays-platinum", "grays-vermilion"]) {
-    await test(`themes/${themeName}.json satisfies Pi Theme Schema and neutral carbon base`, async () => {
+  const assertDarkPurpleBaseHex = (hex, label) => {
+    const m = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/.exec(hex);
+    assert.ok(m, `${label} must be #rrggbb: ${hex}`);
+    const r = parseInt(m[1], 16);
+    const g = parseInt(m[2], 16);
+    const b = parseInt(m[3], 16);
+    const maxC = Math.max(r, g, b);
+    const spread = maxC - Math.min(r, g, b);
+    assert.ok(maxC <= 64, `${label} (${hex}) is not dark obsidian base (max channel ${maxC} > 64)`);
+    assert.ok(b > r && r >= g, `${label} (${hex}) is not purple-tinted (expected b > r >= g)`);
+    assert.ok(spread <= 24, `${label} (${hex}) purple base spread too high (${spread} > 24)`);
+  };
+
+  // Theme schema validation tests (grays-amethyst & grays-vermilion)
+  for (const themeName of ["grays-amethyst", "grays-vermilion"]) {
+    const assertBaseHex = themeName === "grays-amethyst" ? assertDarkPurpleBaseHex : assertNeutralHex;
+    const baseDesc = themeName === "grays-amethyst" ? "dark obsidian-purple base" : "neutral carbon base";
+    await test(`themes/${themeName}.json satisfies Pi Theme Schema and ${baseDesc}`, async () => {
       const themePath = fileURLToPath(new URL(`../themes/${themeName}.json`, import.meta.url));
       const theme = JSON.parse(fs.readFileSync(themePath, "utf8"));
 
@@ -780,14 +795,14 @@ try {
       }
 
       for (const varKey of ["void", "carbon", "slate", "slateRaised"]) {
-        assertNeutralHex(theme.vars[varKey], `${themeName}.vars.${varKey}`);
+        assertBaseHex(theme.vars[varKey], `${themeName}.vars.${varKey}`);
       }
       for (const expKey of ["pageBg", "cardBg", "infoBg"]) {
-        assertNeutralHex(theme.export[expKey], `${themeName}.export.${expKey}`);
+        assertBaseHex(theme.export[expKey], `${themeName}.export.${expKey}`);
       }
     });
 
-    await test(`themes/herdr-${themeName}.json satisfies Herdr theme format and neutral carbon base`, () => {
+    await test(`themes/herdr-${themeName}.json satisfies Herdr theme format and ${baseDesc}`, () => {
       const herdrThemePath = fileURLToPath(new URL(`../themes/herdr-${themeName}.json`, import.meta.url));
       const herdrTheme = JSON.parse(fs.readFileSync(herdrThemePath, "utf8"));
       const hex6 = /^#[0-9a-fA-F]{6}$/;
@@ -805,9 +820,9 @@ try {
         assert.match(val, hex6or8, `colors.${key} must be #rrggbb or #rrggbbaa`);
       }
       for (const baseKey of ["chrome", "canvas", "background", "surface", "popover", "raised"]) {
-        assertNeutralHex(herdrTheme.colors[baseKey], `herdr-${themeName}.colors.${baseKey}`);
+        assertBaseHex(herdrTheme.colors[baseKey], `herdr-${themeName}.colors.${baseKey}`);
       }
-      assertNeutralHex(herdrTheme.background, `herdr-${themeName}.background`);
+      assertBaseHex(herdrTheme.background, `herdr-${themeName}.background`);
     });
   }
 

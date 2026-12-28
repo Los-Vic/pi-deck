@@ -12,9 +12,9 @@
       "words": "pi deck title rename header control center"
     },
     {
-      "title": "Pi Deck: Cycle Theme (Platinum / Vermilion)",
+      "title": "Pi Deck: Cycle Theme (Amethyst / Vermilion)",
       "command": "pi-deck.theme",
-      "words": "pi deck theme platinum vermilion color dark"
+      "words": "pi deck theme amethyst purple vermilion color dark"
     },
     {
       "title": "Pi Deck: Open Cost Ledger",

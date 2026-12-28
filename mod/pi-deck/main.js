@@ -1752,7 +1752,7 @@ export default class PiDeck extends View {
   cycleTheme(cx) {
     const curAccent = String(theme()?.accent || "").toLowerCase();
     const isVermilion = curAccent === "#df6848" || curAccent === "#e56b4e";
-    const nextTheme = isVermilion ? "grays-platinum" : "grays-vermilion";
+    const nextTheme = isVermilion ? "grays-amethyst" : "grays-vermilion";
     run("app.theme", { name: nextTheme });
     if (this.targetId) {
       this.sendBridgeCommand(
@@ -8901,8 +8901,8 @@ export default class PiDeck extends View {
               .tooltip(
                 String(t.accent || "").toLowerCase() === "#df6848" ||
                   String(t.accent || "").toLowerCase() === "#e56b4e"
-                  ? "Theme: Vermilion (click for Platinum)"
-                  : "Theme: Platinum (click for Vermilion)",
+                  ? "Theme: Vermilion (click for Amethyst)"
+                  : "Theme: Amethyst (click for Vermilion)",
               )
               .on_mouse_down("left", stop)
               .on_click((_e, cx) => this.cycleTheme(cx))
@@ -8923,7 +8923,7 @@ export default class PiDeck extends View {
                         String(t.accent || "").toLowerCase() === "#df6848" ||
                           String(t.accent || "").toLowerCase() === "#e56b4e"
                           ? "#df6848"
-                          : "#d8d8e0",
+                          : "#9270cc",
                       ),
                   ),
               ),
