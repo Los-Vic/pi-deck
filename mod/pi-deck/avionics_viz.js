@@ -1,0 +1,999 @@
+import { div, svg, PathBuilder, Background } from "gpui-kit";
+import { h_flex } from "gpui-base";
+import {
+  DECK_TEXTURE,
+  withAlpha,
+  monoFont,
+  buildStrokePath,
+  renderGradientOverlay,
+  renderChamferFrame,
+} from "./chrome_primitives.js";
+import {
+  sampleArcPoints,
+  formatTokPerSec,
+  buildOscilloscopeWaveform,
+  DECK_TYPE_SCALE,
+  motionPolicy,
+  computeScannerRange,
+} from "./deck_model.js";
+
+const ARC_PATH_CACHE_MAX = 128;
+const arcPathCache = new Map();
+
+function getCachedArcEntry(key, buildFn) {
+  if (arcPathCache.has(key)) {
+    const hit = arcPathCache.get(key);
+    // Refresh insertion order for lightweight LRU eviction
+    arcPathCache.delete(key);
+    arcPathCache.set(key, hit);
+    return hit;
+  }
+  const built = buildFn();
+  if (arcPathCache.size >= ARC_PATH_CACHE_MAX) {
+    const oldestKey = arcPathCache.keys().next().value;
+    if (oldestKey !== undefined) arcPathCache.delete(oldestKey);
+  }
+  arcPathCache.set(key, built);
+  return built;
+}
+
+export function statusBadgeColor(status, t) {
+  if (status === "working") return t.working;
+  if (status === "blocked") return t.blocked;
+  if (status === "completed" || status === "done") return t.ansi2;
+  if (status === "error") return t.ansi1;
+  if (status === "timeout" || status === "aborted") return t.ansi3;
+  return t.dim;
+}
+
+export function contextBarColor(percent, t) {
+  if (typeof percent !== "number" || !Number.isFinite(percent)) return t.dim;
+  if (percent >= 85) return t.ansi1;
+  if (percent >= 70) return t.ansi3;
+  return t.accent;
+}
+
+export function renderScannerLaser(
+  color,
+  containerWidth = 240,
+  width = 64,
+  period = 2100,
+  cutX = 0,
+  motionAllowed = true,
+) {
+  if (motionAllowed === false) return null;
+
+  const safeCut =
+    typeof cutX === "number" && Number.isFinite(cutX) && cutX > 0 ? Math.min(45, cutX) : 0;
+  const ix = safeCut > 0 ? Math.max(0.28, Math.min(1.2, safeCut * 0.065)) : 0;
+  const rightCutPct = safeCut > 0 ? Math.min(45, safeCut + ix) : 0;
+  const baseW =
+    typeof containerWidth === "number" && Number.isFinite(containerWidth) && containerWidth > 0
+      ? containerWidth
+      : 240;
+  const trackW = safeCut > 0 ? Math.max(24, baseW * (1 - (ix + rightCutPct) / 100)) : baseW;
+  const laserW = safeCut > 0 ? Math.min(width, Math.max(16, Math.round(trackW * 0.42))) : width;
+  const pad = safeCut > 0 ? 2 : 4;
+  const { from, to } = computeScannerRange(trackW, laserW, pad, pad);
+
+  const beam = div()
+    .absolute()
+    .top(0)
+    .left(from)
+    .w(laserW)
+    .h(1.5)
+    .loop("left", { from, to, period, easing: "ease-in-out" })
+    .child(renderGradientOverlay(90, withAlpha(color, "00"), color))
+    .child(
+      div()
+        .absolute()
+        .top(0)
+        .right(0)
+        .w(Math.min(12, Math.max(4, Math.round(laserW * 0.2))))
+        .h_full()
+        .bg("#ffffffaa"),
+    );
+
+  if (safeCut <= 0) return beam;
+
+  return div()
+    .absolute()
+    .top(0)
+    .left(`${ix.toFixed(2)}%`)
+    .right(`${rightCutPct.toFixed(2)}%`)
+    .h(2)
+    .overflow_hidden()
+    .child(beam);
+}
+
+export function renderHudCorners(color, size = 5) {
+  return div()
+    .absolute()
+    .inset_0()
+    .child(div().absolute().top(0).left(0).size(size).border_t(1).border_l(1).border_color(color))
+    .child(div().absolute().top(0).right(0).size(size).border_t(1).border_r(1).border_color(color))
+    .child(div().absolute().bottom(0).left(0).size(size).border_b(1).border_l(1).border_color(color))
+    .child(div().absolute().bottom(0).right(0).size(size).border_b(1).border_r(1).border_color(color));
+}
+
+export function toPctPoints(points, w, h) {
+  return points.map(([x, y]) => [
+    `${((x / w) * 100).toFixed(2)}%`,
+    `${((y / h) * 100).toFixed(2)}%`,
+  ]);
+}
+
+function buildAvionicsTrackPaths(w, h, cx, cy, arcR, innerR, startDeg, totalSweep) {
+  const key = `ag-track:${w}x${h}:${arcR}:${innerR}:${startDeg}:${totalSweep}`;
+  return getCachedArcEntry(key, () => {
+    const trackPts = toPctPoints(
+      sampleArcPoints({ cx, cy, radius: arcR, startDeg, sweepDeg: totalSweep, steps: 34 }),
+      w,
+      h,
+    );
+    const innerPts = toPctPoints(
+      sampleArcPoints({ cx, cy, radius: innerR, startDeg, sweepDeg: totalSweep, steps: 28 }),
+      w,
+      h,
+    );
+    return {
+      trackPath: trackPts.length >= 2 ? buildStrokePath(trackPts, 4.4, false) : null,
+      innerPath: innerPts.length >= 2 ? buildStrokePath(innerPts, 1.1, false, [3, 3]) : null,
+    };
+  });
+}
+
+function buildAvionicsValuePaths(w, h, cx, cy, arcR, startDeg, totalSweep, pctKey) {
+  const key = `ag-val:${w}x${h}:${pctKey}`;
+  return getCachedArcEntry(key, () => {
+    const clampedPct = pctKey / 100;
+    const valSweep = Math.max(7, (clampedPct / 100) * totalSweep);
+    const valPts = toPctPoints(
+      sampleArcPoints({ cx, cy, radius: arcR, startDeg, sweepDeg: valSweep, steps: 32 }),
+      w,
+      h,
+    );
+    const tipRad = ((startDeg + valSweep) * Math.PI) / 180;
+    const tipPts = toPctPoints(
+      [
+        [cx + Math.cos(tipRad) * (arcR - 3.2), cy + Math.sin(tipRad) * (arcR - 3.2)],
+        [cx + Math.cos(tipRad) * (arcR + 3.4), cy + Math.sin(tipRad) * (arcR + 3.4)],
+      ],
+      w,
+      h,
+    );
+    return {
+      glowPath: valPts.length >= 2 ? buildStrokePath(valPts, 10.0, false) : null,
+      valPath: valPts.length >= 2 ? buildStrokePath(valPts, 4.2, false) : null,
+      tipPath: tipPts.length >= 2 ? buildStrokePath(tipPts, 1.75, false) : null,
+    };
+  });
+}
+
+export function renderAvionicsGauge(
+  {
+    pct,
+    tokensText,
+    winText,
+    color,
+    secondaryColor,
+    isWorking,
+    t,
+    ts = DECK_TYPE_SCALE,
+    mp = null,
+    compaction: inlineCompaction = null,
+    now: inlineNow = null,
+  },
+  opts = {},
+) {
+  const canPaint = Boolean(globalThis.window?.paint_path);
+  const w = 84;
+  const h = 82;
+  const cx = 42;
+  const cy = 40;
+  const startDeg = 140;
+  const totalSweep = 260;
+  const arcR = 27.5;
+  const innerR = 20.5;
+  const hasValue = typeof pct === "number" && Number.isFinite(pct) && pct > 0;
+  const clampedPct = hasValue ? Math.max(0, Math.min(100, pct)) : 0;
+  const pctKey = hasValue ? Math.round(clampedPct * 100) : 0;
+  const motion = mp ?? motionPolicy("full");
+
+  const compaction = opts?.compaction ?? inlineCompaction ?? null;
+  const nowTs =
+    typeof opts?.now === "number" && Number.isFinite(opts.now)
+      ? opts.now
+      : typeof inlineNow === "number" && Number.isFinite(inlineNow)
+        ? inlineNow
+        : Date.now();
+  const isCompactActive = Boolean(compaction?.active);
+  const recentlyCompacted =
+    !isCompactActive &&
+    typeof compaction?.lastCompactedAt === "number" &&
+    Number.isFinite(compaction.lastCompactedAt) &&
+    nowTs >= compaction.lastCompactedAt &&
+    nowTs - compaction.lastCompactedAt <= 2800;
+  const isCompactState = isCompactActive || recentlyCompacted;
+  const compactAccent = isCompactActive
+    ? t.info || t.ansi6 || t.accent
+    : t.warning || t.ansi3 || t.blocked;
+
+  const { trackPath, innerPath } = canPaint
+    ? buildAvionicsTrackPaths(w, h, cx, cy, arcR, innerR, startDeg, totalSweep)
+    : { trackPath: null, innerPath: null };
+
+  const { glowPath, valPath, tipPath } =
+    canPaint && hasValue
+      ? buildAvionicsValuePaths(w, h, cx, cy, arcR, startDeg, totalSweep, pctKey)
+      : { glowPath: null, valPath: null, tipPath: null };
+
+  const ringColor = isCompactState ? compactAccent : color;
+  let arcBg = ringColor;
+  if (canPaint && Background?.linear_gradient) {
+    arcBg = Background.linear_gradient(
+      135,
+      ringColor,
+      isCompactState ? color || compactAccent : secondaryColor || ringColor,
+    );
+    if (typeof arcBg.color_space === "function") arcBg = arcBg.color_space("oklab");
+  }
+
+  const innerRingColor = isCompactState
+    ? withAlpha(compactAccent, "cc")
+    : withAlpha(isWorking ? t.working : t.accent, "50");
+
+  const pctNum = pct !== null && pct !== undefined ? String(Math.round(clampedPct)) : "—";
+
+  return div()
+    .relative()
+    .w(w)
+    .h(h)
+    .flex_none()
+    // Outer gyroscope SVG tick ring aligned to exact (cx, cy) center
+    .child(
+      svg("mods/pi-deck/icons/reactor-ticks.svg")
+        .absolute()
+        .left(cx - 39)
+        .top(cy - 39)
+        .size(78)
+        .text_color(withAlpha(ringColor, isCompactState ? "bb" : isWorking ? "88" : "3d"))
+        .when(motion.spin && (isWorking || isCompactState || motion.ambient), (s) =>
+          s.spin(isCompactState ? 2200 : isWorking ? 4500 : 18000),
+        ),
+    )
+    .when(Boolean(innerPath), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(innerPath, innerRingColor)
+          .absolute()
+          .inset_0()
+          .when(isCompactState && motion.ambient, (g) =>
+            g.loop("opacity", { from: 0.35, to: 1.0, period: 820, easing: "ease-in-out" }),
+          ),
+      ),
+    )
+    .when(Boolean(trackPath), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(trackPath, withAlpha(t.background, "f2"))
+          .absolute()
+          .inset_0(),
+      ),
+    )
+    .when(Boolean(glowPath), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(glowPath, withAlpha(ringColor, isCompactState ? "55" : "32"))
+          .absolute()
+          .inset_0()
+          .when((isWorking || isCompactState) && motion.ambient, (g) =>
+            g.loop("opacity", {
+              from: isCompactState ? 0.3 : 0.4,
+              to: 1.0,
+              period: isCompactState ? 780 : 1400,
+              easing: "ease-in-out",
+            }),
+          ),
+      ),
+    )
+    .when(Boolean(valPath), (el) =>
+      el.child(globalThis.window.paint_path(valPath, arcBg).absolute().inset_0()),
+    )
+    .when(Boolean(tipPath), (el) =>
+      el.child(globalThis.window.paint_path(tipPath, t.foreground).absolute().inset_0()),
+    )
+    .when(!canPaint, (el) =>
+      el.child(
+        div()
+          .absolute()
+          .left(11)
+          .top(9)
+          .size(62)
+          .rounded_full()
+          .border(4)
+          .border_color(hasValue ? ringColor : t.raised),
+      ),
+    )
+    // Center readout (percentage cleanly centered at cy - 2)
+    .child(
+      h_flex()
+        .absolute()
+        .top(0)
+        .left(0)
+        .right(0)
+        .h(76)
+        .items_center()
+        .justify_center()
+        .child(
+          h_flex()
+            .items_baseline()
+            .gap(0.5)
+            .child(
+              div()
+                .font_family(monoFont())
+                .text_size(ts.hero)
+                .line_height(1.05)
+                .font_extrabold()
+                .text_color(pct !== null && pct !== undefined ? t.foreground : t.dim)
+                .child(pctNum),
+            )
+            .when(pct !== null && pct !== undefined, (el) =>
+              el.child(
+                div()
+                  .font_family(monoFont())
+                  .text_size(ts.micro)
+                  .font_bold()
+                  .text_color(ringColor)
+                  .child("%"),
+              ),
+            ),
+        ),
+    )
+    // Compaction implosion pulse plate
+    .when(isCompactState, (el) =>
+      el.child(
+        h_flex()
+          .absolute()
+          .bottom(14)
+          .left(0)
+          .right(0)
+          .justify_center()
+          .child(
+            div()
+              .px(3)
+              .bg(withAlpha(compactAccent, "2e"))
+              .border_1()
+              .border_color(withAlpha(compactAccent, "bb"))
+              .font_family(monoFont())
+              .text_size(ts.micro)
+              .font_bold()
+              .text_color(compactAccent)
+              .when(motion.ambient, (b) =>
+                b.loop("opacity", { from: 0.45, to: 1.0, period: 700, easing: "ease-in-out" }),
+              )
+              .child(isCompactActive ? "COMPACT" : "FLUSH"),
+          ),
+      ),
+    )
+    // Bottom docked token capacity plate (two-tone split)
+    .child(
+      h_flex()
+        .absolute()
+        .bottom(0)
+        .left(0)
+        .right(0)
+        .justify_center()
+        .child(
+          h_flex()
+            .px(4)
+            .py(0.5)
+            .bg(withAlpha(t.background, "d8"))
+            .border_t(1)
+            .border_color(withAlpha(ringColor, isCompactState ? "aa" : "55"))
+            .font_family(monoFont())
+            .text_size(ts.micro)
+            .font_medium()
+            .items_center()
+            .child(div().text_color(t.foreground).child(tokensText))
+            .child(div().text_color(t.dim).child("/"))
+            .child(div().text_color(t.muted).child(winText)),
+        ),
+    );
+}
+
+function appendBezierWave(pb, coords) {
+  pb = pb.move_to(`${coords[0][0].toFixed(1)}%`, `${coords[0][1].toFixed(1)}%`);
+  for (let i = 1; i < coords.length; i++) {
+    const [x0, y0] = coords[i - 1];
+    const [x1, y1] = coords[i];
+    const mx = ((x0 + x1) / 2).toFixed(1);
+    pb = pb.cubic_bezier_to(
+      `${x1.toFixed(1)}%`,
+      `${y1.toFixed(1)}%`,
+      `${mx}%`,
+      `${y0.toFixed(1)}%`,
+      `${mx}%`,
+      `${y1.toFixed(1)}%`,
+    );
+  }
+  return pb;
+}
+
+export function renderOscilloscopeVisor({
+  osc,
+  cockpit = null,
+  now = Date.now(),
+  turns,
+  toolCalls,
+  toolErrors,
+  freshness,
+  isWorking,
+  t,
+  ts = DECK_TYPE_SCALE,
+  mp = null,
+  visorWidth = 220,
+}) {
+  const canPaint = Boolean(globalThis.window?.paint_path);
+  const motion = mp ?? motionPolicy("full");
+  const safeVisorW =
+    typeof visorWidth === "number" && Number.isFinite(visorWidth) && visorWidth > 40
+      ? visorWidth
+      : 220;
+
+  const hasLegacySignal = Boolean(osc?.hasSignal);
+  const effectiveCockpit =
+    cockpit && typeof cockpit === "object"
+      ? hasLegacySignal && !Array.isArray(cockpit.speedHistory)
+        ? { ...cockpit, speedHistory: osc.normalized }
+        : cockpit
+      : {
+          phase: isWorking ? "streaming" : "idle",
+          tokPerSec: hasLegacySignal ? (osc?.peak ?? 1) : null,
+          speedHistory: hasLegacySignal ? (osc?.normalized ?? []) : [],
+        };
+
+  const wave = buildOscilloscopeWaveform(effectiveCockpit, now, 12);
+  const primaryPts = Array.isArray(wave.primary) && wave.primary.length >= 2
+    ? wave.primary
+    : Array.isArray(osc?.normalized)
+      ? osc.normalized
+      : [];
+  const secondaryPts = Array.isArray(wave.secondary) && wave.secondary.length >= 2
+    ? wave.secondary
+    : [];
+  const hasWaveSignal = wave.mode !== "idle" || hasLegacySignal;
+
+  const modeColorMap = {
+    streaming: isWorking ? t.working : t.accent,
+    thinking: t.accent,
+    tool: t.ansi6 || t.working,
+    compacting: effectiveCockpit?.compaction?.active
+      ? t.info || t.ansi6 || t.accent
+      : t.warning || t.ansi3 || t.blocked,
+    blocked: t.blocked,
+    idle: t.accent,
+  };
+  const waveCol = modeColorMap[wave.mode] || (isWorking ? t.working : t.accent);
+  const altCol = wave.mode === "blocked" ? t.warning || t.ansi3 || t.blocked : t.ansi6 || t.accent;
+
+  const activeTools = Array.isArray(effectiveCockpit?.activeTools)
+    ? effectiveCockpit.activeTools.filter(Boolean)
+    : [];
+  const extraToolCount = activeTools.length > 1 ? activeTools.length : 0;
+  const secondaryToolName = extraToolCount > 1
+    ? String(activeTools[1]?.name || "").trim().slice(0, 10)
+    : "";
+
+  let areaPath = null;
+  let glowStroke = null;
+  let crestStroke = null;
+  let harmonicStroke = null;
+  let midGridStroke = null;
+  let lastCoord = null;
+  const stemEls = [];
+
+  if (canPaint && primaryPts.length >= 2) {
+    const coords = primaryPts.map((v, i) => [
+      (i / (primaryPts.length - 1)) * 100,
+      90 - v * 50,
+    ]);
+    lastCoord = coords[coords.length - 1];
+
+    areaPath = appendBezierWave(PathBuilder.fill(), coords)
+      .line_to("100%", "100%")
+      .line_to("0%", "100%")
+      .close()
+      .build();
+
+    glowStroke = appendBezierWave(PathBuilder.stroke(4.5), coords).build();
+    crestStroke = appendBezierWave(PathBuilder.stroke(1.8), coords).build();
+
+    if (secondaryPts.length >= 2) {
+      const secCoords = secondaryPts.map((v, i) => [
+        (i / (secondaryPts.length - 1)) * 100,
+        90 - v * 46,
+      ]);
+      harmonicStroke = appendBezierWave(PathBuilder.stroke(1.2), secCoords).build();
+    }
+
+    let gridPb = PathBuilder.stroke(1.0);
+    if (typeof gridPb.dash_array === "function") gridPb = gridPb.dash_array([3, 4]);
+    midGridStroke = gridPb.move_to("0%", "64%").line_to("100%", "64%").build();
+
+    // Discrete vertical spectrum stems under the Bezier wave
+    if (hasWaveSignal) {
+      for (let i = 1; i < coords.length - 1; i++) {
+        const [x, y] = coords[i];
+        const stem = buildStrokePath(
+          [
+            [`${x.toFixed(1)}%`, `${y.toFixed(1)}%`],
+            [`${x.toFixed(1)}%`, "96%"],
+          ],
+          1.0,
+          false,
+        );
+        if (stem) {
+          stemEls.push(
+            globalThis.window
+              .paint_path(stem, withAlpha(waveCol, "26"))
+              .absolute()
+              .inset_0(),
+          );
+        }
+      }
+    }
+  }
+
+  let fillBg = withAlpha(waveCol, hasWaveSignal ? "38" : "14");
+  let lineBg = waveCol;
+  if (canPaint && Background?.linear_gradient) {
+    fillBg = Background.linear_gradient(
+      180,
+      withAlpha(waveCol, hasWaveSignal ? "4c" : "18"),
+      withAlpha(waveCol, "02"),
+    );
+    if (typeof fillBg.color_space === "function") fillBg = fillBg.color_space("oklab");
+
+    lineBg = Background.linear_gradient(90, withAlpha(altCol, "dd"), waveCol);
+    if (typeof lineBg.color_space === "function") lineBg = lineBg.color_space("oklab");
+  }
+
+  const peakLabelText =
+    wave.mode === "streaming" && osc?.peak
+      ? `PK ${formatTokPerSec(osc.peak)}`
+      : wave.mode !== "idle" && wave.peakLabel
+        ? wave.peakLabel
+        : osc?.peak
+          ? `PK ${formatTokPerSec(osc.peak)}`
+          : "";
+
+  const tipTxt =
+    wave.mode === "compacting"
+      ? "Context compaction implosion waveform"
+      : wave.mode === "blocked"
+        ? "Blocked — awaiting user input"
+        : wave.mode === "tool"
+          ? `Active tool execution waveform${extraToolCount > 1 ? ` (×${extraToolCount} concurrent)` : ""}`
+          : wave.mode === "thinking"
+            ? "Reasoning phase harmonic waveform"
+            : osc?.peak
+              ? `Spectrum & throughput waveform · Peak ${formatTokPerSec(osc.peak)}`
+              : "Spectrum & throughput visor (standby)";
+
+  const playheadTop = lastCoord
+    ? Math.max(4, Math.min(34, Math.round((lastCoord[1] / 100) * 42)))
+    : 20;
+
+  // Constrain scanner sweep inside chamfered bounds to prevent corner bleed
+  const visorCutX = 2.8;
+  const visorIxPct = Math.max(0.28, Math.min(1.2, visorCutX * 0.065));
+  const visorRightCutPct = Math.min(45, visorCutX + visorIxPct);
+  const innerTrackW = Math.max(40, safeVisorW * (1 - (visorIxPct + visorRightCutPct) / 100));
+  const sweepW = Math.min(28, Math.max(14, Math.round(innerTrackW * 0.2)));
+  const sweepRange = computeScannerRange(innerTrackW, sweepW, 2, 2);
+  const showScanSweep = (isWorking || wave.mode === "compacting" || wave.mode === "blocked") && motion.ambient;
+
+  return div()
+    .relative()
+    .w_full()
+    .h(42)
+    .overflow_hidden()
+    .tooltip(tipTxt)
+    .child(
+      renderChamferFrame({
+        cutX: visorCutX,
+        cutY: 16,
+        fillFrom: withAlpha(t.background, "f4"),
+        fillTo: withAlpha(t.surface, "dd"),
+        fillAngle: 180,
+        borderCol: withAlpha(t.border, "bb"),
+        accentCol: hasWaveSignal ? waveCol : withAlpha(t.accent, "77"),
+        checkerCol: DECK_TEXTURE.PANEL,
+      }),
+    )
+    // Graticule time-base divisions
+    .child(div().absolute().top(0).bottom(0).left("25%").w(1).bg(withAlpha(t.border, "22")))
+    .child(div().absolute().top(0).bottom(0).left("50%").w(1).bg(withAlpha(t.border, "30")))
+    .child(div().absolute().top(0).bottom(0).left("75%").w(1).bg(withAlpha(t.border, "22")))
+    .when(Boolean(midGridStroke), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(midGridStroke, withAlpha(t.border, "50"))
+          .absolute()
+          .inset_0(),
+      ),
+    )
+    // Subtle vertical scan sweep beam clipped to chamfered inset
+    .when(showScanSweep, (el) =>
+      el.child(
+        div()
+          .absolute()
+          .top(0)
+          .bottom(0)
+          .left(`${visorIxPct.toFixed(2)}%`)
+          .right(`${visorRightCutPct.toFixed(2)}%`)
+          .overflow_hidden()
+          .child(
+            div()
+              .absolute()
+              .top(0)
+              .bottom(0)
+              .left(sweepRange.from)
+              .w(sweepW)
+              .loop("left", {
+                from: sweepRange.from,
+                to: sweepRange.to,
+                period: wave.mode === "compacting" ? 1300 : 2600,
+                easing: "linear",
+              })
+              .child(renderGradientOverlay(90, withAlpha(waveCol, "00"), withAlpha(waveCol, "18"))),
+          ),
+      ),
+    )
+    .when(Boolean(areaPath), (el) =>
+      el.child(globalThis.window.paint_path(areaPath, fillBg).absolute().inset_0()),
+    )
+    .children(stemEls)
+    // Secondary harmonic trace at 35% opacity
+    .when(Boolean(harmonicStroke), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(harmonicStroke, withAlpha(altCol, "59"))
+          .absolute()
+          .inset_0(),
+      ),
+    )
+    .when(Boolean(glowStroke), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(glowStroke, withAlpha(waveCol, hasWaveSignal ? "30" : "10"))
+          .absolute()
+          .inset_0(),
+      ),
+    )
+    .when(Boolean(crestStroke), (el) =>
+      el.child(globalThis.window.paint_path(crestStroke, lineBg).absolute().inset_0()),
+    )
+    // Dual-layer live playhead reticle at rightmost sample point
+    .when(primaryPts.length > 0 && (isWorking || wave.mode === "compacting" || wave.mode === "blocked"), (el) =>
+      el.child(
+        div()
+          .absolute()
+          .right(3)
+          .top(playheadTop - 4)
+          .size(8)
+          .flex()
+          .items_center()
+          .justify_center()
+          .child(
+            div()
+              .absolute()
+              .inset_0()
+              .rounded_full()
+              .bg(withAlpha(waveCol, "44"))
+              .when(motion.ambient, (h) =>
+                h.loop("opacity", { from: 0.2, to: 0.9, period: 1100, easing: "ease-in-out" }),
+              ),
+          )
+          .child(div().size(3.5).rounded_full().bg("#ffffff")),
+      ),
+    )
+    // Floating FUI telemetry overlay
+    .child(
+      h_flex()
+        .absolute()
+        .top(3.5)
+        .left(7)
+        .right(8)
+        .gap(4)
+        .items_center()
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(ts.micro)
+            .font_bold()
+            .text_color(waveCol)
+            .when(hasWaveSignal && motion.ambient, (d) =>
+              d.loop("opacity", { from: 0.35, to: 1.0, period: 1000, easing: "ease-in-out" }),
+            )
+            .child("◈"),
+        )
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(ts.micro)
+            .font_bold()
+            .text_color(t.foreground)
+            .child(`${turns}T`),
+        )
+        .when(toolCalls > 0 || extraToolCount > 1, (el) =>
+          el.child(
+            h_flex()
+              .gap(2.5)
+              .items_center()
+              .font_family(monoFont())
+              .text_size(ts.micro)
+              .child(div().text_color(withAlpha(waveCol, "aa")).child("//"))
+              .when(toolCalls > 0, (tc) =>
+                tc.child(div().text_color(t.muted).child(`${toolCalls} OPS`)),
+              )
+              .when(extraToolCount > 1, (cc) =>
+                cc
+                  .child(
+                    div()
+                      .px(3)
+                      .bg(withAlpha(waveCol, "28"))
+                      .border_1()
+                      .border_color(withAlpha(waveCol, "88"))
+                      .font_bold()
+                      .text_color(waveCol)
+                      .tooltip(
+                        activeTools
+                          .map((item) => item?.name)
+                          .filter(Boolean)
+                          .join(", "),
+                      )
+                      .child(`×${extraToolCount}`),
+                  )
+                  .when(Boolean(secondaryToolName), (sn) =>
+                    sn.child(
+                      div()
+                        .text_color(t.dim)
+                        .truncate()
+                        .child(`+${secondaryToolName}`),
+                    ),
+                  ),
+              )
+              .when(toolErrors > 0, (e) =>
+                e.child(
+                  div()
+                    .px(3)
+                    .bg(withAlpha(t.blocked, "28"))
+                    .border_l(1.5)
+                    .border_color(t.blocked)
+                    .text_size(ts.micro)
+                    .font_bold()
+                    .text_color(t.blocked)
+                    .child(`${toolErrors}E`),
+                ),
+              ),
+          ),
+        )
+        .child(div().flex_1())
+        .when(Boolean(peakLabelText), (el) =>
+          el.child(
+            div()
+              .font_family(monoFont())
+              .text_size(ts.micro)
+              .font_bold()
+              .text_color(waveCol)
+              .child(peakLabelText),
+          ),
+        )
+        .when(freshness?.stale, (el) =>
+          el.child(
+            div()
+              .px(3.5)
+              .bg(withAlpha(t.ansi3, "28"))
+              .font_family(monoFont())
+              .text_size(ts.micro)
+              .font_bold()
+              .text_color(t.ansi3)
+              .child(`STALE ${freshness.label}`),
+          ),
+        )
+        .when(!freshness?.stale && Boolean(freshness?.label), (el) =>
+          el.child(
+            div()
+              .font_family(monoFont())
+              .text_size(ts.micro)
+              .text_color(t.muted)
+              .child(freshness.label),
+          ),
+        ),
+    );
+}
+
+export function renderContextRing(pct, size, strokeW, color, trackColor, labelText, labelSize, t) {
+  const canPaint = Boolean(globalThis.window?.paint_path);
+  const radius = (size - strokeW) / 2;
+  const hasValue = typeof pct === "number" && Number.isFinite(pct) && pct > 0;
+  const pctKey = hasValue ? Math.round(Math.max(0, Math.min(100, pct)) * 100) : 0;
+
+  const trackPath = canPaint
+    ? getCachedArcEntry(`cr-track:${size}:${strokeW}`, () => {
+        const trackPts = toPctPoints(
+          sampleArcPoints({
+            cx: size / 2,
+            cy: size / 2,
+            radius,
+            startDeg: -90,
+            sweepDeg: 360,
+            steps: 32,
+          }),
+          size,
+          size,
+        );
+        return trackPts.length >= 2 ? buildStrokePath(trackPts, strokeW, true) : null;
+      })
+    : null;
+
+  const valuePath =
+    canPaint && hasValue
+      ? getCachedArcEntry(`cr-val:${size}:${strokeW}:${pctKey}`, () => {
+          const sweepDeg = Math.max(8, Math.min(360, ((pctKey / 100) / 100) * 360));
+          const valuePts = toPctPoints(
+            sampleArcPoints({
+              cx: size / 2,
+              cy: size / 2,
+              radius,
+              startDeg: -90,
+              sweepDeg,
+              steps: 32,
+            }),
+            size,
+            size,
+          );
+          return valuePts.length >= 2
+            ? buildStrokePath(valuePts, strokeW, sweepDeg >= 359.5)
+            : null;
+        })
+      : null;
+
+  return div()
+    .relative()
+    .size(size)
+    .flex_none()
+    .when(Boolean(trackPath), (el) =>
+      el.child(globalThis.window.paint_path(trackPath, trackColor).absolute().inset_0()),
+    )
+    .when(Boolean(valuePath), (el) =>
+      el.child(globalThis.window.paint_path(valuePath, color).absolute().inset_0()),
+    )
+    .when(!canPaint, (el) =>
+      el.child(
+        div()
+          .absolute()
+          .inset_0()
+          .rounded_full()
+          .border(strokeW)
+          .border_color(hasValue ? color : trackColor),
+      ),
+    )
+    .child(
+      h_flex()
+        .absolute()
+        .inset_0()
+        .items_center()
+        .justify_center()
+        .font_family(monoFont())
+        .text_size(labelSize)
+        .font_semibold()
+        .text_color(pct !== null && pct !== undefined ? color : t.dim)
+        .child(labelText),
+    );
+}
+
+export function renderDiffStatBar(added, removed, t) {
+  const a = Math.max(0, Number(added) || 0);
+  const r = Math.max(0, Number(removed) || 0);
+  const tot = a + r;
+  if (tot <= 0) {
+    return div().w(20).h(3.5).flex_none().bg(withAlpha(t.raised, "aa"));
+  }
+  const addPct = Math.max(a > 0 ? 15 : 0, Math.min(100, (a / tot) * 100));
+  const remPct = Math.max(0, 100 - addPct);
+  return h_flex()
+    .w(22)
+    .h(3.5)
+    .flex_none()
+    .overflow_hidden()
+    .bg(withAlpha(t.background, "cc"))
+    .gap(1)
+    .when(addPct > 0, (el) => el.child(div().h_full().w(`${addPct.toFixed(0)}%`).bg(t.ansi2)))
+    .when(remPct > 0, (el) => el.child(div().h_full().w(`${remPct.toFixed(0)}%`).bg(t.ansi1)));
+}
+
+export function renderTurnPips(turn, maxTurnsHint, color, t) {
+  const safeTurn =
+    typeof turn === "number" && Number.isFinite(turn) && turn > 0 ? Math.floor(turn) : 0;
+  const safeMax =
+    typeof maxTurnsHint === "number" && Number.isFinite(maxTurnsHint) && maxTurnsHint > 0
+      ? Math.floor(maxTurnsHint)
+      : 0;
+  if (safeMax > 0 && safeMax <= 8) {
+    const over = safeTurn > safeMax;
+    const fillCol = over ? t.ansi3 : color;
+    const pills = [];
+    for (let i = 0; i < safeMax; i++) {
+      pills.push(
+        div()
+          .w(7)
+          .h(4)
+          .bg(i < safeTurn ? fillCol : t.raised),
+      );
+    }
+    return h_flex().gap(2).flex_none().items_center().children(pills);
+  }
+  if (safeMax > 8) {
+    const over = safeTurn > safeMax;
+    const fillPct = Math.min(100, (safeTurn / safeMax) * 100);
+    return div()
+      .w(44)
+      .h(4)
+      .flex_none()
+      .bg(t.raised)
+      .overflow_hidden()
+      .when(fillPct > 0, (el) =>
+        el.child(div().h_full().w(`${Math.max(4, fillPct)}%`).bg(over ? t.ansi3 : color)),
+      );
+  }
+  if (safeTurn > 0) {
+    const count = Math.min(safeTurn, 6);
+    const pips = [];
+    for (let i = 0; i < count; i++) {
+      pips.push(div().w(4).h(4).bg(color));
+    }
+    return h_flex().gap(2).flex_none().items_center().children(pips);
+  }
+  return null;
+}
+
+export function overlaySubTelemetryOntoWorker(worker, subTel) {
+  if (!worker || !subTel) return worker;
+  const subTurns = typeof subTel?.turns === "number" ? subTel.turns : null;
+  const subCost =
+    typeof subTel?.context?.cost === "number" && Number.isFinite(subTel.context.cost)
+      ? subTel.context.cost
+      : worker.subCost ?? null;
+  const subUpdatedAt =
+    typeof subTel?.updatedAt === "number" && Number.isFinite(subTel.updatedAt)
+      ? subTel.updatedAt
+      : worker.subUpdatedAt ?? null;
+  return {
+    ...worker,
+    turn: subTurns !== null && subTurns > (worker.turn ?? 0) ? subTurns : (worker.turn ?? 0),
+    subTurns: subTurns ?? worker.subTurns ?? null,
+    subModel: subTel?.model?.id || worker.subModel || null,
+    subThinking: subTel?.model?.thinking || worker.subThinking || null,
+    subProvider: subTel?.model?.provider || worker.subProvider || null,
+    subCost,
+    subContextPercent:
+      typeof subTel?.context?.percent === "number"
+        ? subTel.context.percent
+        : worker.subContextPercent ?? null,
+    subContextTokens:
+      typeof subTel?.context?.tokens === "number"
+        ? subTel.context.tokens
+        : worker.subContextTokens ?? null,
+    subContextWindow:
+      typeof subTel?.context?.contextWindow === "number"
+        ? subTel.context.contextWindow
+        : worker.subContextWindow ?? null,
+    subUpdatedAt,
+    subStatus: subTel?.status ?? worker.subStatus ?? null,
+    cockpit: subTel?.cockpit ?? worker.cockpit ?? null,
+    lastCmdAck: subTel?.lastCmdAck ?? worker.lastCmdAck ?? null,
+  };
+}

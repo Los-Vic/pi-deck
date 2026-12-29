@@ -65,6 +65,15 @@ const {
   computeSequencerBarLayout,
   formatSequencerRuler,
   formatSequencerLaneLabels,
+  detectDeckThemeVariant,
+  computeDarkCockpitState,
+  buildOscilloscopeWaveform,
+  buildSequencerPhaseSegments,
+  resolveFireControlState,
+  resolveSoundMode,
+  nextSoundMode,
+  extractTouchedActors,
+  filterTouchedFiles,
 } = await import(modelUrl);
 
 test("safeTerminalFileId sanitizes unsafe filename chars", () => {
@@ -1741,6 +1750,7 @@ test("detectDeckNotificationEvents suppresses initial hydration, short turns, an
     terminalId: "t1",
     project: "Proj",
     durationMs: LONG_TURN_NOTIFY_MS + 5000,
+    sound: "done",
   });
   assert.deepEqual(events[1], {
     kind: "worker_alert",
@@ -1749,6 +1759,7 @@ test("detectDeckNotificationEvents suppresses initial hydration, short turns, an
     role: "implementer",
     status: "blocked",
     summary: "awaiting approval",
+    sound: "blocked",
   });
   assert.deepEqual(events[2], {
     kind: "worker_alert",
@@ -1757,6 +1768,7 @@ test("detectDeckNotificationEvents suppresses initial hydration, short turns, an
     role: "scout",
     status: "error",
     summary: "timeout hit",
+    sound: "blocked",
   });
 });
 
@@ -2100,4 +2112,279 @@ test("mergeWorkersWithLive hydrates worker title from live terminal labels", () 
   assert.equal(merged[0].title, "排序修复");
   assert.equal(merged[1].title, "日志溯源");
   assert.equal(merged[1].taskPreview, "日志溯源");
+});
+
+// ── Phase 2 unit tests ──
+
+test("detectDeckThemeVariant detects vermilion vs amethyst by RGB semantics", () => {
+  assert.equal(detectDeckThemeVariant("#d4604a"), "vermilion");
+  assert.equal(detectDeckThemeVariant("#e06c4e"), "vermilion");
+  assert.equal(detectDeckThemeVariant("#f53"), "vermilion");
+  assert.equal(detectDeckThemeVariant("#d47458cc"), "vermilion");
+  assert.equal(detectDeckThemeVariant("#9b72cf"), "amethyst");
+  assert.equal(detectDeckThemeVariant("#789fd4"), "amethyst");
+  assert.equal(detectDeckThemeVariant("#888888"), "amethyst");
+  assert.equal(detectDeckThemeVariant(null), "amethyst");
+  assert.equal(detectDeckThemeVariant("invalid"), "amethyst");
+});
+
+test("computeDarkCockpitState classifies alert, engaged, and cruise states", () => {
+  const now = 1_000_000;
+  // Calm cruise
+  assert.equal(
+    computeDarkCockpitState({ status: "idle", updatedAt: now - 1000, context: { percent: 30 } }, [], now).mode,
+    "cruise",
+  );
+  // Engaged: main working / compacting / worker working
+  assert.equal(
+    computeDarkCockpitState({ status: "working", updatedAt: now - 1000 }, [], now).mode,
+    "engaged",
+  );
+  assert.equal(
+    computeDarkCockpitState({ status: "idle", cockpit: { compaction: { active: true } } }, [], now).mode,
+    "engaged",
+  );
+  assert.equal(
+    computeDarkCockpitState({ status: "idle" }, [{ status: "working" }], now).mode,
+    "engaged",
+  );
+  // Alert: blocked/error/timeout worker, pendingAsk, stale telemetry, >=85% context
+  assert.equal(
+    computeDarkCockpitState({ status: "idle" }, [{ status: "blocked" }], now).reason,
+    "worker_alert",
+  );
+  assert.equal(
+    computeDarkCockpitState({ status: "idle" }, [{ status: "timeout" }], now).mode,
+    "alert",
+  );
+  assert.equal(
+    computeDarkCockpitState({ status: "working", cockpit: { pendingAsk: { title: "Go?" } } }, [], now).reason,
+    "pending_ask",
+  );
+  assert.equal(
+    computeDarkCockpitState({ status: "working", updatedAt: now - 65_000 }, [], now).reason,
+    "telemetry_stale",
+  );
+  assert.equal(
+    computeDarkCockpitState({ status: "idle", context: { percent: 85 } }, [], now).reason,
+    "context_danger",
+  );
+});
+
+test("cockpitPhaseMeta handles blocked phase and pendingAsk while keeping existing phases intact", () => {
+  const blocked = { key: "blocked", label: "AWAIT INPUT", short: "WAIT", colorKey: "blocked", tone: "warn" };
+  assert.deepEqual(cockpitPhaseMeta({ phase: "blocked" }, true, 0), blocked);
+  assert.deepEqual(cockpitPhaseMeta({ phase: "blocked" }, false, 0), blocked);
+  assert.deepEqual(cockpitPhaseMeta({ phase: "tool", pendingAsk: { title: "Confirm?" } }, true, 0), blocked);
+  assert.deepEqual(cockpitPhaseMeta("blocked"), blocked);
+});
+
+test("buildOscilloscopeWaveform produces bounded multi-phase waveforms", () => {
+  const now = 10_000;
+  const checkBounds = (wf) => {
+    assert.equal(wf.primary.length, 12);
+    assert.equal(wf.secondary.length, 12);
+    for (const v of [...wf.primary, ...wf.secondary]) {
+      assert.ok(v >= 0 && v <= 1, `out of bounds: ${v}`);
+    }
+    assert.equal(typeof wf.peakLabel, "string");
+  };
+
+  // Compacting (active)
+  const compActive = buildOscilloscopeWaveform({ compaction: { active: true } }, now, 12);
+  assert.equal(compActive.mode, "compacting");
+  checkBounds(compActive);
+
+  // Compacting (recently completed within 2500ms)
+  const compRecent = buildOscilloscopeWaveform({ compaction: { active: false, lastCompactedAt: now - 1200 } }, now, 12);
+  assert.equal(compRecent.mode, "compacting");
+  checkBounds(compRecent);
+
+  // Blocked
+  const blockedWf = buildOscilloscopeWaveform({ pendingAsk: { title: "Ask" } }, now, 12);
+  assert.equal(blockedWf.mode, "blocked");
+  checkBounds(blockedWf);
+
+  // Streaming
+  const streamWf = buildOscilloscopeWaveform({ phase: "streaming", speedHistory: [20, 40, 80], tokPerSec: 100 }, now, 12);
+  assert.equal(streamWf.mode, "streaming");
+  assert.equal(streamWf.peakLabel, "100/s");
+  checkBounds(streamWf);
+
+  // Thinking advances each second
+  const thinkA = buildOscilloscopeWaveform({ phase: "thinking" }, now, 12);
+  const thinkB = buildOscilloscopeWaveform({ phase: "thinking" }, now + 1000, 12);
+  assert.equal(thinkA.mode, "thinking");
+  assert.notDeepEqual(thinkA.primary, thinkB.primary);
+  checkBounds(thinkA);
+  assert.ok(thinkA.primary.every((v) => v >= 0.17 && v <= 0.47));
+
+  // Tool adjusts with concurrency
+  const tool1 = buildOscilloscopeWaveform({ phase: "tool", activeTool: { name: "bash" }, activeTools: [{ name: "bash" }] }, now, 12);
+  const tool3 = buildOscilloscopeWaveform({ phase: "tool", activeTools: [{ name: "read" }, { name: "grep" }, { name: "edit" }] }, now, 12);
+  assert.equal(tool1.mode, "tool");
+  assert.equal(tool1.peakLabel, "BASH");
+  assert.equal(tool3.peakLabel, "TOOL×3");
+  assert.ok(Math.max(...tool3.primary) > Math.max(...tool1.primary));
+  checkBounds(tool1);
+  checkBounds(tool3);
+
+  // Idle baseline
+  const idleWf = buildOscilloscopeWaveform(null, now, 12);
+  assert.equal(idleWf.mode, "idle");
+  assert.ok(idleWf.primary.every((v) => v <= 0.1));
+  checkBounds(idleWf);
+});
+
+test("buildSequencerPhaseSegments clips, categorizes, merges adjacent, and collapses slivers", () => {
+  assert.deepEqual(buildSequencerPhaseSegments([], 0, 100), []);
+  assert.deepEqual(buildSequencerPhaseSegments([{ phase: "thinking", startedAt: 10, endedAt: 20 }], 100, 100), []);
+
+  const segs = buildSequencerPhaseSegments(
+    [
+      { phase: "thinking", startedAt: 0, endedAt: 20 },
+      { phase: "thinking", startedAt: 20, endedAt: 30 }, // adjacent same kind -> merged
+      { phase: "tool", startedAt: 30, endedAt: 50, toolName: "read" },
+      { phase: "tool", startedAt: 50, endedAt: 50.8, toolName: "bash" }, // 0.8% sliver -> absorbed
+      { phase: "tool", startedAt: 51, endedAt: 70, toolName: "edit" },
+      { phase: "tool", startedAt: 70, endedAt: 85, toolName: "bash" },
+      { phase: "tool", startedAt: 85, endedAt: 95, toolName: "ask_user" },
+      { phase: "streaming", startedAt: 95, endedAt: 140 }, // clipped to 100
+    ],
+    10,
+    110,
+  );
+  assert.deepEqual(
+    segs.map((s) => s.kind),
+    ["thinking", "tool_read", "tool_write", "tool_exec", "blocked", "streaming"],
+  );
+  assert.equal(Math.round(segs[0].leftPct), 0);
+  assert.equal(Math.round(segs[0].widthPct), 20);
+  assert.equal(Math.round(segs[segs.length - 1].leftPct + segs[segs.length - 1].widthPct), 100);
+  assert.ok(segs.every((s) => s.widthPct >= 1.5));
+});
+
+test("resolveFireControlState tracks armed, engaged, rejected, and idle transitions", () => {
+  const now = 50_000;
+  assert.equal(resolveFireControlState(null, null, now).state, "idle");
+
+  // Pending unacked command within 3000ms -> armed
+  assert.deepEqual(
+    resolveFireControlState(null, { id: "c1", type: "steer", at: now - 1000, message: "Sending" }, now),
+    { state: "armed", cmdId: "c1", cmdType: "steer", message: "Sending" },
+  );
+  // Stale pending command (> 3000ms) -> idle
+  assert.equal(
+    resolveFireControlState(null, { id: "c1", type: "steer", at: now - 4000 }, now).state,
+    "idle",
+  );
+  // Queued ack within 15000ms -> armed
+  assert.equal(
+    resolveFireControlState({ id: "c2", type: "tier", status: "queued", at: now - 10_000 }, null, now).state,
+    "armed",
+  );
+  assert.equal(
+    resolveFireControlState({ id: "c2", type: "tier", status: "queued", at: now - 16_000 }, null, now).state,
+    "idle",
+  );
+  // Ok ack matching pending cmd -> engaged
+  assert.equal(
+    resolveFireControlState(
+      { id: "c1", type: "steer", status: "ok", at: now - 500, message: "Applied" },
+      { id: "c1", type: "steer", at: now - 800 },
+      now,
+    ).state,
+    "engaged",
+  );
+  // Expired ok ack -> idle
+  assert.equal(
+    resolveFireControlState({ id: "c1", type: "steer", status: "ok", at: now - 3000 }, null, now, 2400).state,
+    "idle",
+  );
+  // Rejected / error ack within TTL -> rejected
+  assert.equal(
+    resolveFireControlState({ id: "c3", type: "dispatch", status: "rejected", at: now - 500 }, null, now).state,
+    "rejected",
+  );
+  assert.equal(
+    resolveFireControlState({ id: "c4", type: "dispatch", status: "error", at: now - 500 }, null, now).state,
+    "rejected",
+  );
+});
+
+test("resolveSoundMode, nextSoundMode, and pending_ask notification sound", () => {
+  assert.equal(resolveSoundMode(undefined), "off");
+  assert.equal(resolveSoundMode("loud"), "off");
+  assert.equal(resolveSoundMode("subtle"), "subtle");
+  assert.equal(nextSoundMode("off"), "subtle");
+  assert.equal(nextSoundMode("subtle"), "off");
+
+  const ask = { title: "Deploy?", prompt: "Ship now?", startedAt: 100 };
+  const events = detectDeckNotificationEvents(
+    { terminalId: "t1", project: "Proj", status: "working", workerStates: {} },
+    { terminalId: "t1", project: "Proj", status: "working", cockpit: { pendingAsk: ask }, workerStates: {} },
+    1000,
+  );
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, "pending_ask");
+  assert.equal(events[0].sound, "blocked");
+
+  // Same pendingAsk does not re-notify
+  assert.deepEqual(
+    detectDeckNotificationEvents(
+      { terminalId: "t1", project: "Proj", status: "working", cockpit: { pendingAsk: ask }, workerStates: {} },
+      { terminalId: "t1", project: "Proj", status: "working", cockpit: { pendingAsk: ask }, workerStates: {} },
+      2000,
+    ),
+    [],
+  );
+});
+
+test("extractTouchedActors and filterTouchedFiles support real mergeTouchedWithSubagents fields and aliases", () => {
+  const files = [
+    { key: "a.js", relPath: "a.js" },
+    { key: "b.js", relPath: "b.js", byWorker: true, workerRole: "implementer", workerAddress: "t2" },
+    { key: "c.js", relPath: "c.js", byWorker: true, workerRole: "implementer", workerAddress: "t3" },
+    { key: "d.js", relPath: "d.js", actors: ["scout", "main"] },
+  ];
+  const actors = extractTouchedActors(files);
+  assert.deepEqual(actors, [
+    { id: "all", label: "ALL", count: 4 },
+    { id: "main", label: "MAIN", count: 2 },
+    { id: "implementer", label: "IMPLEMENTER", count: 2 },
+    { id: "scout", label: "SCOUT", count: 1 },
+  ]);
+  assert.equal(filterTouchedFiles(files, "all").length, 4);
+  assert.equal(filterTouchedFiles(files, "").length, 4);
+  assert.deepEqual(filterTouchedFiles(files, "implementer").map((f) => f.key), ["b.js", "c.js"]);
+  assert.deepEqual(filterTouchedFiles(files, "main").map((f) => f.key), ["a.js", "d.js"]);
+  assert.deepEqual(filterTouchedFiles(files, "scout").map((f) => f.key), ["d.js"]);
+});
+
+test("mergeWorkersWithLive preserves cockpit and lastCmdAck on existing and synthetic workers", () => {
+  const subCockpit = { phase: "blocked", pendingAsk: { title: "Need input" } };
+  const subAck = { id: "cmd-1", type: "steer_turn", status: "ok", at: 500 };
+  const merged = mergeWorkersWithLive({
+    telemetry: {
+      workers: [
+        { id: "w1", role: "implementer", address: "t2", status: "working", cockpit: { phase: "thinking" } },
+      ],
+    },
+    orchestratorId: "t1",
+    terminals: [
+      { address: "t2", state: "live", status: "working", parent: "t1" },
+      { address: "t3", state: "live", status: "working", parent: "t1", labels: { role: "scout" } },
+    ],
+    panes: [],
+    subTelemetryMap: {
+      t2: { status: "blocked", cockpit: subCockpit, lastCmdAck: subAck },
+      t3: { status: "working", cockpit: { phase: "tool" }, lastCmdAck: { id: "cmd-2", type: "abort", status: "queued", at: 600 } },
+    },
+  });
+  const w1 = merged.find((w) => w.address === "t2");
+  const w2 = merged.find((w) => w.address === "t3");
+  assert.deepEqual(w1.cockpit, subCockpit);
+  assert.deepEqual(w1.lastCmdAck, subAck);
+  assert.deepEqual(w2.cockpit, { phase: "tool" });
+  assert.equal(w2.lastCmdAck.id, "cmd-2");
 });

@@ -88,12 +88,12 @@ export const PALETTE = [
 export const DEFAULT_COLOR = PALETTE[0][0];
 
 const STRONG = {
-  ansi6: "#1b8a7e",
-  ansi3: "#c8653a",
-  ansi4: "#3f74d9",
-  ansi5: "#7461e0",
-  ansi2: "#2f8f55",
-  ansi1: "#c24f84",
+  ansi6: "#68b893",
+  ansi3: "#d47458",
+  ansi4: "#789fd4",
+  ansi5: "#9270cc",
+  ansi2: "#7fa882",
+  ansi1: "#c96878",
 };
 
 const lettersOn = () => layoutOptions().space_marks === "letter";
@@ -754,7 +754,7 @@ export class DeckSpaceList {
                 .border_1()
                 .border_color(withAlpha(t.border, "88"))
                 .font_family(monoFont())
-                .text_size(8.5)
+                .text_size(9)
                 .text_color(t.dim)
                 .child(String(tabCount)),
             ),
@@ -1221,7 +1221,7 @@ export function renderSpacesSectionHeader({ count, narrow, t }) {
           div()
             .relative()
             .font_family(monoFont())
-            .text_size(8.5)
+            .text_size(9)
             .font_bold()
             .text_color(t.accent)
             .child("00"),
@@ -1493,7 +1493,7 @@ export class DeckSidebarMenu {
           .border_color(withAlpha(t.border, "99"))
           .child(
             div()
-              .text_size(8.5)
+              .text_size(9)
               .font_bold()
               .text_color(t.accent)
               .child(isSpace ? "SPACE // ACTIONS" : "HOST // MACHINES"),

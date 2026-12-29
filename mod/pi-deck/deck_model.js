@@ -501,6 +501,8 @@ export function mergeWorkersWithLive({
     const subContextTokens = typeof subTel?.context?.tokens === "number" ? subTel.context.tokens : null;
     const subContextWindow = typeof subTel?.context?.contextWindow === "number" ? subTel.context.contextWindow : null;
     const subExtra = extractSubTelemetryExtra(subTel);
+    const cockpit = subTel?.cockpit ?? w.cockpit ?? null;
+    const lastCmdAck = subTel?.lastCmdAck ?? w.lastCmdAck ?? null;
     const liveLabelTitle =
       isOwner && typeof liveTerm?.labels?.title === "string" && liveTerm.labels.title.trim()
         ? liveTerm.labels.title.trim()
@@ -524,6 +526,8 @@ export function mergeWorkersWithLive({
       subThinking,
       subStatus: subTel?.status ?? null,
       ...subExtra,
+      ...(cockpit ? { cockpit } : {}),
+      ...(lastCmdAck ? { lastCmdAck } : {}),
       taskFullResolved: w.taskFullResolved || w.taskFull || "",
       hasReport: Boolean(w.hasReport || (typeof w.reportText === "string" && w.reportText.trim())),
       hasTaskFull: Boolean(
@@ -591,6 +595,8 @@ export function mergeWorkersWithLive({
         subThinking: subTel?.model?.thinking || null,
         subStatus: subTel?.status ?? null,
         ...extractSubTelemetryExtra(subTel),
+        ...(subTel?.cockpit ? { cockpit: subTel.cockpit } : {}),
+        ...(subTel?.lastCmdAck ? { lastCmdAck: subTel.lastCmdAck } : {}),
         syntheticChild: true,
       });
     }
@@ -1608,7 +1614,13 @@ export function computeContextTone(pct) {
 }
 
 export function cockpitPhaseMeta(cockpit, isWorking, liveWorkingSubs = 0) {
+  if (cockpit === "blocked") {
+    return { key: "blocked", label: "AWAIT INPUT", short: "WAIT", colorKey: "blocked", tone: "warn" };
+  }
   const phase = cockpit?.phase || (isWorking ? "thinking" : "idle");
+  if (phase === "blocked" || cockpit?.pendingAsk) {
+    return { key: "blocked", label: "AWAIT INPUT", short: "WAIT", colorKey: "blocked", tone: "warn" };
+  }
   if (!isWorking) {
     if (liveWorkingSubs > 0) {
       return { key: "waiting_sub", label: `WAIT SUB · ${liveWorkingSubs}`, colorKey: "accent" };
@@ -1778,9 +1790,30 @@ export function detectDeckNotificationEvents(prevSnap, nextSnap, now = Date.now(
           terminalId: nextSnap.terminalId || prevSnap.terminalId || null,
           project: nextSnap.project || prevSnap.project || null,
           durationMs,
+          sound: "done",
         });
       }
     }
+  }
+
+  const prevAsk = prevSnap.pendingAsk ?? prevSnap.cockpit?.pendingAsk ?? null;
+  const nextAsk = nextSnap.pendingAsk ?? nextSnap.cockpit?.pendingAsk ?? null;
+  const askSignature = (ask) => {
+    if (!ask) return "";
+    if (typeof ask === "object") {
+      return `${ask.startedAt ?? ""}|${ask.title ?? ""}|${ask.prompt ?? ""}`;
+    }
+    return String(ask);
+  };
+  if (nextAsk && askSignature(nextAsk) !== askSignature(prevAsk)) {
+    events.push({
+      kind: "pending_ask",
+      terminalId: nextSnap.terminalId || prevSnap.terminalId || null,
+      project: nextSnap.project || prevSnap.project || null,
+      title: typeof nextAsk?.title === "string" ? nextAsk.title : "Input required",
+      prompt: typeof nextAsk?.prompt === "string" ? nextAsk.prompt : "",
+      sound: "blocked",
+    });
   }
 
   const prevStates = prevSnap.workerStates && typeof prevSnap.workerStates === "object"
@@ -1804,6 +1837,7 @@ export function detectDeckNotificationEvents(prevSnap, nextSnap, now = Date.now(
       role: meta.role || "worker",
       status,
       summary: typeof meta.summary === "string" ? meta.summary : "",
+      sound: "blocked",
     });
   }
 
@@ -2399,5 +2433,439 @@ export function formatSequencerLaneLabels(items = [], allWorkers = null) {
     const ordinal = ordinalByKey.get(key) ?? 1;
     const numbered = total > 1 ? `${base}#${ordinal}` : base;
     return item?.reused ? `${numbered}*` : numbered;
+  });
+}
+
+// ── Phase 2: Theme semantics, Dark Cockpit, EEG Waveform, Sequencer Micro-Spectrum, Fire Control, Sound & Touched Actors ──
+
+function parseHexRgb(hex) {
+  if (typeof hex !== "string") return null;
+  const s = hex.trim();
+  if (!s.startsWith("#")) return null;
+  const body = s.slice(1);
+  if (/^[0-9a-f]{3}$/i.test(body)) {
+    return {
+      r: parseInt(body[0] + body[0], 16),
+      g: parseInt(body[1] + body[1], 16),
+      b: parseInt(body[2] + body[2], 16),
+    };
+  }
+  if (/^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(body)) {
+    return {
+      r: parseInt(body.slice(0, 2), 16),
+      g: parseInt(body.slice(2, 4), 16),
+      b: parseInt(body.slice(4, 6), 16),
+    };
+  }
+  return null;
+}
+
+export function detectDeckThemeVariant(accentHex) {
+  const rgb = parseHexRgb(accentHex);
+  if (!rgb) return "amethyst";
+  if (rgb.r - rgb.b >= 30 && rgb.r - rgb.g >= 20) return "vermilion";
+  return "amethyst";
+}
+
+export function computeDarkCockpitState(tel, workers = [], now = Date.now()) {
+  const workerList = Array.isArray(workers) ? workers : [];
+  const hasAlertWorker = workerList.some((w) => ALERT_WORKER_STATUSES.has(w?.status));
+  if (hasAlertWorker) {
+    return {
+      mode: "alert",
+      sectionRestOpacity: 0.96,
+      activeBorderBoost: 1.0,
+      calmBorderAlpha: "88",
+      reason: "worker_alert",
+    };
+  }
+  if (tel?.cockpit?.pendingAsk) {
+    return {
+      mode: "alert",
+      sectionRestOpacity: 0.96,
+      activeBorderBoost: 1.0,
+      calmBorderAlpha: "88",
+      reason: "pending_ask",
+    };
+  }
+  const freshness = computeTelemetryFreshness(tel?.updatedAt, tel?.status, now);
+  if (tel?.stale === true || freshness.stale) {
+    return {
+      mode: "alert",
+      sectionRestOpacity: 0.96,
+      activeBorderBoost: 1.0,
+      calmBorderAlpha: "88",
+      reason: "telemetry_stale",
+    };
+  }
+  const ctxPct = typeof tel?.context?.percent === "number" && Number.isFinite(tel.context.percent)
+    ? tel.context.percent
+    : null;
+  if (ctxPct !== null && ctxPct >= 85) {
+    return {
+      mode: "alert",
+      sectionRestOpacity: 0.96,
+      activeBorderBoost: 1.0,
+      calmBorderAlpha: "88",
+      reason: "context_danger",
+    };
+  }
+
+  if (tel?.cockpit?.compaction?.active) {
+    return {
+      mode: "engaged",
+      sectionRestOpacity: 1.0,
+      activeBorderBoost: 0.92,
+      calmBorderAlpha: "70",
+      reason: "compacting",
+    };
+  }
+  if (tel?.status === "working") {
+    return {
+      mode: "engaged",
+      sectionRestOpacity: 1.0,
+      activeBorderBoost: 0.92,
+      calmBorderAlpha: "70",
+      reason: "main_working",
+    };
+  }
+  if (workerList.some((w) => w?.status === "working")) {
+    return {
+      mode: "engaged",
+      sectionRestOpacity: 1.0,
+      activeBorderBoost: 0.92,
+      calmBorderAlpha: "70",
+      reason: "worker_working",
+    };
+  }
+
+  return {
+    mode: "cruise",
+    sectionRestOpacity: 0.88,
+    activeBorderBoost: 0.65,
+    calmBorderAlpha: "48",
+    reason: "calm",
+  };
+}
+
+export function buildOscilloscopeWaveform(cockpit, now = Date.now(), pointCount = 12) {
+  const count = Math.max(4, Math.floor(Number(pointCount) || 12));
+  const clamp01 = (v) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+  const ts = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+  const comp = cockpit?.compaction;
+  const recentlyCompacted =
+    typeof comp?.lastCompactedAt === "number" &&
+    Number.isFinite(comp.lastCompactedAt) &&
+    ts >= comp.lastCompactedAt &&
+    ts - comp.lastCompactedAt <= 2500;
+  const phase = cockpit?.phase || "idle";
+  const primary = [];
+  const secondary = [];
+
+  if (comp?.active || recentlyCompacted) {
+    const center = (count - 1) / 2;
+    const drift = Math.floor(ts / 600) * 0.45;
+    for (let i = 0; i < count; i++) {
+      const normDist = center > 0 ? Math.abs(i - center) / center : 0;
+      const env = 0.22 + normDist * 0.66;
+      const wave = 0.5 + 0.5 * Math.cos(i * 1.15 - drift);
+      primary.push(clamp01(0.14 + env * wave * 0.72));
+      secondary.push(clamp01(0.1 + (1 - normDist * 0.5) * (0.5 + 0.5 * Math.sin(i * 0.9 + drift)) * 0.35));
+    }
+    return {
+      mode: "compacting",
+      primary,
+      secondary,
+      peakLabel: comp?.active ? "COMPACT" : "FLUSH",
+    };
+  }
+
+  if (cockpit?.pendingAsk || phase === "blocked") {
+    for (let i = 0; i < count; i++) {
+      const pos = count > 1 ? i / (count - 1) : 0;
+      const p1 = Math.exp(-(((pos - 0.3) / 0.09) ** 2));
+      const p2 = Math.exp(-(((pos - 0.68) / 0.09) ** 2));
+      const pulse = Math.max(p1, p2 * 0.88);
+      primary.push(clamp01(0.12 + pulse * 0.78));
+      secondary.push(clamp01(0.08 + pulse * 0.45));
+    }
+    return {
+      mode: "blocked",
+      primary,
+      secondary,
+      peakLabel: "WAIT",
+    };
+  }
+
+  const liveSpeed =
+    typeof cockpit?.tokPerSec === "number" && Number.isFinite(cockpit.tokPerSec) && cockpit.tokPerSec > 0
+      ? cockpit.tokPerSec
+      : null;
+  if (phase === "streaming" || liveSpeed !== null) {
+    const osc = buildOscilloscopeSeries(cockpit?.speedHistory, liveSpeed, count);
+    const src = osc.hasSignal ? osc.normalized : [0.22, 0.38, 0.56, 0.48, 0.72, 0.64];
+    for (let i = 0; i < count; i++) {
+      const t = count > 1 ? (i / (count - 1)) * (src.length - 1) : 0;
+      const lo = Math.floor(t);
+      const hi = Math.min(src.length - 1, lo + 1);
+      const frac = t - lo;
+      const p = src[lo] * (1 - frac) + src[hi] * frac;
+      primary.push(clamp01(p));
+      secondary.push(clamp01(0.12 + p * 0.42 + Math.sin(i * 0.85) * 0.08));
+    }
+    const peakVal = osc.peak ?? liveSpeed;
+    return {
+      mode: "streaming",
+      primary,
+      secondary,
+      peakLabel: peakVal && peakVal > 0 ? formatTokPerSec(peakVal) : "STREAM",
+    };
+  }
+
+  if (phase === "thinking") {
+    const step = Math.floor(ts / 1000);
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2 + step * 0.65;
+      const breath = 0.5 + 0.5 * Math.sin(angle);
+      primary.push(clamp01(0.18 + breath * 0.28));
+      secondary.push(clamp01(0.12 + (0.5 + 0.5 * Math.cos(angle * 0.5 + 0.6)) * 0.2));
+    }
+    return {
+      mode: "thinking",
+      primary,
+      secondary,
+      peakLabel: "THINK",
+    };
+  }
+
+  if (phase === "tool") {
+    const concurrency = Math.max(1, Array.isArray(cockpit?.activeTools) ? cockpit.activeTools.length : 1);
+    const period = concurrency >= 3 ? 2 : concurrency === 2 ? 3 : 4;
+    const highWidth = Math.min(period - 1, Math.max(1, Math.round(period * (0.4 + Math.min(concurrency, 4) * 0.1))));
+    const highAmp = clamp01(0.5 + Math.min(concurrency, 4) * 0.065);
+    const lowAmp = 0.2;
+    const shift = Math.floor(ts / 700) % period;
+    for (let i = 0; i < count; i++) {
+      const isHigh = (i + shift) % period < highWidth;
+      primary.push(isHigh ? highAmp : lowAmp);
+      secondary.push(isHigh ? clamp01(lowAmp + 0.08) : clamp01(highAmp * 0.55));
+    }
+    const toolLabel = cockpit?.activeTool?.name
+      ? String(cockpit.activeTool.name).toUpperCase().slice(0, 8)
+      : "TOOL";
+    return {
+      mode: "tool",
+      primary,
+      secondary,
+      peakLabel: concurrency > 1 ? `TOOL×${concurrency}` : toolLabel,
+    };
+  }
+
+  for (let i = 0; i < count; i++) {
+    primary.push(clamp01(0.055 + (i % 3 === 0 ? 0.015 : 0.005)));
+    secondary.push(0.04);
+  }
+  return {
+    mode: "idle",
+    primary,
+    secondary,
+    peakLabel: "IDLE",
+  };
+}
+
+const TOOL_READ_RE = /^(read|grep|find|ls|web_search|fetch_content|get_search_content|source_check)$/i;
+const TOOL_WRITE_RE = /^(edit|write)$/i;
+const TOOL_BLOCKED_RE = /^ask_user$/i;
+
+function classifyPhaseSegmentKind(item) {
+  const phase = typeof item?.phase === "string" ? item.phase.toLowerCase() : "";
+  if (phase === "blocked") return "blocked";
+  if (phase === "thinking") return "thinking";
+  if (phase === "streaming") return "streaming";
+  if (phase === "tool") {
+    const toolName = String(item?.toolName || item?.tool || item?.name || "").trim();
+    if (TOOL_BLOCKED_RE.test(toolName)) return "blocked";
+    if (TOOL_READ_RE.test(toolName)) return "tool_read";
+    if (TOOL_WRITE_RE.test(toolName)) return "tool_write";
+    return "tool_exec";
+  }
+  return null;
+}
+
+export function buildSequencerPhaseSegments(phaseHistory, startAt, endAt) {
+  if (!Array.isArray(phaseHistory) || phaseHistory.length === 0) return [];
+  const start = Number(startAt);
+  const end = Number(endAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
+  const span = end - start;
+
+  const raw = [];
+  for (const item of phaseHistory) {
+    if (!item || typeof item !== "object") continue;
+    const kind = classifyPhaseSegmentKind(item);
+    if (!kind) continue;
+    const itemStart = Number(item.startedAt);
+    if (!Number.isFinite(itemStart)) continue;
+    const itemEnd = item.endedAt === null || item.endedAt === undefined ? end : Number(item.endedAt);
+    if (!Number.isFinite(itemEnd)) continue;
+    const s = Math.max(start, itemStart);
+    const e = Math.min(end, itemEnd);
+    if (e <= s) continue;
+    raw.push({
+      leftPct: Math.max(0, Math.min(100, ((s - start) / span) * 100)),
+      widthPct: Math.max(0, Math.min(100, ((e - s) / span) * 100)),
+      kind,
+    });
+  }
+  if (raw.length === 0) return [];
+
+  raw.sort((a, b) => a.leftPct - b.leftPct);
+
+  // Merge adjacent segments of the same kind
+  const sameMerged = [];
+  for (const seg of raw) {
+    const prev = sameMerged[sameMerged.length - 1];
+    if (prev && prev.kind === seg.kind && seg.leftPct <= prev.leftPct + prev.widthPct + 0.05) {
+      const right = Math.min(100, Math.max(prev.leftPct + prev.widthPct, seg.leftPct + seg.widthPct));
+      prev.widthPct = right - prev.leftPct;
+    } else {
+      sameMerged.push({ ...seg });
+    }
+  }
+
+  // Collapse sub-1.5% micro slivers into neighbors
+  const MIN_WIDTH_PCT = 1.5;
+  const out = [];
+  for (const seg of sameMerged) {
+    if (seg.widthPct < MIN_WIDTH_PCT && out.length > 0) {
+      const prev = out[out.length - 1];
+      const right = Math.min(100, Math.max(prev.leftPct + prev.widthPct, seg.leftPct + seg.widthPct));
+      prev.widthPct = right - prev.leftPct;
+    } else {
+      out.push(seg);
+    }
+  }
+  if (out.length > 1 && out[0].widthPct < MIN_WIDTH_PCT) {
+    const first = out.shift();
+    const right = Math.min(100, out[0].leftPct + out[0].widthPct);
+    out[0].leftPct = first.leftPct;
+    out[0].widthPct = right - first.leftPct;
+  }
+
+  return out;
+}
+
+export function resolveFireControlState(lastCmdAck, pendingLocalCmd, now = Date.now(), ackTtlMs = 2400) {
+  const ts = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+  const ttl = typeof ackTtlMs === "number" && Number.isFinite(ackTtlMs) && ackTtlMs >= 0 ? ackTtlMs : 2400;
+
+  if (pendingLocalCmd && typeof pendingLocalCmd === "object") {
+    const pendingId = pendingLocalCmd.id ?? null;
+    const isAcked = Boolean(
+      lastCmdAck &&
+        pendingId &&
+        lastCmdAck.id === pendingId &&
+        lastCmdAck.status &&
+        lastCmdAck.status !== "queued",
+    );
+    const pendingAt = pendingLocalCmd.at ?? pendingLocalCmd.startedAt;
+    const pendingFresh =
+      typeof pendingAt === "number" && Number.isFinite(pendingAt) ? ts - pendingAt <= 3000 : true;
+    if (!isAcked && pendingFresh) {
+      return {
+        state: "armed",
+        cmdId: pendingId,
+        cmdType: pendingLocalCmd.type ?? null,
+        message: typeof pendingLocalCmd.message === "string" ? pendingLocalCmd.message : "",
+      };
+    }
+  }
+
+  if (lastCmdAck && typeof lastCmdAck === "object") {
+    const ackAt = lastCmdAck.at;
+    const ackAge = typeof ackAt === "number" && Number.isFinite(ackAt) ? ts - ackAt : Infinity;
+    const cmdId = lastCmdAck.id ?? null;
+    const cmdType = lastCmdAck.type ?? null;
+    const message = typeof lastCmdAck.message === "string" ? lastCmdAck.message : "";
+    if (lastCmdAck.status === "queued" && ackAge <= 15_000) {
+      return { state: "armed", cmdId, cmdType, message };
+    }
+    if (lastCmdAck.status === "ok" && ackAge <= ttl) {
+      return { state: "engaged", cmdId, cmdType, message };
+    }
+    if ((lastCmdAck.status === "rejected" || lastCmdAck.status === "error") && ackAge <= ttl) {
+      return { state: "rejected", cmdId, cmdType, message };
+    }
+  }
+
+  return { state: "idle", cmdId: null, cmdType: null, message: "" };
+}
+
+export function resolveSoundMode(raw) {
+  return raw === "subtle" ? "subtle" : "off";
+}
+
+export function nextSoundMode(raw) {
+  return resolveSoundMode(raw) === "subtle" ? "off" : "subtle";
+}
+
+function collectFileActors(file) {
+  const actors = [];
+  const push = (raw) => {
+    const s = typeof raw === "string" ? raw.trim() : "";
+    if (!s) return;
+    const id = s.toLowerCase();
+    if (!actors.some((a) => a.id === id)) {
+      actors.push({ id, label: s.toUpperCase() });
+    }
+  };
+  if (file?.byWorker || file?.workerRole || file?.workerAddress || file?.workerName) {
+    push(file.workerRole || file.workerName || file.workerAddress);
+  }
+  if (Array.isArray(file?.actors)) {
+    for (const a of file.actors) push(typeof a === "string" ? a : a?.id || a?.role || a?.label);
+  }
+  if (Array.isArray(file?.roles)) {
+    for (const r of file.roles) push(r);
+  }
+  if (typeof file?.editedBy === "string") {
+    push(file.editedBy);
+  } else if (Array.isArray(file?.editedBy)) {
+    for (const e of file.editedBy) push(e);
+  }
+  if (actors.length === 0) {
+    actors.push({ id: "main", label: "MAIN" });
+  }
+  return actors;
+}
+
+export function extractTouchedActors(files = []) {
+  const list = Array.isArray(files) ? files : [];
+  const counts = new Map();
+  const labels = new Map();
+  for (const file of list) {
+    if (!file || typeof file !== "object") continue;
+    for (const actor of collectFileActors(file)) {
+      counts.set(actor.id, (counts.get(actor.id) ?? 0) + 1);
+      if (!labels.has(actor.id)) labels.set(actor.id, actor.label);
+    }
+  }
+  const rest = [...counts.entries()]
+    .map(([id, count]) => ({ id, label: labels.get(id) ?? id.toUpperCase(), count }))
+    .sort((a, b) => {
+      if (a.id === "main") return -1;
+      if (b.id === "main") return 1;
+      return b.count - a.count || a.id.localeCompare(b.id);
+    });
+  return [{ id: "all", label: "ALL", count: list.length }, ...rest];
+}
+
+export function filterTouchedFiles(files = [], actorId = "all") {
+  const list = Array.isArray(files) ? files : [];
+  const norm = typeof actorId === "string" ? actorId.trim().toLowerCase() : "";
+  if (!norm || norm === "all") return list;
+  return list.filter((file) => {
+    if (!file || typeof file !== "object") return false;
+    return collectFileActors(file).some((a) => a.id === norm);
   });
 }

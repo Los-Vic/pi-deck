@@ -6,7 +6,20 @@ import { type Component, Text, truncateToWidth, visibleWidth } from "@earendil-w
 import type { CockpitActiveTool, CockpitPhase } from "./herdr-bridge.ts";
 
 export const DEFAULT_DECK_TITLE = "GRAY'S CONTROL CENTER";
-export const COCKPIT_TOOL_NAMES = new Set<string>(["bash", "read", "edit", "write", "herdr_dispatch"]);
+export const COCKPIT_TOOL_NAMES = new Set<string>([
+  "bash",
+  "read",
+  "edit",
+  "write",
+  "herdr_dispatch",
+  "grep",
+  "find",
+  "ls",
+  "ask_user",
+  "herdr_report",
+  "web_search",
+  "fetch_content",
+]);
 const RADAR_FRAMES = ["◢", "◣", "◤", "◥"] as const;
 const RADAR_INTERVAL_MS = 130;
 const WORKING_MSG_THROTTLE_MS = 350;
@@ -492,13 +505,18 @@ export function formatFooterLine(
   return wrapOuter(truncateToWidth(tight, innerWidth, "…"));
 }
 
-function summarizeToolTarget(toolName: string, args: unknown, cwd: string): { label: string; detail: string } {
+function truncateTextSingleLine(raw: unknown, maxLen: number): string {
+  const s = sanitizeSingleLine(raw).replace(/\s+/g, " ");
+  if (!s) return "";
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+}
+
+export function summarizeToolTarget(toolName: string, args: unknown, cwd: string): { label: string; detail: string } {
   const a = args && typeof args === "object" ? (args as Record<string, unknown>) : {};
   const rawPath = typeof a.file_path === "string" ? a.file_path : typeof a.path === "string" ? a.path : "";
   switch (toolName) {
     case "bash": {
-      const rawCmd = typeof a.command === "string" ? sanitizeSingleLine(a.command).replace(/\s+/g, " ") : "";
-      const cmd = rawCmd.length > 72 ? rawCmd.slice(0, 71) + "…" : rawCmd;
+      const cmd = truncateTextSingleLine(a.command, 72);
       const timeout = typeof a.timeout === "number" && Number.isFinite(a.timeout) && a.timeout > 0 ? ` [${a.timeout}s]` : "";
       return { label: "BASH", detail: cmd + timeout };
     }
@@ -532,6 +550,54 @@ function summarizeToolTarget(toolName: string, args: unknown, cwd: string): { la
       }
       const mode = a.wait === false ? " [ASYNC]" : " [WAIT]";
       return { label: "DISPATCH", detail: target + mode };
+    }
+    case "grep": {
+      const pat = truncateTextSingleLine(a.pattern, 48);
+      const p = rawPath ? formatToolPath(rawPath, cwd) : "";
+      const detail = pat && p ? `${pat} (${p})` : pat || p;
+      return { label: "GREP", detail };
+    }
+    case "find": {
+      const pat = truncateTextSingleLine(a.pattern, 48);
+      const p = rawPath ? formatToolPath(rawPath, cwd) : "";
+      const detail = pat && p ? `${pat} (${p})` : pat || p;
+      return { label: "FIND", detail };
+    }
+    case "ls": {
+      const p = rawPath ? formatToolPath(rawPath, cwd) : ".";
+      return { label: "LS", detail: p };
+    }
+    case "ask_user": {
+      const title = truncateTextSingleLine(a.title, 56);
+      const questions = Array.isArray(a.questions) ? a.questions : [];
+      const firstQ =
+        questions[0] && typeof questions[0] === "object"
+          ? (questions[0] as Record<string, unknown>)
+          : null;
+      const firstPrompt = firstQ ? truncateTextSingleLine(firstQ.prompt ?? firstQ.label, 56) : "";
+      const fallbackPrompt = truncateTextSingleLine(a.prompt, 56);
+      const detail = title || firstPrompt || fallbackPrompt;
+      return { label: "ASK", detail };
+    }
+    case "herdr_report": {
+      const status = typeof a.status === "string" && sanitizeSingleLine(a.status)
+        ? sanitizeSingleLine(a.status).toUpperCase()
+        : "";
+      const summary = truncateTextSingleLine(a.summary, 48);
+      const detail = status && summary ? `[${status}] ${summary}` : status ? `[${status}]` : summary;
+      return { label: "REPORT", detail };
+    }
+    case "web_search": {
+      const queries = Array.isArray(a.queries) ? a.queries : [];
+      const q = truncateTextSingleLine(a.query ?? queries[0], 56);
+      const extra = queries.length > 1 ? ` (+${queries.length - 1})` : "";
+      return { label: "SEARCH", detail: q + extra };
+    }
+    case "fetch_content": {
+      const urls = Array.isArray(a.urls) ? a.urls : [];
+      const u = truncateTextSingleLine(a.url ?? urls[0], 56);
+      const extra = urls.length > 1 ? ` (+${urls.length - 1})` : "";
+      return { label: "FETCH", detail: u + extra };
     }
     default:
       return { label: sanitizeSingleLine(toolName).toUpperCase(), detail: "" };
@@ -671,6 +737,10 @@ export class CockpitUiController {
       msg = rate !== null && rate > 0
         ? `STREAMING // 生成响应 · ${Math.round(rate)} tok/s`
         : "STREAMING // 生成响应中…";
+    } else if (phase === "blocked") {
+      const activeTool = this.telemetry.getActiveTool();
+      const target = activeTool?.target ? ` · ${sanitizeSingleLine(activeTool.target)}` : "";
+      msg = `BLOCKED // 等待用户响应${target}`;
     } else if (phase === "tool" || phase === "waiting_sub") {
       const activeTool = this.telemetry.getActiveTool();
       if (activeTool) {
@@ -1054,8 +1124,19 @@ export class CockpitUiController {
     try {
       const gitPath = path.join(ctx.cwd, ".git");
       const stat = fs.statSync(gitPath);
+      let gitDir: string | null = null;
       if (stat.isDirectory()) {
-        const headPath = path.join(gitPath, "HEAD");
+        gitDir = gitPath;
+      } else if (stat.isFile()) {
+        const pointer = fs.readFileSync(gitPath, "utf8").trim();
+        const match = /^gitdir:\s*(.+)$/i.exec(pointer);
+        if (match && match[1]) {
+          const rawDir = match[1].trim();
+          gitDir = path.isAbsolute(rawDir) ? rawDir : path.resolve(ctx.cwd, rawDir);
+        }
+      }
+      if (gitDir) {
+        const headPath = path.join(gitDir, "HEAD");
         const content = fs.readFileSync(headPath, "utf8").trim();
         if (content.startsWith("ref: refs/heads/")) {
           branch = content.slice("ref: refs/heads/".length);
@@ -1063,7 +1144,6 @@ export class CockpitUiController {
           branch = content ? content.slice(0, 7) : null;
         }
       }
-      // Worktree `.git` file silently degrades to null until footerData supplies branch
     } catch {
       branch = null;
     }

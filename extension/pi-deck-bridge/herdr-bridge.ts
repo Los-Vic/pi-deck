@@ -66,11 +66,33 @@ export interface TelemetryDetailSnapshot {
   touched: Record<string, TouchedFileDetailPayload>;
 }
 
-export type CockpitPhase = "idle" | "thinking" | "streaming" | "tool" | "waiting_sub";
+export type CockpitPhase = "idle" | "thinking" | "streaming" | "tool" | "waiting_sub" | "blocked";
 
 export interface CockpitActiveTool {
   name: string;
   target: string | null;
+  startedAt: number;
+}
+
+export interface CockpitPhaseHistoryItem {
+  phase: CockpitPhase;
+  startedAt: number;
+  endedAt: number | null;
+  toolName?: string;
+}
+
+export interface CockpitCompactionState {
+  active: boolean;
+  lastCompactedAt: number | null;
+  tokensBefore: number | null;
+  reason: string | null;
+}
+
+export interface CockpitPendingAsk {
+  title?: string;
+  prompt: string;
+  questionCount: number;
+  options: string[];
   startedAt: number;
 }
 
@@ -86,7 +108,19 @@ export interface TelemetryCockpitMetrics {
   toolCalls: number;
   toolErrors: number;
   activeTool: CockpitActiveTool | null;
+  activeTools?: CockpitActiveTool[];
+  phaseHistory?: CockpitPhaseHistoryItem[];
+  compaction?: CockpitCompactionState;
+  pendingAsk?: CockpitPendingAsk | null;
   speedHistory: number[];
+}
+
+export interface TelemetryCommandAck {
+  id: string;
+  type: BridgeCommand["type"];
+  status: "ok" | "queued" | "rejected" | "error";
+  message?: string;
+  at: number;
 }
 
 export interface PromptShortcutView {
@@ -116,6 +150,7 @@ export interface MainTelemetrySnapshot {
   context: TelemetryContextInfo;
   turns: number;
   cockpit?: TelemetryCockpitMetrics;
+  lastCmdAck?: TelemetryCommandAck | null;
   tierBar: { items: TierCommandView[]; isCustomModel: boolean };
   promptBar?: PromptShortcutView[];
   configuredRoles: string[];
@@ -151,6 +186,8 @@ export interface SubagentTelemetrySnapshot {
   model: TelemetryModelInfo | null;
   context: TelemetryContextInfo;
   turns: number;
+  cockpit?: TelemetryCockpitMetrics;
+  lastCmdAck?: TelemetryCommandAck | null;
   touched?: {
     totals: { files: number; added: number; removed: number };
     files: Array<TouchedFileEntry & { hasPatch?: boolean }>;
@@ -163,8 +200,18 @@ export type BridgeCommand =
   | { id: string; type: "select_tier"; cmdName: string }
   | { id: string; type: "sync_workers" }
   | { id: string; type: "set_theme"; theme: string }
+  | { id: string; type: "abort_turn" }
+  | { id: string; type: "steer_turn"; text: string; deliverAs?: "steer" | "followUp" }
   | { id: string; type: "run_slash"; command: string; args?: string; mode?: "send" | "draft" }
-  | { id: string; type: "dispatch_role"; roleId: string; task: string; mode?: "send" | "draft" }
+  | {
+      id: string;
+      type: "dispatch_role";
+      roleId: string;
+      task: string;
+      mode?: "send" | "draft";
+      waitMode?: "sync" | "async";
+      contextFiles?: string[];
+    }
   | { id: string; type: "quote_to_main"; text: string; sourceLabel?: string };
 
 export interface HerdrBridgeOptions {
@@ -775,6 +822,18 @@ export function parseBridgeCommand(raw: string): BridgeCommand | null {
     if (!THEME_NAME_PATTERN.test(theme)) return null;
     return { id, type: "set_theme", theme };
   }
+  if (obj.type === "abort_turn") {
+    return { id, type: "abort_turn" };
+  }
+  if (obj.type === "steer_turn" && typeof obj.text === "string") {
+    const text = obj.text
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+      .trim()
+      .slice(0, 8000);
+    if (!text) return null;
+    const deliverAs: "steer" | "followUp" = obj.deliverAs === "followUp" ? "followUp" : "steer";
+    return { id, type: "steer_turn", text, deliverAs };
+  }
   if (obj.type === "run_slash" && typeof obj.command === "string") {
     const command = obj.command.trim();
     if (!PROMPT_NAME_PATTERN.test(command)) return null;
@@ -798,7 +857,26 @@ export function parseBridgeCommand(raw: string): BridgeCommand | null {
       .slice(0, 8000);
     if (!task) return null;
     const mode: "send" | "draft" = obj.mode === "draft" ? "draft" : "send";
-    return { id, type: "dispatch_role", roleId, task, mode };
+    const waitMode: "sync" | "async" = obj.waitMode === "async" ? "async" : "sync";
+    const out: Extract<BridgeCommand, { type: "dispatch_role" }> = {
+      id,
+      type: "dispatch_role",
+      roleId,
+      task,
+      mode,
+      waitMode,
+    };
+    if (Array.isArray(obj.contextFiles)) {
+      const cleanedFiles = obj.contextFiles
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 512))
+        .filter(Boolean)
+        .slice(0, 12);
+      if (cleanedFiles.length > 0) {
+        out.contextFiles = cleanedFiles;
+      }
+    }
+    return out;
   }
   if (obj.type === "quote_to_main" && typeof obj.text === "string") {
     const text = obj.text
@@ -865,7 +943,7 @@ export class HerdrBridge {
 
     process.on("exit", this.handleProcessExit);
     this.ensureDir();
-    if (!this.isSubagent && (this.onCommand || this.onSubagentTouched)) {
+    if (this.onCommand || (!this.isSubagent && this.onSubagentTouched)) {
       this.startCommandInbox();
     }
     if (!this.isSubagent) {
@@ -951,7 +1029,9 @@ export class HerdrBridge {
 
   private startCommandInbox(): void {
     this.checkCommandFile();
-    this.checkSubagentTouchedSpools();
+    if (!this.isSubagent && this.onSubagentTouched) {
+      this.checkSubagentTouchedSpools();
+    }
 
     try {
       this.watcher = fs.watch(this.telemetryDir, { persistent: false }, (_eventType, filename) => {
@@ -960,7 +1040,7 @@ export class HerdrBridge {
         if (!name || name === this.cmdFileName) {
           this.checkCommandFile();
         }
-        if (!name || name.startsWith(this.subTouchedPrefix)) {
+        if (!this.isSubagent && this.onSubagentTouched && (!name || name.startsWith(this.subTouchedPrefix))) {
           this.checkSubagentTouchedSpools();
         }
       });
@@ -974,7 +1054,9 @@ export class HerdrBridge {
     this.cmdPollTimer = setInterval(() => {
       if (this.disposed) return;
       this.checkCommandFile();
-      this.checkSubagentTouchedSpools();
+      if (!this.isSubagent && this.onSubagentTouched) {
+        this.checkSubagentTouchedSpools();
+      }
     }, CMD_POLL_MS);
     this.cmdPollTimer.unref?.();
   }

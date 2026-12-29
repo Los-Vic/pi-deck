@@ -20,6 +20,11 @@
       "title": "Pi Deck: Open Cost Ledger",
       "command": "pi-deck.ledger",
       "words": "pi deck cost ledger burn tokens cache history"
+    },
+    {
+      "title": "Pi Deck: Toggle Micro-Acoustics (Off / Subtle)",
+      "command": "pi-deck.sound",
+      "words": "pi deck sound audio chime notification subtle off"
     }
   ]
 }

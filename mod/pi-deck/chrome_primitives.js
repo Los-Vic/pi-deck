@@ -1,6 +1,71 @@
 import { div, svg, PathBuilder, Background } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { layout, layoutOptions, run, setShared, settings, shared, window } from "herdr";
+import { detectDeckThemeVariant } from "./deck_model.js";
+
+const NATIVE_CACHE_MAX = 256;
+const _pathCache = new Map();
+const _bgCache = new Map();
+let _unitRectPath = null;
+let _dashBusPath = null;
+
+function lruGet(cache, key) {
+  if (!cache.has(key)) return undefined;
+  const val = cache.get(key);
+  cache.delete(key);
+  cache.set(key, val);
+  return val;
+}
+
+function lruSet(cache, key, value) {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= NATIVE_CACHE_MAX) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cache.set(key, value);
+  return value;
+}
+
+function getUnitRectPath() {
+  if (_unitRectPath) return _unitRectPath;
+  _unitRectPath = PathBuilder.fill()
+    .move_to("0%", "0%")
+    .line_to("100%", "0%")
+    .line_to("100%", "100%")
+    .line_to("0%", "100%")
+    .close()
+    .build();
+  return _unitRectPath;
+}
+
+function getCachedLinearGradient(angle, fromColor, toColor, colorSpace = "oklab") {
+  const key = `lg|${angle}|${fromColor}|${toColor}|${colorSpace}`;
+  const hit = lruGet(_bgCache, key);
+  if (hit !== undefined) return hit;
+  let bg = Background.linear_gradient(angle, fromColor, toColor);
+  if (colorSpace && typeof bg.color_space === "function") bg = bg.color_space(colorSpace);
+  return lruSet(_bgCache, key, bg);
+}
+
+function getCachedCheckerboard(color, size) {
+  const key = `cb|${color}|${size}`;
+  const hit = lruGet(_bgCache, key);
+  if (hit !== undefined) return hit;
+  return lruSet(_bgCache, key, Background.checkerboard(color, size));
+}
+
+function getCachedPatternSlash(color, width, interval) {
+  const key = `ps|${color}|${width}|${interval}`;
+  const hit = lruGet(_bgCache, key);
+  if (hit !== undefined) return hit;
+  return lruSet(_bgCache, key, Background.pattern_slash(color, width, interval));
+}
+
+export function resolveDeckThemeVariant(t) {
+  return detectDeckThemeVariant(t?.accent);
+}
 
 // Tiered carbon-weave micro-checkerboard texture tokens
 export const DECK_TEXTURE = {
@@ -43,6 +108,9 @@ export function deckIcon(name, size = 14) {
 
 export function buildStrokePath(points, strokeW, closed = false, dashArray = null) {
   if (!Array.isArray(points) || points.length < 2) return null;
+  const key = `s|${strokeW}|${closed ? 1 : 0}|${Array.isArray(dashArray) ? dashArray.join(",") : ""}|${points.map((p) => `${p[0]},${p[1]}`).join(";")}`;
+  const hit = lruGet(_pathCache, key);
+  if (hit !== undefined) return hit;
   let pb = PathBuilder.stroke(strokeW);
   if (Array.isArray(dashArray) && typeof pb.dash_array === "function") {
     pb = pb.dash_array(dashArray);
@@ -52,7 +120,7 @@ export function buildStrokePath(points, strokeW, closed = false, dashArray = nul
     pb = pb.line_to(points[i][0], points[i][1]);
   }
   if (closed) pb = pb.close();
-  return pb.build();
+  return lruSet(_pathCache, key, pb.build());
 }
 
 export function buildChamferVertices(cutX = 4, cutY = 12, insetX = 0, insetY = 0) {
@@ -76,24 +144,20 @@ export function buildChamferVertices(cutX = 4, cutY = 12, insetX = 0, insetY = 0
 
 export function buildPolygonFill(pts) {
   if (!Array.isArray(pts) || pts.length < 3) return null;
+  const key = `f|${pts.map((p) => `${p[0]},${p[1]}`).join(";")}`;
+  const hit = lruGet(_pathCache, key);
+  if (hit !== undefined) return hit;
   let pb = PathBuilder.fill().move_to(pts[0][0], pts[0][1]);
   for (let i = 1; i < pts.length; i++) {
     pb = pb.line_to(pts[i][0], pts[i][1]);
   }
-  return pb.close().build();
+  return lruSet(_pathCache, key, pb.close().build());
 }
 
 export function renderGradientOverlay(angle, fromColor, toColor) {
   if (!globalThis.window?.paint_path) return div().absolute().inset_0();
-  const rect = PathBuilder.fill()
-    .move_to("0%", "0%")
-    .line_to("100%", "0%")
-    .line_to("100%", "100%")
-    .line_to("0%", "100%")
-    .close()
-    .build();
-  let bg = Background.linear_gradient(angle, fromColor, toColor);
-  if (typeof bg.color_space === "function") bg = bg.color_space("oklab");
+  const rect = getUnitRectPath();
+  const bg = getCachedLinearGradient(angle, fromColor, toColor, "oklab");
   return globalThis.window
     .paint_path(rect, bg)
     .absolute()
@@ -104,15 +168,10 @@ export function renderCheckerOverlay(color = DECK_TEXTURE.CHROME, size = DECK_TE
   if (!color || !globalThis.window?.paint_path || !Background?.checkerboard) {
     return div().absolute().inset_0();
   }
-  const rect = PathBuilder.fill()
-    .move_to("0%", "0%")
-    .line_to("100%", "0%")
-    .line_to("100%", "100%")
-    .line_to("0%", "100%")
-    .close()
-    .build();
+  const rect = getUnitRectPath();
+  const bg = getCachedCheckerboard(color, size);
   return globalThis.window
-    .paint_path(rect, Background.checkerboard(color, size))
+    .paint_path(rect, bg)
     .absolute()
     .inset_0();
 }
@@ -121,15 +180,10 @@ export function renderSlashOverlay(color, width = 1.5, interval = 8) {
   if (!globalThis.window?.paint_path || !Background?.pattern_slash) {
     return div().absolute().inset_0();
   }
-  const rect = PathBuilder.fill()
-    .move_to("0%", "0%")
-    .line_to("100%", "0%")
-    .line_to("100%", "100%")
-    .line_to("0%", "100%")
-    .close()
-    .build();
+  const rect = getUnitRectPath();
+  const bg = getCachedPatternSlash(color, width, interval);
   return globalThis.window
-    .paint_path(rect, Background.pattern_slash(color, width, interval))
+    .paint_path(rect, bg)
     .absolute()
     .inset_0();
 }
@@ -353,16 +407,24 @@ export function renderTopChamferTab({
     );
 }
 
-export function renderDashedBusLine(lineCol, nodeCol = null, opts = null) {
+export function renderDashedBusLine(lineCol, nodeCol = null, opts = {}) {
   const active = Boolean(opts?.active);
   const packetCol = opts?.packetCol || nodeCol || lineCol;
   const mp = opts?.mp ?? null;
+  const canAnimate =
+    active &&
+    opts?.motionAllowed !== false &&
+    (opts?.motionAllowed === true || Boolean(mp?.ambient));
+  const travelMax = Math.max(24, Math.round((Number(opts?.busWidth) || 96) - 16));
   const canPaint = Boolean(globalThis.window?.paint_path);
   let dashPath = null;
   if (canPaint) {
-    let pb = PathBuilder.stroke(1.0);
-    if (typeof pb.dash_array === "function") pb = pb.dash_array([4, 3]);
-    dashPath = pb.move_to("0%", "50%").line_to("100%", "50%").build();
+    if (!_dashBusPath) {
+      let pb = PathBuilder.stroke(1.0);
+      if (typeof pb.dash_array === "function") pb = pb.dash_array([4, 3]);
+      _dashBusPath = pb.move_to("0%", "50%").line_to("100%", "50%").build();
+    }
+    dashPath = _dashBusPath;
   }
   const dotColor = nodeCol || lineCol;
   return h_flex()
@@ -384,7 +446,7 @@ export function renderDashedBusLine(lineCol, nodeCol = null, opts = null) {
         .when(!dashPath, (el) =>
           el.child(div().absolute().top(2.5).left(0).right(0).h(1).bg(lineCol)),
         )
-        .when(active && Boolean(mp?.ambient), (el) =>
+        .when(canAnimate, (el) =>
           el.child(
             div()
               .absolute()
@@ -393,7 +455,7 @@ export function renderDashedBusLine(lineCol, nodeCol = null, opts = null) {
               .w(10)
               .h(2)
               .bg(packetCol)
-              .loop("left", { from: 0, to: 64, period: 1600, easing: "ease-in-out" }),
+              .loop("left", { from: 0, to: travelMax, period: 1600, easing: "ease-in-out" }),
           ),
         ),
     )

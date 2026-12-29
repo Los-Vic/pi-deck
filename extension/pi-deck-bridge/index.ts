@@ -16,8 +16,12 @@ import {
   writeSubagentTouchedSpool,
   type BridgeCommand,
   type CockpitActiveTool,
+  type CockpitCompactionState,
+  type CockpitPendingAsk,
   type CockpitPhase,
+  type CockpitPhaseHistoryItem,
   type TelemetryCockpitMetrics,
+  type TelemetryCommandAck,
   type TelemetrySnapshot,
 } from "./herdr-bridge.ts";
 import {
@@ -31,6 +35,49 @@ const VALID_THINKING = new Set<string>(["off", "minimal", "low", "medium", "high
 const HC_POLL_INTERVAL_MS = 1800;
 const STREAM_PUBLISH_THROTTLE_MS = 450;
 const MAX_SPEED_HISTORY = 10;
+const MAX_ACTIVE_TOOLS = 6;
+const MAX_PHASE_HISTORY = 16;
+const SHORT_SAME_PHASE_MERGE_MS = 250;
+
+function extractPendingAsk(args: unknown, now: number): CockpitPendingAsk {
+  if (!args || typeof args !== "object") {
+    return { prompt: "Awaiting user input", questionCount: 0, options: [], startedAt: now };
+  }
+  const a = args as Record<string, unknown>;
+  const title = typeof a.title === "string" && a.title.trim() ? a.title.trim().slice(0, 120) : undefined;
+  const questions = Array.isArray(a.questions) ? a.questions : [];
+  const firstQ =
+    questions[0] && typeof questions[0] === "object"
+      ? (questions[0] as Record<string, unknown>)
+      : null;
+  const rawPrompt = firstQ
+    ? typeof firstQ.prompt === "string" && firstQ.prompt.trim()
+      ? firstQ.prompt
+      : typeof firstQ.label === "string"
+        ? firstQ.label
+        : ""
+    : typeof a.prompt === "string"
+      ? a.prompt
+      : "";
+  const prompt = rawPrompt.trim().slice(0, 500) || title || "Awaiting user input";
+  const rawOptions = firstQ && Array.isArray(firstQ.options) ? firstQ.options : [];
+  const options: string[] = [];
+  for (const opt of rawOptions) {
+    if (options.length >= 4) break;
+    if (!opt || typeof opt !== "object") continue;
+    const o = opt as Record<string, unknown>;
+    const label = typeof o.label === "string" ? o.label.trim() : "";
+    if (!label) continue;
+    options.push(o.recommended === true ? `★ ${label}` : label);
+  }
+  return {
+    ...(title ? { title } : {}),
+    prompt,
+    questionCount: questions.length,
+    options,
+    startedAt: now,
+  };
+}
 
 function extractToolTarget(toolName: string, args: unknown): string | null {
   if (!args || typeof args !== "object") return null;
@@ -47,6 +94,18 @@ function extractToolTarget(toolName: string, args: unknown): string | null {
       return `${a.workers.length} workers`;
     }
     if (typeof a.role === "string" && a.role.trim()) return a.role.trim();
+  }
+  if (toolName === "ask_user") {
+    if (typeof a.title === "string" && a.title.trim()) {
+      const t = a.title.trim();
+      return t.length > 32 ? `${t.slice(0, 31)}…` : t;
+    }
+    const questions = Array.isArray(a.questions) ? a.questions : [];
+    const firstQ = questions[0] && typeof questions[0] === "object" ? (questions[0] as Record<string, unknown>) : null;
+    if (firstQ && typeof firstQ.prompt === "string" && firstQ.prompt.trim()) {
+      const p = firstQ.prompt.trim();
+      return p.length > 32 ? `${p.slice(0, 31)}…` : p;
+    }
   }
   if (typeof a.query === "string" && a.query.trim()) {
     const q = a.query.trim();
@@ -108,6 +167,8 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   let currentCtx: ExtensionContext | undefined;
   let hcPollTimer: ReturnType<typeof setInterval> | undefined;
   let herdrBridge: HerdrBridge | undefined;
+  let lastCmdAck: TelemetryCommandAck | null = null;
+  let pendingAskToolCallId: string | null = null;
 
   const cockpit = {
     phase: "idle" as CockpitPhase,
@@ -125,14 +186,60 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     toolCalls: 0,
     toolErrors: 0,
     activeTools: new Map<string, CockpitActiveTool>(),
+    phaseHistory: [] as CockpitPhaseHistoryItem[],
+    compaction: {
+      active: false,
+      lastCompactedAt: null,
+      tokensBefore: null,
+      reason: null,
+    } as CockpitCompactionState,
+    pendingAsk: null as CockpitPendingAsk | null,
     speedHistory: [] as number[],
     lastStreamPublishAt: 0,
   };
 
-  const setCockpitPhase = (nextPhase: CockpitPhase, now = Date.now()): boolean => {
-    if (cockpit.phase === nextPhase) return false;
+  const setCockpitPhase = (nextPhase: CockpitPhase, now = Date.now(), toolName?: string): boolean => {
+    const prevPhase = cockpit.phase;
+    const last = cockpit.phaseHistory[cockpit.phaseHistory.length - 1];
+    if (prevPhase === nextPhase) {
+      if (toolName && last && last.endedAt === null && last.toolName !== toolName) {
+        last.endedAt = now;
+        cockpit.phaseHistory.push({ phase: nextPhase, startedAt: now, endedAt: null, toolName });
+        if (cockpit.phaseHistory.length > MAX_PHASE_HISTORY) {
+          cockpit.phaseHistory.splice(0, cockpit.phaseHistory.length - MAX_PHASE_HISTORY);
+        }
+        cockpit.phaseStartedAt = now;
+        return true;
+      }
+      return false;
+    }
+
+    if (last && last.endedAt === null) {
+      last.endedAt = now;
+    }
     cockpit.phase = nextPhase;
     cockpit.phaseStartedAt = nextPhase === "idle" ? null : now;
+
+    if (nextPhase !== "idle") {
+      const updatedLast = cockpit.phaseHistory[cockpit.phaseHistory.length - 1];
+      const sameAsLast =
+        updatedLast &&
+        updatedLast.phase === nextPhase &&
+        (updatedLast.toolName ?? undefined) === (toolName ?? undefined);
+      if (sameAsLast && updatedLast.endedAt !== null && now - updatedLast.endedAt <= SHORT_SAME_PHASE_MERGE_MS) {
+        updatedLast.endedAt = null;
+      } else {
+        cockpit.phaseHistory.push({
+          phase: nextPhase,
+          startedAt: now,
+          endedAt: null,
+          ...(toolName ? { toolName } : {}),
+        });
+      }
+      if (cockpit.phaseHistory.length > MAX_PHASE_HISTORY) {
+        cockpit.phaseHistory.splice(0, cockpit.phaseHistory.length - MAX_PHASE_HISTORY);
+      }
+    }
     return true;
   };
 
@@ -152,6 +259,15 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     cockpit.toolCalls = 0;
     cockpit.toolErrors = 0;
     cockpit.activeTools.clear();
+    cockpit.phaseHistory = [];
+    cockpit.compaction = {
+      active: false,
+      lastCompactedAt: null,
+      tokensBefore: null,
+      reason: null,
+    };
+    cockpit.pendingAsk = null;
+    pendingAskToolCallId = null;
     cockpit.speedHistory = [];
     cockpit.lastStreamPublishAt = 0;
   };
@@ -192,10 +308,9 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   };
 
   const buildCockpitMetrics = (): TelemetryCockpitMetrics => {
-    let activeTool: CockpitActiveTool | null = null;
-    for (const tool of cockpit.activeTools.values()) {
-      activeTool = tool;
-    }
+    const sortedActiveTools = [...cockpit.activeTools.values()].sort((a, b) => a.startedAt - b.startedAt);
+    const activeTools = sortedActiveTools.slice(0, MAX_ACTIVE_TOOLS).map((t) => ({ ...t }));
+    const activeTool = sortedActiveTools.length > 0 ? { ...sortedActiveTools[sortedActiveTools.length - 1] } : null;
     const sessionCacheHitPct =
       cockpit.sessionPromptTotal > 0
         ? Math.max(
@@ -215,6 +330,12 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       toolCalls: cockpit.toolCalls,
       toolErrors: cockpit.toolErrors,
       activeTool,
+      activeTools,
+      phaseHistory: cockpit.phaseHistory.slice(-MAX_PHASE_HISTORY).map((h) => ({ ...h })),
+      compaction: { ...cockpit.compaction },
+      pendingAsk: cockpit.pendingAsk
+        ? { ...cockpit.pendingAsk, options: [...cockpit.pendingAsk.options] }
+        : null,
       speedHistory: cockpit.speedHistory.slice(-MAX_SPEED_HISTORY),
     };
   };
@@ -294,7 +415,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       }
     }
 
-    const cacheHitPct = isSubagent ? null : (getSessionCacheHitPct() ?? cockpit.cacheHitPct ?? null);
+    const cacheHitPct = getSessionCacheHitPct() ?? cockpit.cacheHitPct ?? null;
     costLedger.upsert({
       sessionId,
       terminalId: HC_TERMINAL_ID,
@@ -321,11 +442,13 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   };
 
   const getActiveTool = (): CockpitActiveTool | null => {
-    let activeTool: CockpitActiveTool | null = null;
+    let latest: CockpitActiveTool | null = null;
     for (const tool of cockpit.activeTools.values()) {
-      activeTool = tool;
+      if (!latest || tool.startedAt >= latest.startedAt) {
+        latest = tool;
+      }
     }
-    return activeTool;
+    return latest;
   };
 
   const getSessionCacheHitPct = (): number | null => {
@@ -396,32 +519,41 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     themeName: string,
     ctx: ExtensionContext,
     syncHerdr: boolean,
-  ): Promise<void> => {
+  ): Promise<{ status: TelemetryCommandAck["status"]; message?: string }> => {
     if (!VALID_DECK_THEMES.has(themeName)) {
       const safeName = sanitizeSingleLine(themeName).slice(0, 64);
-      ctx.ui.notify(
-        `未知主题 "${safeName}"，可选：amethyst (${DECK_THEME_AMETHYST}) / vermilion (${DECK_THEME_VERMILION})`,
-        "warning",
-      );
-      return;
+      if (ctx.mode === "tui") {
+        ctx.ui.notify(
+          `未知主题 "${safeName}"，可选：amethyst (${DECK_THEME_AMETHYST}) / vermilion (${DECK_THEME_VERMILION})`,
+          "warning",
+        );
+      }
+      return { status: "rejected", message: `Unknown theme: ${safeName}` };
     }
     const res = ctx.ui.setTheme(themeName);
     if (!res.success) {
-      ctx.ui.notify(`切换主题失败: ${res.error || themeName}`, "warning");
-      return;
+      if (ctx.mode === "tui") {
+        ctx.ui.notify(`切换主题失败: ${res.error || themeName}`, "warning");
+      }
+      return { status: "rejected", message: res.error || `Failed to set theme: ${themeName}` };
     }
     if (syncHerdr && Boolean(HC_TERMINAL_ID)) {
       try {
         const execRes = await pi.exec("herdr-app", ["do", "app.theme", "--name", themeName]);
         if (execRes.code === 0) {
-          ctx.ui.notify(`已三端同步切换主题 → ${themeName}`, "info");
-          return;
+          if (ctx.mode === "tui") {
+            ctx.ui.notify(`已三端同步切换主题 → ${themeName}`, "info");
+          }
+          return { status: "ok", message: `Theme synced: ${themeName}` };
         }
       } catch {
         // Fall through to Pi-only notification
       }
     }
-    ctx.ui.notify(`已切换 Pi 主题 → ${themeName}`, "info");
+    if (ctx.mode === "tui") {
+      ctx.ui.notify(`已切换 Pi 主题 → ${themeName}`, "info");
+    }
+    return { status: "ok", message: `Theme set: ${themeName}` };
   };
 
   pi.registerCommand("cockpit-ui", {
@@ -532,6 +664,8 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         model,
         context,
         turns: harnessStore.selfTurns,
+        cockpit: buildCockpitMetrics(),
+        lastCmdAck,
         touched: {
           totals: touchedStore.totals(),
           files: touchedStore.snapshot().map((f) =>
@@ -605,6 +739,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       context,
       turns: harnessStore.selfTurns,
       cockpit: buildCockpitMetrics(),
+      lastCmdAck,
       tierBar,
       promptBar: discoverPromptShortcuts(ctx.cwd, trusted),
       configuredRoles: Object.keys(cfg.roles),
@@ -644,109 +779,193 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     }
   };
 
-  const handleSelectTier = async (cmdName: string): Promise<void> => {
+  const setCmdAck = (
+    cmd: BridgeCommand,
+    status: TelemetryCommandAck["status"],
+    message?: string,
+  ): void => {
+    lastCmdAck = {
+      id: cmd.id,
+      type: cmd.type,
+      status,
+      ...(message ? { message } : {}),
+      at: Date.now(),
+    };
+    publish(true);
+  };
+
+  const handleSelectTier = async (
+    cmdName: string,
+  ): Promise<{ status: TelemetryCommandAck["status"]; message?: string }> => {
     const ctx = liveContext();
-    if (!ctx || ctx.mode !== "tui") return;
-    if (typeof ctx.isIdle === "function" && !ctx.isIdle()) {
-      ctx.ui.notify("当前回合运行中，请待回合结束后切换档位", "warning");
-      return;
-    }
+    if (!ctx) return { status: "error", message: "No active session context" };
 
     const cfg = harnessStore.getConfig(ctx.cwd, isTrusted(ctx));
     const cmdSpec = cfg.commands.find((c) => c.cmdName === cmdName);
-    if (!cmdSpec) return;
+    if (!cmdSpec) {
+      return { status: "rejected", message: `Unknown tier command: ${cmdName}` };
+    }
     const tier = cfg.tiers[cmdSpec.tierId];
     if (!tier) {
-      ctx.ui.notify(`未找到档位 "${cmdSpec.tierId}" 配置`, "warning");
-      return;
+      if (ctx.mode === "tui") {
+        ctx.ui.notify(`未找到档位 "${cmdSpec.tierId}" 配置`, "warning");
+      }
+      return { status: "rejected", message: `Missing tier config: ${cmdSpec.tierId}` };
     }
 
     const model = ctx.modelRegistry.find(tier.provider, tier.model);
     if (!model) {
-      ctx.ui.notify(`模型未注册: ${tier.provider}/${tier.model}`, "warning");
-      return;
+      if (ctx.mode === "tui") {
+        ctx.ui.notify(`模型未注册: ${tier.provider}/${tier.model}`, "warning");
+      }
+      return { status: "rejected", message: `Model not found: ${tier.provider}/${tier.model}` };
     }
 
     const ok = await pi.setModel(model);
     if (!ok) {
-      ctx.ui.notify(`无法切换至 ${tier.provider}/${tier.model}`, "warning");
-      return;
+      if (ctx.mode === "tui") {
+        ctx.ui.notify(`无法切换至 ${tier.provider}/${tier.model}`, "warning");
+      }
+      return { status: "rejected", message: `Failed to switch model: ${tier.provider}/${tier.model}` };
     }
     const thinking: ThinkingLevel = VALID_THINKING.has(tier.thinking)
       ? (tier.thinking as ThinkingLevel)
       : "high";
     pi.setThinkingLevel(thinking);
-    publish(true);
-    ctx.ui.notify(`已切换 /${cmdName} → ${tier.model} (${thinking})`, "info");
+
+    const idle = !isWorking && (typeof ctx.isIdle !== "function" || ctx.isIdle());
+    if (idle) {
+      if (ctx.mode === "tui") {
+        ctx.ui.notify(`已切换 /${cmdName} → ${tier.model} (${thinking})`, "info");
+      }
+      return { status: "ok", message: `Switched to ${tier.model} (${thinking})` };
+    }
+    if (ctx.mode === "tui") {
+      ctx.ui.notify(`已预约切换 /${cmdName} → ${tier.model} (${thinking})，下一次请求生效`, "info");
+    }
+    return { status: "queued", message: "Armed for next LLM request" };
   };
 
+  const SUBAGENT_ALLOWED_COMMANDS = new Set<BridgeCommand["type"]>([
+    "abort_turn",
+    "steer_turn",
+    "set_theme",
+  ]);
+
   const handleBridgeCommand = async (cmd: BridgeCommand): Promise<void> => {
-    const ctx = liveContext();
-    if (!ctx || isSubagent) return;
-    if (cmd.type === "select_tier") {
-      await handleSelectTier(cmd.cmdName);
-      return;
-    }
-    if (cmd.type === "set_theme") {
-      await applyDeckTheme(cmd.theme, ctx, false);
-      return;
-    }
-    if (cmd.type === "sync_workers") {
-      try {
+    try {
+      const ctx = liveContext();
+      if (!ctx) {
+        setCmdAck(cmd, "error", "No active session context");
+        return;
+      }
+      if (isSubagent && !SUBAGENT_ALLOWED_COMMANDS.has(cmd.type)) {
+        setCmdAck(cmd, "rejected", `Command "${cmd.type}" is disabled in subagent`);
+        return;
+      }
+
+      if (cmd.type === "abort_turn") {
+        const busy = isWorking || (typeof ctx.isIdle === "function" && !ctx.isIdle());
+        if (!busy) {
+          setCmdAck(cmd, "rejected", "Session already idle");
+          return;
+        }
+        ctx.abort();
+        setCmdAck(cmd, "ok", "Turn aborted");
+        return;
+      }
+      if (cmd.type === "steer_turn") {
+        const busy = isWorking || (typeof ctx.isIdle === "function" && !ctx.isIdle());
+        if (busy) {
+          const deliverAs = cmd.deliverAs ?? "steer";
+          await pi.sendUserMessage(cmd.text, { deliverAs });
+          setCmdAck(cmd, "ok", `Delivered as ${deliverAs}`);
+        } else {
+          await pi.sendUserMessage(cmd.text);
+          setCmdAck(cmd, "ok", "Sent message");
+        }
+        return;
+      }
+      if (cmd.type === "select_tier") {
+        const res = await handleSelectTier(cmd.cmdName);
+        setCmdAck(cmd, res.status, res.message);
+        return;
+      }
+      if (cmd.type === "set_theme") {
+        const res = await applyDeckTheme(cmd.theme, ctx, false);
+        setCmdAck(cmd, res.status, res.message);
+        return;
+      }
+      if (cmd.type === "sync_workers") {
         const { newlySettledWorkers } = await harnessStore.syncLiveTerminals(ctx.cwd, isTrusted(ctx));
         if (newlySettledWorkers.length > 0) {
           consumeWritableSnapshots(newlySettledWorkers, sessionEpoch);
         }
-      } catch {
-        // Ignore sync error
-      }
-      herdrBridge?.publishNow();
-      return;
-    }
-    if (ctx.mode !== "tui") return;
-    if (cmd.type === "run_slash") {
-      const line = cmd.args ? `/${cmd.command} ${cmd.args}` : `/${cmd.command}`;
-      const preview = sanitizeSingleLine(line);
-      const shortPreview = preview.length > 80 ? `${preview.slice(0, 79)}…` : preview;
-      if (cmd.mode === "draft") {
-        ctx.ui.setEditorText(line);
-        ctx.ui.notify(`已填入草稿: ${shortPreview}`, "info");
+        setCmdAck(cmd, "ok", "Workers synced");
         return;
       }
-      const busy = isWorking || (typeof ctx.isIdle === "function" && !ctx.isIdle());
-      pi.sendUserMessage(line, {
-        expandPromptTemplates: true,
-        ...(busy ? { deliverAs: "followUp" } : {}),
-      });
-      ctx.ui.notify(busy ? `已加入队列: ${shortPreview}` : `已执行: ${shortPreview}`, "info");
-      return;
-    }
-    if (cmd.type === "dispatch_role") {
-      const promptText = `请使用 herdr_dispatch 派发角色 "${cmd.roleId}"（传 wait: true 同步等待回报）执行以下任务：\n\n${cmd.task}`;
-      if (cmd.mode === "draft") {
-        ctx.ui.setEditorText(promptText);
-        ctx.ui.notify(`已填入派发草稿: ${cmd.roleId}`, "info");
+      if (ctx.mode !== "tui") {
+        setCmdAck(cmd, "rejected", "Command requires TUI mode");
         return;
       }
-      const busy = isWorking || (typeof ctx.isIdle === "function" && !ctx.isIdle());
-      pi.sendUserMessage(promptText, busy ? { deliverAs: "followUp" } : undefined);
-      ctx.ui.notify(busy ? `已队列派发请求: ${cmd.roleId}` : `已发起派发: ${cmd.roleId}`, "info");
-      return;
-    }
-    if (cmd.type === "quote_to_main") {
-      const header = cmd.sourceLabel ? `> [${cmd.sourceLabel}]\n` : "";
-      const block = `${header}${cmd.text.trim()}`;
-      const existing = typeof ctx.ui.getEditorText === "function" ? ctx.ui.getEditorText() : "";
-      const hasExisting = Boolean(existing && existing.trim());
-      if (hasExisting) {
-        ctx.ui.setEditorText(`${existing.trimEnd()}\n\n`);
+      if (cmd.type === "run_slash") {
+        const line = cmd.args ? `/${cmd.command} ${cmd.args}` : `/${cmd.command}`;
+        const preview = sanitizeSingleLine(line);
+        const shortPreview = preview.length > 80 ? `${preview.slice(0, 79)}…` : preview;
+        if (cmd.mode === "draft") {
+          ctx.ui.setEditorText(line);
+          ctx.ui.notify(`已填入草稿: ${shortPreview}`, "info");
+          setCmdAck(cmd, "ok", "Draft loaded");
+          return;
+        }
+        const busy = isWorking || (typeof ctx.isIdle === "function" && !ctx.isIdle());
+        await pi.sendUserMessage(line, {
+          expandPromptTemplates: true,
+          ...(busy ? { deliverAs: "followUp" } : {}),
+        });
+        ctx.ui.notify(busy ? `已加入队列: ${shortPreview}` : `已执行: ${shortPreview}`, "info");
+        setCmdAck(cmd, busy ? "queued" : "ok", busy ? "Queued after current turn" : `Executed ${shortPreview}`);
+        return;
       }
-      if (typeof ctx.ui.pasteToEditor === "function") {
-        ctx.ui.pasteToEditor(block);
-      } else {
-        ctx.ui.setEditorText(hasExisting ? `${existing.trimEnd()}\n\n${block}` : block);
+      if (cmd.type === "dispatch_role") {
+        const isAsync = cmd.waitMode === "async";
+        const waitInstruction = isAsync ? "传 wait: false 异步派发，不要阻塞等待回报" : "传 wait: true 同步等待回报";
+        const filesSection =
+          cmd.contextFiles && cmd.contextFiles.length > 0
+            ? `\n\n重点关联文件：\n${cmd.contextFiles.map((f) => `- ${f}`).join("\n")}`
+            : "";
+        const promptText = `请使用 herdr_dispatch 派发角色 "${cmd.roleId}"（${waitInstruction}）执行以下任务：\n\n${cmd.task}${filesSection}`;
+        if (cmd.mode === "draft") {
+          ctx.ui.setEditorText(promptText);
+          ctx.ui.notify(`已填入派发草稿: ${cmd.roleId}`, "info");
+          setCmdAck(cmd, "ok", `Draft loaded: ${cmd.roleId}`);
+          return;
+        }
+        const busy = isWorking || (typeof ctx.isIdle === "function" && !ctx.isIdle());
+        await pi.sendUserMessage(promptText, busy ? { deliverAs: "followUp" } : undefined);
+        ctx.ui.notify(busy ? `已队列派发请求: ${cmd.roleId}` : `已发起派发: ${cmd.roleId}`, "info");
+        setCmdAck(cmd, busy ? "queued" : "ok", busy ? "Queued after current turn" : `Dispatched ${cmd.roleId}`);
+        return;
       }
-      ctx.ui.notify("已回填至主会话输入框", "info");
+      if (cmd.type === "quote_to_main") {
+        const header = cmd.sourceLabel ? `> [${cmd.sourceLabel}]\n` : "";
+        const block = `${header}${cmd.text.trim()}`;
+        const existing = typeof ctx.ui.getEditorText === "function" ? ctx.ui.getEditorText() : "";
+        const hasExisting = Boolean(existing && existing.trim());
+        if (hasExisting) {
+          ctx.ui.setEditorText(`${existing.trimEnd()}\n\n`);
+        }
+        if (typeof ctx.ui.pasteToEditor === "function") {
+          ctx.ui.pasteToEditor(block);
+        } else {
+          ctx.ui.setEditorText(hasExisting ? `${existing.trimEnd()}\n\n${block}` : block);
+        }
+        ctx.ui.notify("已回填至主会话输入框", "info");
+        setCmdAck(cmd, "ok", "Quoted to editor");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setCmdAck(cmd, "error", msg.slice(0, 240));
     }
   };
 
@@ -805,7 +1024,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       terminalId: HC_TERMINAL_ID,
       isSubagent,
       buildSnapshot: buildTelemetrySnapshot,
-      onCommand: isSubagent ? undefined : handleBridgeCommand,
+      onCommand: handleBridgeCommand,
       onSubagentTouched: isSubagent
         ? undefined
         : (payload) => {
@@ -823,14 +1042,17 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     const epoch = ++sessionEpoch;
     currentCtx = ctx;
     isWorking = false;
+    lastCmdAck = null;
     preDispatchSnapshots.clear();
     pendingWritableByWorker.clear();
     costLedger?.resetCache();
 
     if (isSubagent) {
+      const branch = ctx.sessionManager.getBranch();
       harnessStore.reset();
       harnessStore.setSelfTurnCount(countBranchUserTurns(ctx));
-      touchedStore.restoreFromBranch(ctx.sessionManager.getBranch(), ctx.cwd);
+      touchedStore.restoreFromBranch(branch, ctx.cwd);
+      restoreCockpitFromBranch(branch);
       ensureHerdrBridge();
       herdrBridge?.publishNow();
       if (ctx.mode === "tui") {
@@ -877,15 +1099,16 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   pi.on("agent_start", (_event, ctx) => {
     currentCtx = ctx;
     isWorking = true;
-    if (!isSubagent) {
-      const now = Date.now();
-      cockpit.turnStartedAt = now;
-      cockpit.streamRequestAt = now;
-      cockpit.firstTokenAt = null;
-      cockpit.streamChars = 0;
-      cockpit.tokPerSecLive = false;
-      setCockpitPhase("thinking", now);
+    const now = Date.now();
+    if (cockpit.compaction.active) {
+      cockpit.compaction.active = false;
     }
+    cockpit.turnStartedAt = now;
+    cockpit.streamRequestAt = now;
+    cockpit.firstTokenAt = null;
+    cockpit.streamChars = 0;
+    cockpit.tokPerSecLive = false;
+    setCockpitPhase("thinking", now);
     syncUi(ctx, true);
     herdrBridge?.schedulePublish();
   });
@@ -893,24 +1116,25 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   pi.on("turn_start", (_event, ctx) => {
     currentCtx = ctx;
     isWorking = true;
-    if (!isSubagent) {
-      const now = Date.now();
-      cockpit.turnStartedAt = now;
-      cockpit.streamRequestAt = now;
-      cockpit.firstTokenAt = null;
-      cockpit.streamChars = 0;
-      cockpit.tokPerSecLive = false;
-      if (cockpit.activeTools.size === 0) setCockpitPhase("thinking", now);
+    const now = Date.now();
+    if (cockpit.compaction.active) {
+      cockpit.compaction.active = false;
     }
+    cockpit.turnStartedAt = now;
+    cockpit.streamRequestAt = now;
+    cockpit.firstTokenAt = null;
+    cockpit.streamChars = 0;
+    cockpit.tokPerSecLive = false;
+    if (cockpit.activeTools.size === 0) setCockpitPhase("thinking", now);
     syncUi(ctx, true);
     herdrBridge?.schedulePublish();
   });
 
   pi.on("turn_end", (_event, ctx) => {
     currentCtx = ctx;
-    if (!isSubagent) {
-      cockpit.tokPerSecLive = false;
-    }
+    cockpit.tokPerSecLive = false;
+    cockpit.pendingAsk = null;
+    pendingAskToolCallId = null;
     recordCostLedger(ctx);
     syncUi(ctx);
     herdrBridge?.schedulePublish();
@@ -921,19 +1145,22 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     isWorking = false;
     if (isSubagent) {
       flushSubagentTouchedSpool(true);
-    } else {
-      cockpit.activeTools.clear();
-      cockpit.tokPerSecLive = false;
-      cockpit.turnStartedAt = null;
-      setCockpitPhase("idle");
     }
+    if (cockpit.compaction.active) {
+      cockpit.compaction.active = false;
+    }
+    cockpit.activeTools.clear();
+    cockpit.pendingAsk = null;
+    pendingAskToolCallId = null;
+    cockpit.tokPerSecLive = false;
+    cockpit.turnStartedAt = null;
+    setCockpitPhase("idle");
     syncUi(ctx, true);
     herdrBridge?.schedulePublish();
   });
 
   pi.on("message_start", (event, ctx) => {
     currentCtx = ctx;
-    if (isSubagent) return;
     if (event.message?.role === "assistant") {
       const now = Date.now();
       if (cockpit.streamRequestAt === null) {
@@ -949,7 +1176,6 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
 
   pi.on("message_update", (event, ctx) => {
     currentCtx = ctx;
-    if (isSubagent) return;
     const ev = event.assistantMessageEvent;
     if (!ev) return;
     const now = Date.now();
@@ -1029,10 +1255,6 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
 
   pi.on("message_end", (event, ctx) => {
     currentCtx = ctx;
-    if (isSubagent) {
-      herdrBridge?.schedulePublish();
-      return;
-    }
     if (event.message.role === "assistant") {
       const now = Date.now();
       const usage = (event.message as { usage?: unknown }).usage as
@@ -1074,7 +1296,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       herdrBridge?.schedulePublish();
       return;
     }
-    if (event.message.role === "user") {
+    if (!isSubagent && event.message.role === "user") {
       const text = extractMessageText(event.message.content);
       const inbound = harnessStore.observeInboundText(text);
       if (inbound.matched) {
@@ -1088,23 +1310,33 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
 
   pi.on("tool_execution_start", (event, ctx) => {
     currentCtx = ctx;
-    if (!isSubagent) {
-      const now = Date.now();
-      cockpit.toolCalls += 1;
-      cockpit.activeTools.set(event.toolCallId, {
-        name: event.toolName,
-        target: extractToolTarget(event.toolName, event.args),
-        startedAt: now,
-      });
-      setCockpitPhase(event.toolName === "herdr_dispatch" ? "waiting_sub" : "tool", now);
-      syncUi(ctx, true);
+    const now = Date.now();
+    cockpit.toolCalls += 1;
+    cockpit.activeTools.set(event.toolCallId, {
+      name: event.toolName,
+      target: extractToolTarget(event.toolName, event.args),
+      startedAt: now,
+    });
+    if (event.toolName === "ask_user") {
+      cockpit.pendingAsk = extractPendingAsk(event.args, now);
+      pendingAskToolCallId = event.toolCallId;
+      setCockpitPhase("blocked", now, "ask_user");
+    } else if (event.toolName === "herdr_dispatch") {
+      setCockpitPhase("waiting_sub", now, "herdr_dispatch");
+    } else {
+      setCockpitPhase("tool", now, event.toolName);
     }
+    syncUi(ctx, true);
+
     if (event.toolName === "edit" || event.toolName === "write") {
       touchedStore.captureBeforeTool(event.toolCallId, event.toolName, event.args, ctx.cwd);
-      if (!isSubagent) herdrBridge?.schedulePublish();
+      herdrBridge?.schedulePublish();
       return;
     }
-    if (isSubagent) return;
+    if (isSubagent) {
+      herdrBridge?.schedulePublish();
+      return;
+    }
     if (event.toolName === "herdr_dispatch") {
       const trusted = isTrusted(ctx);
       harnessStore.onDispatchStart(event.toolCallId, event.args, ctx.cwd, trusted);
@@ -1132,22 +1364,30 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
 
   pi.on("tool_execution_end", (event, ctx) => {
     currentCtx = ctx;
-    if (!isSubagent) {
-      cockpit.activeTools.delete(event.toolCallId);
-      if (event.isError) cockpit.toolErrors += 1;
-      if (cockpit.activeTools.size > 0) {
-        let lastToolName = "";
-        for (const t of cockpit.activeTools.values()) lastToolName = t.name;
-        setCockpitPhase(lastToolName === "herdr_dispatch" ? "waiting_sub" : "tool");
-      } else if (isWorking) {
-        const now = Date.now();
-        cockpit.streamRequestAt = now;
-        cockpit.firstTokenAt = null;
-        cockpit.streamChars = 0;
-        setCockpitPhase("thinking", now);
-      }
-      syncUi(ctx, true);
+    const now = Date.now();
+    cockpit.activeTools.delete(event.toolCallId);
+    if (event.isError) cockpit.toolErrors += 1;
+    if (event.toolName === "ask_user" || event.toolCallId === pendingAskToolCallId) {
+      cockpit.pendingAsk = null;
+      pendingAskToolCallId = null;
     }
+    if (cockpit.activeTools.size > 0) {
+      const latest = getActiveTool();
+      const nextPhase: CockpitPhase =
+        latest?.name === "ask_user"
+          ? "blocked"
+          : latest?.name === "herdr_dispatch"
+            ? "waiting_sub"
+            : "tool";
+      setCockpitPhase(nextPhase, now, latest?.name);
+    } else if (isWorking) {
+      cockpit.streamRequestAt = now;
+      cockpit.firstTokenAt = null;
+      cockpit.streamChars = 0;
+      setCockpitPhase("thinking", now);
+    }
+    syncUi(ctx, true);
+
     if (event.toolName === "edit" || event.toolName === "write") {
       if (touchedStore.finalizeAfterTool(event.toolCallId, event.isError)) {
         if (isSubagent) {
@@ -1156,12 +1396,15 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         } else {
           publish();
         }
-      } else if (!isSubagent) {
+      } else {
         herdrBridge?.schedulePublish();
       }
       return;
     }
-    if (isSubagent) return;
+    if (isSubagent) {
+      herdrBridge?.schedulePublish();
+      return;
+    }
     if (event.toolName === "herdr_dispatch") {
       const epoch = sessionEpoch;
       const trusted = isTrusted(ctx);
@@ -1214,16 +1457,55 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     publish(true);
   });
 
+  pi.on("session_before_compact", (event, ctx) => {
+    currentCtx = ctx;
+    const prevLast = cockpit.compaction.lastCompactedAt;
+    const tokensBefore =
+      typeof event.preparation?.tokensBefore === "number" &&
+      Number.isFinite(event.preparation.tokensBefore)
+        ? event.preparation.tokensBefore
+        : null;
+    cockpit.compaction = {
+      active: true,
+      lastCompactedAt: prevLast,
+      tokensBefore,
+      reason: typeof event.reason === "string" ? event.reason : null,
+    };
+    publish();
+  });
+
+  pi.on("session_compact", (event, ctx) => {
+    currentCtx = ctx;
+    const prevTokensBefore = cockpit.compaction.tokensBefore;
+    const tokensBefore =
+      typeof event.compactionEntry?.tokensBefore === "number" &&
+      Number.isFinite(event.compactionEntry.tokensBefore)
+        ? event.compactionEntry.tokensBefore
+        : prevTokensBefore;
+    cockpit.compaction = {
+      active: false,
+      lastCompactedAt: Date.now(),
+      tokensBefore,
+      reason: typeof event.reason === "string" ? event.reason : null,
+    };
+    publish();
+  });
+
   pi.on("agent_settled", (_event, ctx) => {
     currentCtx = ctx;
     isWorking = false;
+    if (cockpit.compaction.active) {
+      cockpit.compaction.active = false;
+    }
+    cockpit.activeTools.clear();
+    cockpit.pendingAsk = null;
+    pendingAskToolCallId = null;
+    cockpit.tokPerSecLive = false;
+    cockpit.turnStartedAt = null;
+    setCockpitPhase("idle");
     if (isSubagent) {
       flushSubagentTouchedSpool(true);
     } else {
-      cockpit.activeTools.clear();
-      cockpit.tokPerSecLive = false;
-      cockpit.turnStartedAt = null;
-      setCockpitPhase("idle");
       flushPersistence();
     }
     syncUi(ctx, true);
@@ -1234,6 +1516,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     const epoch = ++sessionEpoch;
     currentCtx = ctx;
     isWorking = false;
+    lastCmdAck = null;
     if (!isSubagent) {
       flushPersistence();
     }
@@ -1241,9 +1524,11 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     pendingWritableByWorker.clear();
     costLedger?.resetCache();
     if (isSubagent) {
+      const branch = ctx.sessionManager.getBranch();
       harnessStore.reset();
       harnessStore.setSelfTurnCount(countBranchUserTurns(ctx));
-      touchedStore.restoreFromBranch(ctx.sessionManager.getBranch(), ctx.cwd);
+      touchedStore.restoreFromBranch(branch, ctx.cwd);
+      restoreCockpitFromBranch(branch);
       herdrBridge?.publishNow();
       if (ctx.mode === "tui") {
         cockpitUi.apply(ctx);

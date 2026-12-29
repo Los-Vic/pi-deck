@@ -84,13 +84,16 @@ const { HarnessStore } = await import(pathToFileURL(path.join(extDir, "harness-s
 const {
   CockpitEditor,
   CockpitUiController,
+  COCKPIT_TOOL_NAMES,
   sanitizeSingleLine,
+  summarizeToolTarget,
   formatHeaderLines,
   formatEditorTopBorder,
   formatEditorBottomBorder,
   formatFooterLine,
   formatToolCallHeader,
 } = await import(pathToFileURL(path.join(extDir, "cockpit-ui.ts")).href);
+const { default: piDeckBridgeExtension } = await import(pathToFileURL(path.join(extDir, "index.ts")).href);
 const { visibleWidth: tuiVisibleWidth, Text: TuiText } = await import("@earendil-works/pi-tui");
 
 const results = [];
@@ -1620,7 +1623,7 @@ try {
       parseBridgeCommand(
         JSON.stringify({ id: "d1", type: "dispatch_role", roleId: "implementer", task: "  fix bug  " }),
       ),
-      { id: "d1", type: "dispatch_role", roleId: "implementer", task: "fix bug", mode: "send" },
+      { id: "d1", type: "dispatch_role", roleId: "implementer", task: "fix bug", mode: "send", waitMode: "sync" },
     );
     assert.equal(
       parseBridgeCommand(JSON.stringify({ id: "d2", type: "dispatch_role", roleId: "bad role", task: "x" })),
@@ -1943,6 +1946,594 @@ try {
       false,
     );
     assert.equal(restored.snapshot()[0]?.title, "CL71252终审");
+  });
+
+  // Phase 1 tests: abort_turn, steer_turn, upgraded dispatch_role
+  await test("parseBridgeCommand validates abort_turn, steer_turn, and upgraded dispatch_role", () => {
+    // abort_turn
+    assert.deepEqual(
+      parseBridgeCommand(JSON.stringify({ id: "a1", type: "abort_turn" })),
+      { id: "a1", type: "abort_turn" },
+    );
+    assert.equal(parseBridgeCommand(JSON.stringify({ id: "   ", type: "abort_turn" })), null);
+
+    // steer_turn
+    assert.deepEqual(
+      parseBridgeCommand(JSON.stringify({ id: "s1", type: "steer_turn", text: "  check edge case\x00  " })),
+      { id: "s1", type: "steer_turn", text: "check edge case", deliverAs: "steer" },
+    );
+    assert.deepEqual(
+      parseBridgeCommand(JSON.stringify({ id: "s2", type: "steer_turn", text: "next step", deliverAs: "followUp" })),
+      { id: "s2", type: "steer_turn", text: "next step", deliverAs: "followUp" },
+    );
+    assert.equal(parseBridgeCommand(JSON.stringify({ id: "s3", type: "steer_turn", text: "   " })), null);
+    assert.equal(parseBridgeCommand(JSON.stringify({ id: "s4", type: "steer_turn", text: 123 })), null);
+    const longSteer = parseBridgeCommand(
+      JSON.stringify({ id: "s5", type: "steer_turn", text: "a".repeat(9000) }),
+    );
+    assert.equal(longSteer?.text.length, 8000);
+
+    // dispatch_role with waitMode + contextFiles
+    const manyFiles = Array.from({ length: 15 }, (_, i) => `  src/f${i}.ts  `);
+    manyFiles.splice(2, 0, "", "   ", 42, null);
+    const upgraded = parseBridgeCommand(
+      JSON.stringify({
+        id: "d5",
+        type: "dispatch_role",
+        roleId: "reviewer",
+        task: "review patch",
+        mode: "draft",
+        waitMode: "async",
+        contextFiles: manyFiles,
+      }),
+    );
+    assert.equal(upgraded?.waitMode, "async");
+    assert.equal(upgraded?.mode, "draft");
+    assert.equal(upgraded?.contextFiles?.length, 12);
+    assert.equal(upgraded?.contextFiles?.[0], "src/f0.ts");
+    assert.equal(upgraded?.contextFiles?.[11], "src/f11.ts");
+
+    // invalid waitMode falls back to sync; empty contextFiles omitted
+    const fallbackDispatch = parseBridgeCommand(
+      JSON.stringify({
+        id: "d6",
+        type: "dispatch_role",
+        roleId: "scout",
+        task: "inspect",
+        waitMode: "weird",
+        contextFiles: ["", "   "],
+      }),
+    );
+    assert.equal(fallbackDispatch?.waitMode, "sync");
+    assert.equal(Object.prototype.hasOwnProperty.call(fallbackDispatch, "contextFiles"), false);
+  });
+
+  // Phase 1 tests: snapshot preserves extended cockpit fields & Subagent command inbox
+  await test("HerdrBridge preserves Subagent cockpit/lastCmdAck and starts subagent command inbox", async () => {
+    const extendedCockpit = {
+      phase: "blocked",
+      phaseStartedAt: 100,
+      turnStartedAt: 50,
+      tokPerSec: 42.5,
+      tokPerSecLive: false,
+      ttftMs: 220,
+      cacheHitPct: 80,
+      sessionCacheHitPct: 75,
+      toolCalls: 3,
+      toolErrors: 1,
+      activeTool: { name: "ask_user", target: "Confirm?", startedAt: 100 },
+      activeTools: [
+        { name: "read", target: "a.ts", startedAt: 80 },
+        { name: "ask_user", target: "Confirm?", startedAt: 100 },
+      ],
+      phaseHistory: [
+        { phase: "thinking", startedAt: 50, endedAt: 80 },
+        { phase: "tool", startedAt: 80, endedAt: 100, toolName: "read" },
+        { phase: "blocked", startedAt: 100, endedAt: null, toolName: "ask_user" },
+      ],
+      compaction: {
+        active: true,
+        lastCompactedAt: 20,
+        tokensBefore: 120000,
+        reason: "threshold",
+      },
+      pendingAsk: {
+        title: "Confirm?",
+        prompt: "Proceed with refactor?",
+        questionCount: 1,
+        options: ["★ Yes", "No"],
+        startedAt: 100,
+      },
+      speedHistory: [40, 42.5],
+    };
+    const ack = {
+      id: "cmd-99",
+      type: "steer_turn",
+      status: "queued",
+      message: "Queued after current turn",
+      at: 123,
+    };
+    const received = [];
+    const subBridge = new HerdrBridge({
+      terminalId: "t_sub_phase1",
+      isSubagent: true,
+      onCommand: (cmd) => {
+        received.push(cmd);
+      },
+      buildSnapshot: () => ({
+        version: 1,
+        terminalId: "t_sub_phase1",
+        pid: process.pid,
+        isSubagent: true,
+        role: { roleId: "implementer", writable: true, tierId: "mid", parentAddress: "t_main" },
+        parentAddress: "t_main",
+        cwd: parentCwd,
+        sessionId: "sess-sub-1",
+        updatedAt: Date.now(),
+        status: "working",
+        model: { provider: "p", id: "m", thinking: "high" },
+        context: { tokens: 1000, contextWindow: 10000, percent: 10, estimated: false, cost: 0.02 },
+        turns: 1,
+        cockpit: extendedCockpit,
+        lastCmdAck: ack,
+        touched: {
+          totals: { files: 1, added: 2, removed: 0 },
+          files: [
+            {
+              key: "src/s.ts",
+              relPath: "src/s.ts",
+              absPath: path.join(parentCwd, "src/s.ts"),
+              basename: "s.ts",
+              mark: "M",
+              added: 2,
+              removed: 0,
+              editCount: 1,
+              lastTurn: 1,
+              updatedAt: 10,
+              seq: 1,
+              netPatch: "+a\n+b",
+              latestPatch: "+a\n+b",
+            },
+          ],
+        },
+      }),
+    });
+
+    try {
+      subBridge.publishNow();
+      const parsed = JSON.parse(fs.readFileSync(subBridge.statePath, "utf8"));
+      assert.deepEqual(parsed.cockpit, extendedCockpit);
+      assert.deepEqual(parsed.lastCmdAck, ack);
+      assert.equal(parsed.touched.files[0].hasPatch, true);
+      assert.equal(parsed.touched.files[0].netPatch, "");
+
+      // Subagent command inbox must receive commands
+      fs.writeFileSync(
+        subBridge.cmdPath,
+        JSON.stringify({ id: "sub-abort-1", type: "abort_turn" }),
+        "utf8",
+      );
+      await new Promise((r) => setTimeout(r, 1700));
+      assert.equal(received.length, 1);
+      assert.deepEqual(received[0], { id: "sub-abort-1", type: "abort_turn" });
+    } finally {
+      subBridge.dispose();
+    }
+  });
+
+  // Phase 1 tests: cockpit-ui new tool names & worktree .git branch fallback
+  await test("cockpit-ui supports new tool headers and worktree .git file branch fallback", () => {
+    const plainTheme = { fg: (_c, s) => s };
+    for (const tool of ["grep", "find", "ls", "ask_user", "herdr_report", "web_search", "fetch_content"]) {
+      assert.equal(COCKPIT_TOOL_NAMES.has(tool), true, `COCKPIT_TOOL_NAMES missing ${tool}`);
+    }
+
+    assert.deepEqual(
+      summarizeToolTarget("grep", { pattern: "fooBar", path: path.join(parentCwd, "src") }, parentCwd),
+      { label: "GREP", detail: "fooBar (src)" },
+    );
+    assert.deepEqual(
+      summarizeToolTarget("find", { pattern: "*.ts", path: path.join(parentCwd, "ext") }, parentCwd),
+      { label: "FIND", detail: "*.ts (ext)" },
+    );
+    assert.deepEqual(
+      summarizeToolTarget("ls", { path: path.join(parentCwd, "dir") }, parentCwd),
+      { label: "LS", detail: "dir" },
+    );
+    assert.equal(
+      summarizeToolTarget("ask_user", { title: "Pick mode" }, parentCwd).detail,
+      "Pick mode",
+    );
+    assert.equal(
+      summarizeToolTarget("ask_user", { questions: [{ prompt: "Which branch?" }] }, parentCwd).detail,
+      "Which branch?",
+    );
+    assert.deepEqual(
+      summarizeToolTarget("herdr_report", { status: "done", summary: "All green" }, parentCwd),
+      { label: "REPORT", detail: "[DONE] All green" },
+    );
+    assert.deepEqual(
+      summarizeToolTarget("web_search", { queries: ["pi deck", "herdr"] }, parentCwd),
+      { label: "SEARCH", detail: "pi deck (+1)" },
+    );
+    assert.deepEqual(
+      summarizeToolTarget("fetch_content", { url: "https://example.com/a" }, parentCwd),
+      { label: "FETCH", detail: "https://example.com/a" },
+    );
+
+    assert.ok(
+      formatToolCallHeader(
+        "grep",
+        { pattern: "needle" },
+        { isRunning: false, isError: false, durationMs: 15 },
+        parentCwd,
+        plainTheme,
+      ).includes("▸ GREP // needle · 15ms"),
+    );
+
+    // Worktree .git file with relative and absolute gitdir pointers
+    const wtRoot = path.join(tmpRoot, "wt-test");
+    const relWorktree = path.join(wtRoot, "wt-rel");
+    const relGitDir = path.join(wtRoot, "meta", "worktrees", "wt-rel");
+    const absWorktree = path.join(wtRoot, "wt-abs");
+    const absGitDir = path.join(wtRoot, "meta", "worktrees", "wt-abs");
+    fs.mkdirSync(relWorktree, { recursive: true });
+    fs.mkdirSync(relGitDir, { recursive: true });
+    fs.mkdirSync(absWorktree, { recursive: true });
+    fs.mkdirSync(absGitDir, { recursive: true });
+
+    fs.writeFileSync(path.join(relWorktree, ".git"), "gitdir: ../meta/worktrees/wt-rel\n", "utf8");
+    fs.writeFileSync(path.join(relGitDir, "HEAD"), "ref: refs/heads/feat/wt-relative\n", "utf8");
+    fs.writeFileSync(path.join(absWorktree, ".git"), `gitdir: ${absGitDir}\n`, "utf8");
+    fs.writeFileSync(path.join(absGitDir, "HEAD"), "0123456789abcdef0123456789abcdef01234567\n", "utf8");
+
+    const controller = new CockpitUiController({
+      isSubagent: false,
+      terminalId: "t_wt",
+      isWorking: () => false,
+      getPhase: () => "idle",
+      getTokPerSec: () => null,
+      getCacheHitPct: () => null,
+      getActiveTool: () => null,
+      getRoleId: () => null,
+      isRoleWritable: () => false,
+      getParentAddress: () => null,
+      getActiveTier: () => null,
+      getLiveWorkerCount: () => 0,
+    });
+    if (!controller.isEnabled()) {
+      controller.handleToggleCommand("on", { mode: "rpc", ui: {} });
+    }
+
+    const captureHeader = (cwd) => {
+      let captured = null;
+      controller.apply({
+        mode: "tui",
+        cwd,
+        model: { id: "m" },
+        thinkingLevel: "off",
+        isIdle: () => true,
+        sessionManager: { getBranch: () => [] },
+        getContextUsage: () => null,
+        ui: {
+          theme: plainTheme,
+          setHeader: (fn) => {
+            captured = fn({ requestRender() {} }, plainTheme);
+          },
+          setFooter() {},
+          getEditorComponent: () => undefined,
+          setEditorComponent() {},
+          setWorkingIndicator() {},
+          setWorkingMessage() {},
+          setHiddenThinkingLabel() {},
+          notify() {},
+        },
+      });
+      return captured.render(120).join("\n");
+    };
+
+    assert.ok(captureHeader(relWorktree).includes("(feat/wt-relative)"), "relative worktree gitdir branch missing");
+    assert.ok(captureHeader(absWorktree).includes("(0123456)"), "absolute worktree detached SHA missing");
+  });
+
+  // Phase 1 tests: end-to-end runtime hooks & closed-loop commands via index.ts
+  await test("piDeckBridgeExtension tracks pendingAsk, compaction, activeTools, and closed-loop acks", async () => {
+    const prevTerm = process.env.HC_TERMINAL_ID;
+    const prevParent = process.env.HC_PARENT_TERMINAL_ID;
+    const prevArgv = process.argv.slice();
+    const handlers = new Map();
+    const sentMessages = [];
+    let abortedCount = 0;
+    let modelSwitched = null;
+    let thinkingSwitched = null;
+    let idleFlag = true;
+
+    const fakePi = {
+      on: (name, fn) => {
+        handlers.set(name, fn);
+      },
+      registerCommand() {},
+      registerToolRenderer() {},
+      appendEntry() {},
+      setModel: async (m) => {
+        modelSwitched = m;
+        return true;
+      },
+      setThinkingLevel: (lvl) => {
+        thinkingSwitched = lvl;
+      },
+      sendUserMessage: async (text, opts) => {
+        sentMessages.push({ text, opts });
+      },
+      exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+    };
+
+    const projDir = path.join(tmpRoot, "ext-e2e-proj");
+    fs.mkdirSync(path.join(projDir, ".pi"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projDir, ".pi", "harness.json"),
+      JSON.stringify({
+        tiers: { fast: { provider: "p", model: "fast-m", thinking: "low" } },
+        commands: { fast: "fast" },
+        roles: {},
+      }),
+      "utf8",
+    );
+
+    const makeCtx = () => ({
+      mode: "tui",
+      cwd: projDir,
+      isProjectTrusted: () => true,
+      model: { provider: "p", id: "base-m", contextWindow: 100000 },
+      thinkingLevel: "high",
+      isIdle: () => idleFlag,
+      abort: () => {
+        abortedCount += 1;
+      },
+      modelRegistry: {
+        find: (provider, id) => (provider === "p" && id === "fast-m" ? { provider, id } : undefined),
+      },
+      sessionManager: {
+        getBranch: () => [],
+        getSessionId: () => "sess-e2e",
+        getSessionName: () => "e2e",
+      },
+      getContextUsage: () => ({ tokens: 1000, contextWindow: 100000, percent: 1 }),
+      ui: {
+        theme: { fg: (_c, s) => s },
+        setHeader() {},
+        setFooter() {},
+        getEditorComponent: () => undefined,
+        setEditorComponent() {},
+        setWorkingIndicator() {},
+        setWorkingMessage() {},
+        setHiddenThinkingLabel() {},
+        setEditorText() {},
+        getEditorText: () => "",
+        notify() {},
+        setTheme: () => ({ success: true }),
+      },
+    });
+
+    try {
+      process.env.HC_TERMINAL_ID = "t_e2e_main";
+      delete process.env.HC_PARENT_TERMINAL_ID;
+      piDeckBridgeExtension(fakePi);
+
+      const ctx = makeCtx();
+      const statePath = path.join(getTelemetryDir(), `${safeTerminalFileId("t_e2e_main")}.json`);
+      const cmdPath = path.join(getTelemetryDir(), `${safeTerminalFileId("t_e2e_main")}.cmd.json`);
+      const readSnap = () => JSON.parse(fs.readFileSync(statePath, "utf8"));
+
+      await handlers.get("session_start")({}, ctx);
+      await handlers.get("agent_start")({}, ctx);
+
+      // ask_user sets pendingAsk + blocked phase
+      await handlers.get("tool_execution_start")(
+        {
+          toolCallId: "t1",
+          toolName: "read",
+          args: { path: "a.ts" },
+        },
+        ctx,
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      await handlers.get("tool_execution_start")(
+        {
+          toolCallId: "ask1",
+          toolName: "ask_user",
+          args: {
+            title: "Deploy?",
+            questions: [
+              {
+                prompt: "Proceed to prod?",
+                options: [
+                  { label: "Ship it", recommended: true },
+                  { label: "Hold" },
+                ],
+              },
+            ],
+          },
+        },
+        ctx,
+      );
+      // Publish via compaction event
+      await handlers.get("session_before_compact")(
+        { preparation: { tokensBefore: 88000 }, reason: "threshold" },
+        ctx,
+      );
+      await new Promise((r) => setTimeout(r, 160));
+      let snap = readSnap();
+      assert.equal(snap.cockpit.phase, "blocked");
+      assert.equal(snap.cockpit.activeTool.name, "ask_user");
+      assert.equal(snap.cockpit.activeTools.length, 2);
+      assert.equal(snap.cockpit.activeTools[0].name, "read");
+      assert.equal(snap.cockpit.activeTools[1].name, "ask_user");
+      assert.equal(snap.cockpit.pendingAsk.title, "Deploy?");
+      assert.equal(snap.cockpit.pendingAsk.prompt, "Proceed to prod?");
+      assert.deepEqual(snap.cockpit.pendingAsk.options, ["★ Ship it", "Hold"]);
+      assert.equal(snap.cockpit.compaction.active, true);
+      assert.equal(snap.cockpit.compaction.tokensBefore, 88000);
+      assert.equal(snap.cockpit.compaction.reason, "threshold");
+      assert.ok(Array.isArray(snap.cockpit.phaseHistory) && snap.cockpit.phaseHistory.length >= 2);
+
+      // tool_execution_end clears pendingAsk; session_compact clears active
+      await handlers.get("tool_execution_end")(
+        { toolCallId: "ask1", toolName: "ask_user", isError: false, durationMs: 50 },
+        ctx,
+      );
+      await handlers.get("session_compact")(
+        { compactionEntry: { tokensBefore: 90000 }, reason: "threshold" },
+        ctx,
+      );
+      await new Promise((r) => setTimeout(r, 160));
+      snap = readSnap();
+      assert.equal(snap.cockpit.pendingAsk, null);
+      assert.equal(snap.cockpit.compaction.active, false);
+      assert.equal(snap.cockpit.compaction.tokensBefore, 90000);
+      assert.ok(typeof snap.cockpit.compaction.lastCompactedAt === "number");
+
+      // Busy select_tier returns queued ack; busy dispatch_role queues with wait:false & contextFiles
+      idleFlag = false;
+      fs.writeFileSync(cmdPath, JSON.stringify({ id: "tier-busy", type: "select_tier", cmdName: "fast" }), "utf8");
+      await new Promise((r) => setTimeout(r, 1700));
+      snap = readSnap();
+      assert.equal(snap.lastCmdAck.id, "tier-busy");
+      assert.equal(snap.lastCmdAck.status, "queued");
+      assert.equal(modelSwitched?.id, "fast-m");
+      assert.equal(thinkingSwitched, "low");
+
+      fs.writeFileSync(
+        cmdPath,
+        JSON.stringify({
+          id: "disp-async",
+          type: "dispatch_role",
+          roleId: "scout",
+          task: "find bug",
+          mode: "send",
+          waitMode: "async",
+          contextFiles: ["src/a.ts", "src/b.ts"],
+        }),
+        "utf8",
+      );
+      await new Promise((r) => setTimeout(r, 1700));
+      snap = readSnap();
+      assert.equal(snap.lastCmdAck.id, "disp-async");
+      assert.equal(snap.lastCmdAck.status, "queued");
+      assert.equal(sentMessages[0].opts?.deliverAs, "followUp");
+      assert.ok(sentMessages[0].text.includes("wait: false"));
+      assert.ok(sentMessages[0].text.includes("src/a.ts"));
+
+      // abort_turn aborts active turn
+      fs.writeFileSync(cmdPath, JSON.stringify({ id: "ab-1", type: "abort_turn" }), "utf8");
+      await new Promise((r) => setTimeout(r, 1700));
+      snap = readSnap();
+      assert.equal(abortedCount, 1);
+      assert.equal(snap.lastCmdAck.id, "ab-1");
+      assert.equal(snap.lastCmdAck.status, "ok");
+
+      // session_before_compact aborted without session_compact clears compaction.active on agent_end / agent_settled / agent_start / turn_start
+      await handlers.get("session_before_compact")(
+        { preparation: { tokensBefore: 91000 }, reason: "threshold" },
+        ctx,
+      );
+      await new Promise((r) => setTimeout(r, 160));
+      assert.equal(readSnap().cockpit.compaction.active, true);
+      await handlers.get("agent_end")({}, ctx);
+      await new Promise((r) => setTimeout(r, 160));
+      assert.equal(readSnap().cockpit.compaction.active, false);
+
+      await handlers.get("session_before_compact")(
+        { preparation: { tokensBefore: 92000 }, reason: "threshold" },
+        ctx,
+      );
+      await new Promise((r) => setTimeout(r, 160));
+      assert.equal(readSnap().cockpit.compaction.active, true);
+      await handlers.get("agent_settled")({}, ctx);
+      assert.equal(readSnap().cockpit.compaction.active, false);
+
+      await handlers.get("session_before_compact")(
+        { preparation: { tokensBefore: 93000 }, reason: "threshold" },
+        ctx,
+      );
+      await new Promise((r) => setTimeout(r, 160));
+      assert.equal(readSnap().cockpit.compaction.active, true);
+      await handlers.get("agent_start")({}, ctx);
+      await new Promise((r) => setTimeout(r, 160));
+      assert.equal(readSnap().cockpit.compaction.active, false);
+
+      await handlers.get("session_before_compact")(
+        { preparation: { tokensBefore: 94000 }, reason: "threshold" },
+        ctx,
+      );
+      await new Promise((r) => setTimeout(r, 160));
+      assert.equal(readSnap().cockpit.compaction.active, true);
+      await handlers.get("turn_start")({}, ctx);
+      await new Promise((r) => setTimeout(r, 160));
+      assert.equal(readSnap().cockpit.compaction.active, false);
+
+      // session_tree clears stale lastCmdAck from previous branch
+      assert.equal(readSnap().lastCmdAck.id, "ab-1");
+      await handlers.get("session_tree")({}, ctx);
+      assert.equal(readSnap().lastCmdAck, null);
+
+      handlers.get("session_shutdown")();
+
+      // Subagent rejects dispatch_role with lastCmdAck.status === "rejected"
+      handlers.clear();
+      process.env.HC_TERMINAL_ID = "t_e2e_sub";
+      process.env.HC_PARENT_TERMINAL_ID = "t_e2e_main";
+      process.argv.push("--role", "implementer");
+      piDeckBridgeExtension(fakePi);
+      const subStatePath = path.join(getTelemetryDir(), `${safeTerminalFileId("t_e2e_sub")}.json`);
+      const subCmdPath = path.join(getTelemetryDir(), `${safeTerminalFileId("t_e2e_sub")}.cmd.json`);
+      await handlers.get("session_start")({}, ctx);
+      fs.writeFileSync(
+        subCmdPath,
+        JSON.stringify({ id: "sub-disp-deny", type: "dispatch_role", roleId: "scout", task: "nope" }),
+        "utf8",
+      );
+      await new Promise((r) => setTimeout(r, 1700));
+      const subSnap = JSON.parse(fs.readFileSync(subStatePath, "utf8"));
+      assert.equal(subSnap.isSubagent, true);
+      assert.ok(subSnap.cockpit);
+      assert.equal(subSnap.lastCmdAck.id, "sub-disp-deny");
+      assert.equal(subSnap.lastCmdAck.status, "rejected");
+
+      // Subagent allows steer_turn and tracks cacheHitPct from message_end
+      await handlers.get("message_end")(
+        {
+          message: {
+            role: "assistant",
+            usage: { input: 20, cacheRead: 80, cacheWrite: 0, output: 10 },
+          },
+        },
+        ctx,
+      );
+      await new Promise((r) => setTimeout(r, 150));
+      const sentBefore = sentMessages.length;
+      fs.writeFileSync(
+        subCmdPath,
+        JSON.stringify({ id: "sub-steer-ok", type: "steer_turn", text: "focus here" }),
+        "utf8",
+      );
+      await new Promise((r) => setTimeout(r, 1700));
+      const subSnap2 = JSON.parse(fs.readFileSync(subStatePath, "utf8"));
+      assert.equal(subSnap2.cockpit.cacheHitPct, 80);
+      assert.equal(subSnap2.cockpit.sessionCacheHitPct, 80);
+      assert.equal(subSnap2.lastCmdAck.id, "sub-steer-ok");
+      assert.equal(subSnap2.lastCmdAck.status, "ok");
+      assert.equal(sentMessages.length, sentBefore + 1);
+      assert.equal(sentMessages[sentMessages.length - 1].text, "focus here");
+
+      handlers.get("session_shutdown")();
+    } finally {
+      process.argv.splice(0, process.argv.length, ...prevArgv);
+      if (prevTerm === undefined) delete process.env.HC_TERMINAL_ID;
+      else process.env.HC_TERMINAL_ID = prevTerm;
+      if (prevParent === undefined) delete process.env.HC_PARENT_TERMINAL_ID;
+      else process.env.HC_PARENT_TERMINAL_ID = prevParent;
+    }
   });
 
   console.log(results.join("\n"));

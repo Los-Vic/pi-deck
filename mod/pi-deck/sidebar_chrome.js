@@ -113,7 +113,7 @@ export function renderSidebarSearch(t, mac, width) {
           .bg(withAlpha(t.background, "cc"))
           .border_1()
           .border_color(withAlpha(t.border, "99"))
-          .text_size(8.5)
+          .text_size(9)
           .text_color(t.dim)
           .child(hint),
       ),

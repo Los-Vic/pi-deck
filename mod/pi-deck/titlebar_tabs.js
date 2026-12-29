@@ -44,6 +44,7 @@ import {
   hideSidebar,
   showSidebar,
 } from "./chrome_primitives.js";
+import { motionPolicy } from "./deck_model.js";
 
 const cleanTitle = (s) =>
   (s ?? "")
@@ -253,6 +254,7 @@ export class DeckTitlebarTabs {
 
   renderMenu(t) {
     const close = () => closeOverlay(props().overlay);
+    const canSpin = motionPolicy(shared("pi-deck.motion")).spin;
     const allPanes = panes();
     const tabs = (spaces().find((s) => s.active)?.tabs ?? []).filter((tab) =>
       this.menu.ids.includes(tab.id),
@@ -297,7 +299,7 @@ export class DeckTitlebarTabs {
           .border_color(withAlpha(t.border, "99"))
           .child(
             div()
-              .text_size(8.5)
+              .text_size(9)
               .font_bold()
               .text_color(t.accent)
               .child(`OVERFLOW // ${tabs.length} TABS`),
@@ -372,7 +374,9 @@ export class DeckTitlebarTabs {
             )
             .when(tab.status === "working", (el) =>
               el.child(
-                deckIcon("spinner", 11).text_color(t.working).spin(900),
+                deckIcon("spinner", 11)
+                  .text_color(t.working)
+                  .when(canSpin, (s) => s.spin(900)),
               ),
             )
             .when(tab.status === "blocked" || tab.status === "done", (el) =>
@@ -385,6 +389,7 @@ export class DeckTitlebarTabs {
   render(cx) {
     const t = theme();
     if (this.menu) return this.renderMenu(t);
+    const canSpin = motionPolicy(shared("pi-deck.motion")).spin;
 
     const space = spaces().find((p) => p.active);
     const shown = space?.tabs ?? [];
@@ -672,7 +677,9 @@ export class DeckTitlebarTabs {
                 div()
                   .relative()
                   .child(
-                    deckIcon("spinner", 11).text_color(t.working).spin(900),
+                    deckIcon("spinner", 11)
+                      .text_color(t.working)
+                      .when(canSpin, (s) => s.spin(900)),
                   ),
               ),
             )

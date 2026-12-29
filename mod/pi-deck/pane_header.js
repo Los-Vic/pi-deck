@@ -4,7 +4,8 @@
 
 import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home } from "herdr";
+import { panes, props, run, shared, theme, home } from "herdr";
+import { motionPolicy } from "./deck_model.js";
 import {
   DECK_TEXTURE,
   withAlpha,
@@ -82,6 +83,7 @@ export class DeckPaneHeader {
     if (!p) return div();
 
     const base = theme();
+    const canSpin = motionPolicy(shared("pi-deck.motion")).spin;
     const background = p.program_background;
     const t = background ? programInk(base, background) : base;
     const darkBg = !background || luminanceHex(background) < 0.25;
@@ -239,7 +241,11 @@ export class DeckPaneHeader {
         el.child(
           div()
             .relative()
-            .child(deckIcon("spinner", 11).text_color(t.working).spin(900)),
+            .child(
+              deckIcon("spinner", 11)
+                .text_color(t.working)
+                .when(canSpin, (s) => s.spin(900)),
+            ),
         ),
       )
       .when(st === "blocked", (el) =>
