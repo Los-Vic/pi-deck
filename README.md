@@ -38,6 +38,8 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
   - Keyboard shortcuts: `Esc` close, `1`/`2`/`3` switch tabs, `[`/`]` prev/next worker.
 - **TOUCHED Unified Ledger**:
   - Merges main session and subagent file edits with role attribution dots, `×N` edit count chips, GitHub-style proportional diffstat bars, and inline/modal unified diff viewing.
+- **Full-Window Cyber-Avionics Chrome (`part: "top" | "spaces" | "foot" | "tabs" | "pane"`)**:
+  - Single-mod multi-part takeover for the entire Herdr window: sidebar command/search bar, `00 // SPACES` list (with Git worktree nesting, ahead/behind counts, multi-machine support, drag-to-reorder, and chamfered context menus), machine/settings footer, chamfered titlebar/tab strip (with overflow menu, panel switches, and window controls), and focused pane headers — all unified with a tiered carbon-weave micro-checkerboard backdrop and crisp 0px right-angle framing.
 - **Zero External Icon Dependencies**: All required SVG icons are bundled in `mod/pi-deck/icons/`.
 - **Dual Flagship Themes (`grays-amethyst` / `grays-vermilion` + `/cockpit-theme` + `/cockpit-ui`)**:
   - Matching Pi 1.12 and Herdr dark themes: `grays-amethyst` (Obsidian Amethyst) and `grays-vermilion` (Matte Carbon & Braun Vermilion), synced across Pi TUI, `settings.json`, and Herdr via `/cockpit-theme [amethyst|vermilion]` or the top-bar theme dial.
@@ -69,6 +71,8 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
   - 快捷键：`Esc` 关闭、`1`/`2`/`3` 切标签、`[`/`]` 切换上/下一个 worker。
 - **TOUCHED 统一改动账本**：
   - 自动合并主会话与子会话的文件改动，带角色归属色点、`×N` 编辑次数、比例 diffstat 条与内联/弹窗 Diff 浏览。
+- **全窗口赛博航电 Chrome 接管（`part: "top" | "spaces" | "foot" | "tabs" | "pane"`）**：
+  - 单 Mod 多 `part` 统一接管整个 Herdr 窗口：侧栏搜索/折叠顶栏、`00 // SPACES` 空间列表（完整保留 Git worktree 归组、ahead/behind、多机支持、拖拽排序与切角右键菜单）、底部机器/设置条、切角标题栏与标签页（含溢出菜单、右侧面板开关与窗口三键）、以及窗格标题栏；全界面覆盖分级碳纤维微棋盘底纹与硬朗直角边框。
 - **零外部图标依赖**：所需 SVG 图标已内置在 `mod/pi-deck/icons/`。
 - **双旗舰暗色主题（`grays-amethyst` / `grays-vermilion` + `/cockpit-theme` + `/cockpit-ui`）**：
   - 提供暗紫曜石 `grays-amethyst` 与博朗赤橙 `grays-vermilion` 两套双端（Pi + Herdr）暗色主题，支持 `/cockpit-theme [amethyst|vermilion]` 与顶栏切色按钮三端一键同步切换。
@@ -90,6 +94,7 @@ pi-deck/
 │   ├── grays-vermilion.json       # Pi 1.12 dark theme (Matte Carbon & Vermilion)
 │   └── herdr-grays-vermilion.json # Herdr app & terminal theme (Matte Carbon & Vermilion)
 ├── examples/
+│   ├── pi-deck-layout.json      # Full-window Herdr layout (unified chrome + 0px corners)
 │   ├── layout-snippet.json      # Minimal Herdr sidebar block snippet
 │   └── harness.example.json     # Optional tiers/roles config template
 ├── tests/
@@ -135,9 +140,10 @@ This installs:
 - Pi Themes → `~/.pi/agent/themes/grays-vermilion.json` (default), `~/.pi/agent/themes/grays-amethyst.json` (enable with `"theme": "grays-vermilion"` in `~/.pi/agent/settings.json` or `/cockpit-theme`)
 - Herdr Themes → `~/.config/herdr-app/themes/grays-amethyst.json`, `~/.config/herdr-app/themes/grays-vermilion.json`
 
-### 2. Mount `pi-deck` in Your Herdr Layout / 在 Herdr 布局中挂载侧栏
+### 2. Mount `pi-deck` in Your Herdr Layout / 在 Herdr 布局中挂载侧栏或全窗口布局
 
-Add the block from [`examples/layout-snippet.json`](examples/layout-snippet.json) into your personal Herdr layout sidebar (if you use a shipped layout, clone it first with `herdr-app do layout.clone --name main --as my-layout`):
+- **Full-window unified layout (recommended)**: Copy [`examples/pi-deck-layout.json`](examples/pi-deck-layout.json) to `~/.config/herdr-app/layouts/pi-deck.json` and switch to it via `herdr-app do layout.switch --name pi-deck` to have `pi-deck` render the sidebar top/spaces/footer, titlebar tabs, and pane headers in one unified style.
+- **Sidebar-only mode**: Add the block from [`examples/layout-snippet.json`](examples/layout-snippet.json) into your personal Herdr layout sidebar (if you use a shipped layout, clone it first with `herdr-app do layout.clone --name main --as my-layout`):
 
 ```json
 {

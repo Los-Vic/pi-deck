@@ -1,0 +1,569 @@
+import { div, svg, PathBuilder, Background } from "gpui-kit";
+import { h_flex } from "gpui-base";
+import { layout, layoutOptions, run, setShared, settings, shared, window } from "herdr";
+
+// Tiered carbon-weave micro-checkerboard texture tokens
+export const DECK_TEXTURE = {
+  // L0: Outer chrome & structural chassis (sidebar top/spaces/footer, titlebar, modal frames)
+  CHROME: "#ffffff03",
+  CHROME_SIZE: 4,
+  // L1: Primary cockpit & telemetry surfaces (CORE, masthead, live workers, roles, touched, KPI cards)
+  PANEL: "#ffffff06",
+  PANEL_SIZE: 4,
+  // L1.5: Secondary / quiet cards (inactive agent rows, inactive tabs, pane header, settled container)
+  SUBTLE: "#ffffff04",
+  SUBTLE_SIZE: 4,
+  // L2: Active/focused highlight surfaces
+  ACTIVE: "#ffffff08",
+  ACTIVE_SIZE: 4,
+};
+
+export function withAlpha(color, alphaHex) {
+  if (typeof color !== "string") return color;
+  const s = color.trim();
+  if (s.startsWith("#") && (s.length === 7 || s.length === 9)) {
+    return `${s.slice(0, 7)}${alphaHex}`;
+  }
+  return s;
+}
+
+export function textureTint(color, alphaHex = "08") {
+  return withAlpha(color, alphaHex);
+}
+
+export function monoFont() {
+  return String(settings().font_family ?? "JetBrains Mono");
+}
+
+export const toLayoutPx = (px) => px / Math.max(0.25, Number(settings()?.zoom) || 1);
+
+export function deckIcon(name, size = 14) {
+  return svg(`mods/pi-deck/icons/${name}.svg`).size(size).flex_none();
+}
+
+export function buildStrokePath(points, strokeW, closed = false, dashArray = null) {
+  if (!Array.isArray(points) || points.length < 2) return null;
+  let pb = PathBuilder.stroke(strokeW);
+  if (Array.isArray(dashArray) && typeof pb.dash_array === "function") {
+    pb = pb.dash_array(dashArray);
+  }
+  pb = pb.move_to(points[0][0], points[0][1]);
+  for (let i = 1; i < points.length; i++) {
+    pb = pb.line_to(points[i][0], points[i][1]);
+  }
+  if (closed) pb = pb.close();
+  return pb.build();
+}
+
+export function buildChamferVertices(cutX = 4, cutY = 12, insetX = 0, insetY = 0) {
+  const cx = Math.max(0, Math.min(45, cutX));
+  const cy = Math.max(0, Math.min(45, cutY));
+  const ix = Math.max(0, Math.min(4, insetX));
+  const iy = Math.max(0, Math.min(6, insetY));
+  const x0 = ix;
+  const x1 = 100 - ix;
+  const y0 = iy;
+  const y1 = 100 - iy;
+  return [
+    [`${x0.toFixed(2)}%`, `${y0.toFixed(2)}%`],
+    [`${Math.max(x0, x1 - cx).toFixed(2)}%`, `${y0.toFixed(2)}%`],
+    [`${x1.toFixed(2)}%`, `${Math.min(y1, y0 + cy).toFixed(2)}%`],
+    [`${x1.toFixed(2)}%`, `${y1.toFixed(2)}%`],
+    [`${Math.min(x1, x0 + cx).toFixed(2)}%`, `${y1.toFixed(2)}%`],
+    [`${x0.toFixed(2)}%`, `${Math.max(y0, y1 - cy).toFixed(2)}%`],
+  ];
+}
+
+export function buildPolygonFill(pts) {
+  if (!Array.isArray(pts) || pts.length < 3) return null;
+  let pb = PathBuilder.fill().move_to(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    pb = pb.line_to(pts[i][0], pts[i][1]);
+  }
+  return pb.close().build();
+}
+
+export function renderGradientOverlay(angle, fromColor, toColor) {
+  if (!globalThis.window?.paint_path) return div().absolute().inset_0();
+  const rect = PathBuilder.fill()
+    .move_to("0%", "0%")
+    .line_to("100%", "0%")
+    .line_to("100%", "100%")
+    .line_to("0%", "100%")
+    .close()
+    .build();
+  let bg = Background.linear_gradient(angle, fromColor, toColor);
+  if (typeof bg.color_space === "function") bg = bg.color_space("oklab");
+  return globalThis.window
+    .paint_path(rect, bg)
+    .absolute()
+    .inset_0();
+}
+
+export function renderCheckerOverlay(color = DECK_TEXTURE.CHROME, size = DECK_TEXTURE.CHROME_SIZE) {
+  if (!color || !globalThis.window?.paint_path || !Background?.checkerboard) {
+    return div().absolute().inset_0();
+  }
+  const rect = PathBuilder.fill()
+    .move_to("0%", "0%")
+    .line_to("100%", "0%")
+    .line_to("100%", "100%")
+    .line_to("0%", "100%")
+    .close()
+    .build();
+  return globalThis.window
+    .paint_path(rect, Background.checkerboard(color, size))
+    .absolute()
+    .inset_0();
+}
+
+export function renderSlashOverlay(color, width = 1.5, interval = 8) {
+  if (!globalThis.window?.paint_path || !Background?.pattern_slash) {
+    return div().absolute().inset_0();
+  }
+  const rect = PathBuilder.fill()
+    .move_to("0%", "0%")
+    .line_to("100%", "0%")
+    .line_to("100%", "100%")
+    .line_to("0%", "100%")
+    .close()
+    .build();
+  return globalThis.window
+    .paint_path(rect, Background.pattern_slash(color, width, interval))
+    .absolute()
+    .inset_0();
+}
+
+export function renderChamferFrame({
+  cutX = 4,
+  cutY = 12,
+  fillFrom,
+  fillTo = null,
+  fillAngle = 135,
+  borderCol,
+  accentCol = null,
+  borderW = 1,
+  leftRailCol = null,
+  leftRailPulse = false,
+  slashCol = null,
+  checkerCol = null,
+  checkerSize = DECK_TEXTURE.PANEL_SIZE,
+  specularRim = true,
+}) {
+  if (!globalThis.window?.paint_path) {
+    return div()
+      .absolute()
+      .inset_0()
+      .bg(fillFrom)
+      .border_1()
+      .border_color(borderCol);
+  }
+  const ix = Math.max(0.28, Math.min(1.2, cutX * 0.065));
+  const iy = Math.max(0.28, Math.min(1.8, cutY * 0.065));
+  const verts = buildChamferVertices(cutX, cutY, ix, iy);
+  const [x0, y0] = verts[0];
+  const polyFill = buildPolygonFill(verts);
+  const polyStroke = buildStrokePath(verts, borderW, true);
+
+  let fillBg = fillFrom;
+  if (fillTo && Background?.linear_gradient) {
+    fillBg = Background.linear_gradient(fillAngle, fillFrom, fillTo);
+    if (typeof fillBg.color_space === "function") fillBg = fillBg.color_space("oklab");
+  }
+
+  let specularPath = null;
+  let specularBg = "#ffffff1c";
+  if (specularRim) {
+    specularPath = buildStrokePath([verts[0], verts[1], verts[2]], 1.0, false);
+    if (Background?.linear_gradient) {
+      specularBg = Background.linear_gradient(90, "#ffffff1c", "#ffffff00");
+      if (typeof specularBg.color_space === "function") specularBg = specularBg.color_space("oklab");
+    }
+  }
+
+  let bevelTopRight = null;
+  let bevelBottomLeft = null;
+  let cornerTopLeft = null;
+  let leftEmitterRail = null;
+  const tlY = Math.min(38, Math.max(12, cutY * 1.8));
+  const tlX = Math.min(20, Math.max(6, cutX * 2.2));
+
+  if (leftRailCol) {
+    // Continuous mitered vector rail: bottom-left bevel -> left edge -> 90° top-left corner
+    leftEmitterRail = buildStrokePath(
+      [verts[4], verts[5], verts[0], [`${tlX.toFixed(2)}%`, y0]],
+      2.0,
+      false,
+    );
+  }
+
+  if (accentCol) {
+    bevelTopRight = buildStrokePath([verts[1], verts[2]], 1.7, false);
+    if (!leftRailCol) {
+      bevelBottomLeft = buildStrokePath([verts[4], verts[5]], 1.7, false);
+      cornerTopLeft = buildStrokePath(
+        [
+          [x0, `${tlY.toFixed(2)}%`],
+          [x0, y0],
+          [`${tlX.toFixed(2)}%`, y0],
+        ],
+        1.6,
+        false,
+      );
+    }
+  }
+
+  return div()
+    .absolute()
+    .inset_0()
+    .when(Boolean(polyFill), (el) =>
+      el.child(globalThis.window.paint_path(polyFill, fillBg).absolute().inset_0()),
+    )
+    .when(Boolean(polyFill && checkerCol && Background?.checkerboard), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(polyFill, Background.checkerboard(checkerCol, checkerSize))
+          .absolute()
+          .inset_0(),
+      ),
+    )
+    .when(Boolean(polyFill && slashCol && Background?.pattern_slash), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(polyFill, Background.pattern_slash(slashCol, 1.4, 8))
+          .absolute()
+          .inset_0(),
+      ),
+    )
+    .when(Boolean(polyStroke), (el) =>
+      el.child(globalThis.window.paint_path(polyStroke, borderCol).absolute().inset_0()),
+    )
+    .when(Boolean(specularPath), (el) =>
+      el.child(globalThis.window.paint_path(specularPath, specularBg).absolute().inset_0()),
+    )
+    .when(Boolean(bevelTopRight), (el) =>
+      el.child(globalThis.window.paint_path(bevelTopRight, accentCol).absolute().inset_0()),
+    )
+    .when(Boolean(bevelBottomLeft), (el) =>
+      el.child(globalThis.window.paint_path(bevelBottomLeft, accentCol).absolute().inset_0()),
+    )
+    .when(Boolean(cornerTopLeft), (el) =>
+      el.child(globalThis.window.paint_path(cornerTopLeft, accentCol).absolute().inset_0()),
+    )
+    .when(Boolean(leftEmitterRail), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(leftEmitterRail, leftRailCol)
+          .absolute()
+          .inset_0()
+          .when(leftRailPulse, (r) =>
+            r.loop("opacity", { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }),
+          ),
+      ),
+    );
+}
+
+/**
+ * Top-chamfered industrial tab plate: square bottom edge so the active tab fuses seamlessly
+ * into the 0px right-angle terminal sheet underneath.
+ */
+export function renderTopChamferTab({
+  cutX = 8,
+  cutY = 26,
+  fillFrom,
+  fillTo = null,
+  borderCol,
+  topAccentCol = null,
+  bevelCol = null,
+  checkerCol = null,
+  checkerSize = DECK_TEXTURE.PANEL_SIZE,
+  openBottom = false,
+}) {
+  if (!globalThis.window?.paint_path) {
+    return div()
+      .absolute()
+      .inset_0()
+      .bg(fillFrom)
+      .border_1()
+      .border_color(borderCol);
+  }
+  const cx = Math.max(0, Math.min(30, cutX));
+  const cy = Math.max(0, Math.min(45, cutY));
+  const verts = [
+    ["0.40%", "1.50%"],
+    [`${(99.6 - cx).toFixed(2)}%`, "1.50%"],
+    ["99.60%", `${(1.5 + cy).toFixed(2)}%`],
+    ["99.60%", "100.00%"],
+    ["0.40%", "100.00%"],
+  ];
+  const polyFill = buildPolygonFill(verts);
+  const borderPts = openBottom ? [verts[4], verts[0], verts[1], verts[2], verts[3]] : verts;
+  const polyStroke = buildStrokePath(borderPts, 1, !openBottom);
+  const topBar = topAccentCol ? buildStrokePath([verts[0], verts[1]], 2.0, false) : null;
+  const bevelStroke = bevelCol ? buildStrokePath([verts[1], verts[2]], 1.8, false) : null;
+
+  let fillBg = fillFrom;
+  if (fillTo && Background?.linear_gradient) {
+    fillBg = Background.linear_gradient(180, fillFrom, fillTo);
+    if (typeof fillBg.color_space === "function") fillBg = fillBg.color_space("oklab");
+  }
+
+  return div()
+    .absolute()
+    .inset_0()
+    .when(Boolean(polyFill), (el) =>
+      el.child(globalThis.window.paint_path(polyFill, fillBg).absolute().inset_0()),
+    )
+    .when(Boolean(polyFill && checkerCol && Background?.checkerboard), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(polyFill, Background.checkerboard(checkerCol, checkerSize))
+          .absolute()
+          .inset_0(),
+      ),
+    )
+    .when(Boolean(polyStroke), (el) =>
+      el.child(globalThis.window.paint_path(polyStroke, borderCol).absolute().inset_0()),
+    )
+    .when(Boolean(topBar), (el) =>
+      el.child(globalThis.window.paint_path(topBar, topAccentCol).absolute().inset_0()),
+    )
+    .when(Boolean(bevelStroke), (el) =>
+      el.child(globalThis.window.paint_path(bevelStroke, bevelCol).absolute().inset_0()),
+    );
+}
+
+export function renderDashedBusLine(lineCol, nodeCol = null, opts = null) {
+  const active = Boolean(opts?.active);
+  const packetCol = opts?.packetCol || nodeCol || lineCol;
+  const mp = opts?.mp ?? null;
+  const canPaint = Boolean(globalThis.window?.paint_path);
+  let dashPath = null;
+  if (canPaint) {
+    let pb = PathBuilder.stroke(1.0);
+    if (typeof pb.dash_array === "function") pb = pb.dash_array([4, 3]);
+    dashPath = pb.move_to("0%", "50%").line_to("100%", "50%").build();
+  }
+  const dotColor = nodeCol || lineCol;
+  return h_flex()
+    .flex_1()
+    .min_w(8)
+    .mx(2)
+    .items_center()
+    .gap(2)
+    .child(div().size(2.5).flex_none().bg(dotColor))
+    .child(
+      div()
+        .relative()
+        .flex_1()
+        .h(6)
+        .overflow_hidden()
+        .when(Boolean(dashPath), (el) =>
+          el.child(globalThis.window.paint_path(dashPath, lineCol).absolute().inset_0()),
+        )
+        .when(!dashPath, (el) =>
+          el.child(div().absolute().top(2.5).left(0).right(0).h(1).bg(lineCol)),
+        )
+        .when(active && Boolean(mp?.ambient), (el) =>
+          el.child(
+            div()
+              .absolute()
+              .top(2)
+              .left(0)
+              .w(10)
+              .h(2)
+              .bg(packetCol)
+              .loop("left", { from: 0, to: 64, period: 1600, easing: "ease-in-out" }),
+          ),
+        ),
+    )
+    .child(div().size(2.5).flex_none().bg(dotColor));
+}
+
+// ── Shared color contrast utilities (for program_background adaptation) ──────
+
+export function luminanceHex(hex) {
+  if (typeof hex !== "string" || !/^#[0-9a-f]{6}$/i.test(hex)) return 0;
+  const lin = (v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const [r, g, b] = [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16)));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function inkOn(hex) {
+  const light = luminanceHex(hex);
+  return (light + 0.05) / 0.05 >= 1.05 / (light + 0.05) ? "#000000" : "#ffffff";
+}
+
+export function mixHex(background, foreground, weight) {
+  if (
+    typeof background !== "string" ||
+    typeof foreground !== "string" ||
+    background.length < 7 ||
+    foreground.length < 7
+  ) {
+    return foreground;
+  }
+  return (
+    "#" +
+    [1, 3, 5]
+      .map((i) => {
+        const base = parseInt(background.slice(i, i + 2), 16);
+        const ink = parseInt(foreground.slice(i, i + 2), 16);
+        return Math.round(base + (ink - base) * weight)
+          .toString(16)
+          .padStart(2, "0");
+      })
+      .join("")
+  );
+}
+
+export function programInk(baseTheme, background) {
+  const fg = inkOn(background);
+  return {
+    ...baseTheme,
+    foreground: fg,
+    muted: mixHex(background, fg, 0.85),
+    dim: mixHex(background, fg, 0.65),
+    hover: mixHex(background, fg, 0.12),
+    accent: fg,
+    working: fg,
+    blocked: fg,
+    done: fg,
+  };
+}
+
+// ── Shared shortcut formatter (mirrors Herdr's workspace-chrome formatting) ──
+
+export function formatShortcut(keysStr, mac) {
+  const labels = mac
+    ? { control: "⌃", alt: "⌥", shift: "⇧", platform: "⌘", function: "Fn" }
+    : { control: "Ctrl", alt: "Alt", shift: "⇧", platform: "Super", function: "Fn" };
+  const modifier = new Map([
+    ["ctrl", "control"],
+    ["alt", "alt"],
+    ["shift", "shift"],
+    ["fn", "function"],
+    ["cmd", "platform"],
+    ["super", "platform"],
+    ["win", "platform"],
+    ["secondary", mac ? "platform" : "control"],
+  ]);
+  const keyLabels = new Map([
+    ...Object.entries(labels),
+    ["escape", "Esc"],
+    ["pageup", "Page Up"],
+    ["pagedown", "Page Down"],
+  ]);
+  const lowerAscii = (text) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
+  return (keysStr ?? "")
+    .split(/\p{White_Space}+/u)
+    .filter(Boolean)
+    .map((stroke) => {
+      const parts = stroke.split("-");
+      const held = new Set();
+      let key;
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
+        const lower = lowerAscii(part);
+        const mod = modifier.get(lower);
+        if (mod) {
+          held.add(mod);
+        } else if (i === parts.length - 1) {
+          if (/^[A-Z]$/.test(part)) held.add("shift");
+          key = lower;
+        } else if (parts[i + 1] === "" && stroke.endsWith("-")) {
+          key = "-";
+          break;
+        } else if (parts[i + 1].length > 1 && parts[i + 1].startsWith(">")) {
+          key = part;
+          i++;
+        } else {
+          return stroke;
+        }
+      }
+      if (key === undefined) {
+        key = ["shift", "control", "alt", "platform", "function"].find((mod) => held.has(mod));
+        if (key === undefined) return stroke;
+        held.delete(key);
+      }
+      const first = [...key][0] ?? "";
+      const label = keyLabels.get(key) ?? first.toUpperCase() + key.slice(first.length);
+      return [
+        ...Object.keys(labels)
+          .filter((mod) => held.has(mod))
+          .map((mod) => labels[mod]),
+        label,
+      ].join(mac ? "" : "+");
+    })
+    .join(", ");
+}
+
+// ── Shared sidebar layout control (compatible with Herdr main / td layouts) ──
+
+export const SIDEBAR = { id: "sidebar" };
+export const DEFAULT_SIDEBAR_WIDTH = 296;
+export const expanded = (width) => typeof width === "number" && width >= 160;
+export const railWidth = () => (window()?.platform === "macos" ? 76 : 44);
+export const sidebarMode = () => (layoutOptions().sidebar_button === "hide" ? "hide" : "rail");
+export const sidebarWidthKey = (name = shared("layout")) =>
+  JSON.stringify(["sidebar.width", name]);
+export const resizeSidebar = (px) => run("layout.resize", { ...SIDEBAR, px });
+
+const MARGIN = { id: "sheet-left-margin" };
+export const hideSidebar = () => {
+  run("layout.hide", SIDEBAR);
+  run("layout.show", MARGIN);
+};
+export const showSidebar = () => {
+  run("layout.show", SIDEBAR);
+  run("layout.hide", MARGIN);
+};
+
+export function findNode(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = findNode(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+export function rememberWidth(root, sidebar) {
+  if (!sidebar || (!sidebar.hidden && expanded(sidebar.size?.px))) return;
+  const key = sidebarWidthKey();
+  if (expanded(shared(key))) return;
+  const source = root?.cloned_from?.name;
+  const inherited = [
+    sidebar.size?.px,
+    source ? shared(sidebarWidthKey(source)) : null,
+    shared("sidebar.width"),
+  ].find(expanded);
+  if (inherited !== undefined) setShared(key, inherited);
+}
+
+export function toggleSidebar() {
+  const root = layout();
+  const sidebar = findNode(root, SIDEBAR.id);
+  if (!sidebar) return;
+  const width = sidebar.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
+  if (sidebar.hidden || !expanded(width)) {
+    rememberWidth(root, sidebar);
+    const remembered = shared(sidebarWidthKey());
+    resizeSidebar(
+      expanded(width)
+        ? width
+        : expanded(remembered)
+          ? remembered
+          : DEFAULT_SIDEBAR_WIDTH,
+    );
+    if (sidebar.hidden) showSidebar();
+    return;
+  }
+  setShared(sidebarWidthKey(), width);
+  if (sidebarMode() === "hide") hideSidebar();
+  else resizeSidebar(railWidth());
+}

@@ -1,5 +1,5 @@
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list, TextView, Input, InputState } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, ScrollHandle, v_virtual_list, TextView, Input, InputState } from "gpui-base";
 import {
   spaces,
   panes,
@@ -28,6 +28,34 @@ import {
   setWindowTitle,
   checking,
 } from "herdr";
+import {
+  DECK_TEXTURE,
+  withAlpha,
+  monoFont,
+  toLayoutPx,
+  buildStrokePath,
+  renderGradientOverlay,
+  renderCheckerOverlay,
+  renderChamferFrame,
+  renderDashedBusLine,
+  SIDEBAR,
+  DEFAULT_SIDEBAR_WIDTH,
+  expanded,
+  rememberWidth,
+  findNode,
+} from "./chrome_primitives.js";
+import {
+  DeckSpaceList,
+  DeckSidebarMenu,
+  renderSpacesSectionHeader,
+} from "./spaces_panel.js";
+import {
+  renderSidebarSearch,
+  renderSidebarTop,
+  renderSidebarFooter,
+} from "./sidebar_chrome.js";
+import { DeckTitlebarTabs } from "./titlebar_tabs.js";
+import { DeckPaneHeader } from "./pane_header.js";
 import {
   safeTerminalFileId,
   buildPiAgentAddrSet,
@@ -96,15 +124,6 @@ const TELEMETRY_RETRY_DELAYS_MS = [250, 600, 1500, 3000];
 
 const rowHeight = (size) => Math.ceil(size * 1.8);
 const charWidth = (size) => size * 0.64;
-
-function findNode(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = findNode(child, id);
-    if (found) return found;
-  }
-  return null;
-}
 
 function telemetryDir() {
   return `${home().replace(/\\/g, "/")}/.pi/agent/herdr-telemetry`;
@@ -251,261 +270,11 @@ function statusBadgeColor(status, t) {
   return t.dim;
 }
 
-function withAlpha(color, alphaHex) {
-  if (typeof color !== "string") return color;
-  const s = color.trim();
-  if (s.startsWith("#") && (s.length === 7 || s.length === 9)) {
-    return `${s.slice(0, 7)}${alphaHex}`;
-  }
-  return s;
-}
-
 function contextBarColor(percent, t) {
   if (typeof percent !== "number" || !Number.isFinite(percent)) return t.dim;
   if (percent >= 85) return t.ansi1;
   if (percent >= 70) return t.ansi3;
   return t.accent;
-}
-
-function monoFont() {
-  return String(settings().font_family ?? "JetBrains Mono");
-}
-
-function renderGradientOverlay(angle, fromColor, toColor) {
-  if (!globalThis.window?.paint_path) return div().absolute().inset_0();
-  const rect = PathBuilder.fill()
-    .move_to("0%", "0%")
-    .line_to("100%", "0%")
-    .line_to("100%", "100%")
-    .line_to("0%", "100%")
-    .close()
-    .build();
-  let bg = Background.linear_gradient(angle, fromColor, toColor);
-  if (typeof bg.color_space === "function") bg = bg.color_space("oklab");
-  return globalThis.window
-    .paint_path(rect, bg)
-    .absolute()
-    .inset_0();
-}
-
-function renderSlashOverlay(color, width = 1.5, interval = 8) {
-  if (!globalThis.window?.paint_path || !Background?.pattern_slash) {
-    return div().absolute().inset_0();
-  }
-  const rect = PathBuilder.fill()
-    .move_to("0%", "0%")
-    .line_to("100%", "0%")
-    .line_to("100%", "100%")
-    .line_to("0%", "100%")
-    .close()
-    .build();
-  return globalThis.window
-    .paint_path(rect, Background.pattern_slash(color, width, interval))
-    .absolute()
-    .inset_0();
-}
-
-function buildChamferVertices(cutX = 4, cutY = 12, insetX = 0, insetY = 0) {
-  const cx = Math.max(0, Math.min(45, cutX));
-  const cy = Math.max(0, Math.min(45, cutY));
-  const ix = Math.max(0, Math.min(4, insetX));
-  const iy = Math.max(0, Math.min(6, insetY));
-  const x0 = ix;
-  const x1 = 100 - ix;
-  const y0 = iy;
-  const y1 = 100 - iy;
-  return [
-    [`${x0.toFixed(2)}%`, `${y0.toFixed(2)}%`],
-    [`${Math.max(x0, x1 - cx).toFixed(2)}%`, `${y0.toFixed(2)}%`],
-    [`${x1.toFixed(2)}%`, `${Math.min(y1, y0 + cy).toFixed(2)}%`],
-    [`${x1.toFixed(2)}%`, `${y1.toFixed(2)}%`],
-    [`${Math.min(x1, x0 + cx).toFixed(2)}%`, `${y1.toFixed(2)}%`],
-    [`${x0.toFixed(2)}%`, `${Math.max(y0, y1 - cy).toFixed(2)}%`],
-  ];
-}
-
-function buildPolygonFill(pts) {
-  if (!Array.isArray(pts) || pts.length < 3) return null;
-  let pb = PathBuilder.fill().move_to(pts[0][0], pts[0][1]);
-  for (let i = 1; i < pts.length; i++) {
-    pb = pb.line_to(pts[i][0], pts[i][1]);
-  }
-  return pb.close().build();
-}
-
-function renderChamferFrame({
-  cutX = 4,
-  cutY = 12,
-  fillFrom,
-  fillTo = null,
-  fillAngle = 135,
-  borderCol,
-  accentCol = null,
-  borderW = 1,
-  leftRailCol = null,
-  leftRailPulse = false,
-  slashCol = null,
-  checkerCol = null,
-  specularRim = true,
-}) {
-  if (!globalThis.window?.paint_path) {
-    return div()
-      .absolute()
-      .inset_0()
-      .bg(fillFrom)
-      .border_1()
-      .border_color(borderCol);
-  }
-  const ix = Math.max(0.28, Math.min(1.2, cutX * 0.065));
-  const iy = Math.max(0.28, Math.min(1.8, cutY * 0.065));
-  const verts = buildChamferVertices(cutX, cutY, ix, iy);
-  const [x0, y0] = verts[0];
-  const polyFill = buildPolygonFill(verts);
-  const polyStroke = buildStrokePath(verts, borderW, true);
-
-  let fillBg = fillFrom;
-  if (fillTo && Background?.linear_gradient) {
-    fillBg = Background.linear_gradient(fillAngle, fillFrom, fillTo);
-    if (typeof fillBg.color_space === "function") fillBg = fillBg.color_space("oklab");
-  }
-
-  let specularPath = null;
-  let specularBg = "#ffffff1c";
-  if (specularRim) {
-    specularPath = buildStrokePath([verts[0], verts[1], verts[2]], 1.0, false);
-    if (Background?.linear_gradient) {
-      specularBg = Background.linear_gradient(90, "#ffffff1c", "#ffffff00");
-      if (typeof specularBg.color_space === "function") specularBg = specularBg.color_space("oklab");
-    }
-  }
-
-  let bevelTopRight = null;
-  let bevelBottomLeft = null;
-  let cornerTopLeft = null;
-  let leftEmitterRail = null;
-  const tlY = Math.min(38, Math.max(12, cutY * 1.8));
-  const tlX = Math.min(20, Math.max(6, cutX * 2.2));
-
-  if (leftRailCol) {
-    // Continuous mitered vector rail: bottom-left bevel -> left edge -> 90° top-left corner
-    leftEmitterRail = buildStrokePath(
-      [verts[4], verts[5], verts[0], [`${tlX.toFixed(2)}%`, y0]],
-      2.0,
-      false,
-    );
-  }
-
-  if (accentCol) {
-    bevelTopRight = buildStrokePath([verts[1], verts[2]], 1.7, false);
-    if (!leftRailCol) {
-      bevelBottomLeft = buildStrokePath([verts[4], verts[5]], 1.7, false);
-      cornerTopLeft = buildStrokePath(
-        [
-          [x0, `${tlY.toFixed(2)}%`],
-          [x0, y0],
-          [`${tlX.toFixed(2)}%`, y0],
-        ],
-        1.6,
-        false,
-      );
-    }
-  }
-
-  return div()
-    .absolute()
-    .inset_0()
-    .when(Boolean(polyFill), (el) =>
-      el.child(globalThis.window.paint_path(polyFill, fillBg).absolute().inset_0()),
-    )
-    .when(Boolean(polyFill && checkerCol && Background?.checkerboard), (el) =>
-      el.child(
-        globalThis.window
-          .paint_path(polyFill, Background.checkerboard(checkerCol, 4))
-          .absolute()
-          .inset_0(),
-      ),
-    )
-    .when(Boolean(polyFill && slashCol && Background?.pattern_slash), (el) =>
-      el.child(
-        globalThis.window
-          .paint_path(polyFill, Background.pattern_slash(slashCol, 1.4, 8))
-          .absolute()
-          .inset_0(),
-      ),
-    )
-    .when(Boolean(polyStroke), (el) =>
-      el.child(globalThis.window.paint_path(polyStroke, borderCol).absolute().inset_0()),
-    )
-    .when(Boolean(specularPath), (el) =>
-      el.child(globalThis.window.paint_path(specularPath, specularBg).absolute().inset_0()),
-    )
-    .when(Boolean(bevelTopRight), (el) =>
-      el.child(globalThis.window.paint_path(bevelTopRight, accentCol).absolute().inset_0()),
-    )
-    .when(Boolean(bevelBottomLeft), (el) =>
-      el.child(globalThis.window.paint_path(bevelBottomLeft, accentCol).absolute().inset_0()),
-    )
-    .when(Boolean(cornerTopLeft), (el) =>
-      el.child(globalThis.window.paint_path(cornerTopLeft, accentCol).absolute().inset_0()),
-    )
-    .when(Boolean(leftEmitterRail), (el) =>
-      el.child(
-        globalThis.window
-          .paint_path(leftEmitterRail, leftRailCol)
-          .absolute()
-          .inset_0()
-          .when(leftRailPulse, (r) =>
-            r.loop("opacity", { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }),
-          ),
-      ),
-    );
-}
-
-function renderDashedBusLine(lineCol, nodeCol = null, opts = null) {
-  const active = Boolean(opts?.active);
-  const packetCol = opts?.packetCol || nodeCol || lineCol;
-  const mp = opts?.mp ?? null;
-  const canPaint = Boolean(globalThis.window?.paint_path);
-  let dashPath = null;
-  if (canPaint) {
-    let pb = PathBuilder.stroke(1.0);
-    if (typeof pb.dash_array === "function") pb = pb.dash_array([4, 3]);
-    dashPath = pb.move_to("0%", "50%").line_to("100%", "50%").build();
-  }
-  const dotColor = nodeCol || lineCol;
-  return h_flex()
-    .flex_1()
-    .min_w(8)
-    .mx(2)
-    .items_center()
-    .gap(2)
-    .child(div().size(2.5).flex_none().bg(dotColor))
-    .child(
-      div()
-        .relative()
-        .flex_1()
-        .h(6)
-        .overflow_hidden()
-        .when(Boolean(dashPath), (el) =>
-          el.child(globalThis.window.paint_path(dashPath, lineCol).absolute().inset_0()),
-        )
-        .when(!dashPath, (el) =>
-          el.child(div().absolute().top(2.5).left(0).right(0).h(1).bg(lineCol)),
-        )
-        .when(active && Boolean(mp?.ambient), (el) =>
-          el.child(
-            div()
-              .absolute()
-              .top(2)
-              .left(0)
-              .w(10)
-              .h(2)
-              .bg(packetCol)
-              .loop("left", { from: 0, to: 64, period: 1600, easing: "ease-in-out" }),
-          ),
-        ),
-    )
-    .child(div().size(2.5).flex_none().bg(dotColor));
 }
 
 function renderScannerLaser(color, containerWidth = 240, width = 64, period = 2100) {
@@ -539,28 +308,12 @@ function renderHudCorners(color, size = 5) {
     .child(div().absolute().bottom(0).right(0).size(size).border_b(1).border_r(1).border_color(color));
 }
 
-function buildStrokePath(points, strokeW, closed = false, dashArray = null) {
-  if (!Array.isArray(points) || points.length < 2) return null;
-  let pb = PathBuilder.stroke(strokeW);
-  if (Array.isArray(dashArray) && typeof pb.dash_array === "function") {
-    pb = pb.dash_array(dashArray);
-  }
-  pb = pb.move_to(points[0][0], points[0][1]);
-  for (let i = 1; i < points.length; i++) {
-    pb = pb.line_to(points[i][0], points[i][1]);
-  }
-  if (closed) pb = pb.close();
-  return pb.build();
-}
-
 function toPctPoints(points, w, h) {
   return points.map(([x, y]) => [
     `${((x / w) * 100).toFixed(2)}%`,
     `${((y / h) * 100).toFixed(2)}%`,
   ]);
 }
-
-const toLayoutPx = (px) => px / Math.max(0.25, Number(settings()?.zoom) || 1);
 
 function renderAvionicsGauge({
   pct,
@@ -885,7 +638,7 @@ function renderOscilloscopeVisor({
         fillAngle: 180,
         borderCol: withAlpha(t.border, "bb"),
         accentCol: isWorking ? t.working : withAlpha(t.accent, "77"),
-        checkerCol: "#ffffff04",
+        checkerCol: DECK_TEXTURE.PANEL,
       }),
     )
     // Graticule time-base divisions
@@ -1221,7 +974,42 @@ function overlaySubTelemetryOntoWorker(worker, subTel) {
 export default class PiDeck extends View {
   init(_props, cx) {
     this.closed = false;
-    this.modal = props()?.modal ?? null;
+    const opts = props() ?? {};
+    this.modal = opts.modal ?? null;
+    this.part = opts.part ?? null;
+
+    if (this.modal === "space-menu" || this.modal === "machines-menu") {
+      this.sidebarMenu = new DeckSidebarMenu(opts, cx);
+      return;
+    }
+
+    if (this.modal === "hidden-tabs") {
+      this.titlebarTabs = new DeckTitlebarTabs(cx, opts);
+      return;
+    }
+
+    if (this.part === "top" || this.part === "foot") {
+      return;
+    }
+
+    if (this.part === "spaces") {
+      this.spacesList = new DeckSpaceList(cx, !checking());
+      this.spacesScroll = ScrollHandle.new();
+      this.revealedSpace = null;
+      this.revealedSpaceAt = -1;
+      this.spacesNarrow = false;
+      return;
+    }
+
+    if (this.part === "tabs") {
+      this.titlebarTabs = new DeckTitlebarTabs(cx, opts);
+      return;
+    }
+
+    if (this.part === "pane") {
+      this.paneHeader = new DeckPaneHeader();
+      return;
+    }
 
     if (this.modal === "worker") {
       this.worker = props()?.worker ?? null;
@@ -1602,7 +1390,11 @@ export default class PiDeck extends View {
     this.dispatchFocusTask = null;
     this.dispatchInput?.release();
     this.dispatchInput = null;
-    if (!checking() && !this.modal && this.lastWindowTitle !== null) {
+    this.spacesList?.dispose();
+    this.spacesList = null;
+    this.titlebarTabs?.dispose();
+    this.titlebarTabs = null;
+    if (!checking() && !this.modal && !this.part && this.lastWindowTitle !== null) {
       try {
         setWindowTitle(null);
       } catch {
@@ -3197,17 +2989,27 @@ export default class PiDeck extends View {
 
     const tile = (eyebrow, rightNode, bodyNode) =>
       v_flex()
+        .relative()
         .flex_1()
         .min_w(0)
         .px(10)
         .py(7)
         .gap(4)
-        .rounded(7)
-        .bg(t.background)
-        .border_1()
-        .border_color(t.border)
+        .overflow_hidden()
+        .child(
+          renderChamferFrame({
+            cutX: 5,
+            cutY: 18,
+            fillFrom: withAlpha(t.background, "f2"),
+            fillTo: withAlpha(t.surface, "cc"),
+            borderCol: withAlpha(t.border, "cc"),
+            accentCol: withAlpha(roleCol, "77"),
+            checkerCol: DECK_TEXTURE.SUBTLE,
+          }),
+        )
         .child(
           h_flex()
+            .relative()
             .w_full()
             .gap(5)
             .items_center()
@@ -3221,7 +3023,7 @@ export default class PiDeck extends View {
             .child(div().flex_1())
             .when(Boolean(rightNode), (e) => e.child(rightNode)),
         )
-        .child(bodyNode);
+        .child(div().relative().child(bodyNode));
 
     const taskMd = w.taskFullResolved || w.taskFull || w.taskPreview || "";
     const taskFileBase = w.taskFile ? splitRelPath(w.taskFile).name : "";
@@ -3275,6 +3077,7 @@ export default class PiDeck extends View {
           .border_b(1)
           .border_color(t.border)
           .overflow_hidden()
+          .child(renderCheckerOverlay(DECK_TEXTURE.PANEL))
           .child(renderGradientOverlay(90, withAlpha(roleCol, "16"), withAlpha(t.background, "00")))
           .child(
             h_flex()
@@ -4198,6 +4001,7 @@ export default class PiDeck extends View {
       })
       .child(
         h_flex()
+          .relative()
           .h(40)
           .flex_none()
           .px(12)
@@ -4206,7 +4010,9 @@ export default class PiDeck extends View {
           .border_b(1)
           .border_color(t.border)
           .bg(t.surface)
-          .child(div().flex_1().min_w(0).text_size(12.5).font_medium().truncate().child(this.diffTitle))
+          .overflow_hidden()
+          .child(renderCheckerOverlay(DECK_TEXTURE.PANEL))
+          .child(div().relative().flex_1().min_w(0).text_size(12.5).font_medium().truncate().child(this.diffTitle))
           .child(modeBtn("net", "Net"))
           .child(modeBtn("latest", "Latest"))
           .when(Boolean(this.diffAbsPath), (e) =>
@@ -4653,7 +4459,7 @@ export default class PiDeck extends View {
             ambientKind === "danger" || ambientKind === "blocked"
               ? withAlpha(t.ansi1, "14")
               : null,
-          checkerCol: "#ffffff04",
+          checkerCol: DECK_TEXTURE.PANEL,
         }),
       )
       // Phase-driven ambient optical wash at top of cockpit card
@@ -5413,6 +5219,7 @@ export default class PiDeck extends View {
             borderCol: isHovered || hasLive ? withAlpha(activeCol, "aa") : withAlpha(t.border, "aa"),
             accentCol: isHovered || hasLive ? activeCol : withAlpha(dotCol, "99"),
             slashCol: null,
+            checkerCol: isHovered || hasLive ? DECK_TEXTURE.PANEL : DECK_TEXTURE.SUBTLE,
             specularRim: true,
           }),
         )
@@ -5648,7 +5455,7 @@ export default class PiDeck extends View {
           fillAngle: 145,
           borderCol: hasLive ? withAlpha(headerAccent, "66") : withAlpha(t.border, "99"),
           accentCol: withAlpha(headerAccent, "bb"),
-          checkerCol: withAlpha(headerAccent, "05"),
+          checkerCol: hasLive ? withAlpha(headerAccent, "09") : DECK_TEXTURE.PANEL,
           specularRim: true,
         }),
       )
@@ -6117,7 +5924,8 @@ export default class PiDeck extends View {
           accentCol: podAccent,
           leftRailCol: podAccent,
           leftRailPulse: mp.ambient,
-          slashCol: "#ffffff05",
+          checkerCol: DECK_TEXTURE.PANEL,
+          slashCol: isBlocked ? withAlpha(t.blocked, "18") : null,
         }),
       )
       .when(mp.ambient, (el) =>
@@ -6867,6 +6675,11 @@ export default class PiDeck extends View {
                 ? withAlpha(t.border, "cc")
                 : withAlpha(t.border, "66"),
             accentCol: isSelected ? bladeTone : isHovered ? withAlpha(t.accent, "99") : null,
+            checkerCol: isSelected
+              ? DECK_TEXTURE.PANEL
+              : isHovered
+                ? DECK_TEXTURE.SUBTLE
+                : DECK_TEXTURE.CHROME,
             slashCol: null,
           }),
         )
@@ -7157,6 +6970,7 @@ export default class PiDeck extends View {
           fillTo: withAlpha(t.surface, "ee"),
           borderCol: withAlpha(statusCol, "66"),
           accentCol: statusCol,
+          checkerCol: DECK_TEXTURE.PANEL,
         }),
       )
       .child(
@@ -7371,20 +7185,31 @@ export default class PiDeck extends View {
 
   renderEmptyState(t) {
     return v_flex()
+      .relative()
       .p(12)
       .gap(4)
-      .rounded(8)
-      .bg(t.surface)
-      .border_1()
-      .border_color(t.border)
+      .overflow_hidden()
+      .child(
+        renderChamferFrame({
+          cutX: 4,
+          cutY: 14,
+          fillFrom: withAlpha(t.surface, "ee"),
+          fillTo: withAlpha(t.background, "dd"),
+          borderCol: withAlpha(t.border, "bb"),
+          accentCol: withAlpha(t.accent, "66"),
+          checkerCol: DECK_TEXTURE.PANEL,
+        }),
+      )
       .child(
         div()
+          .relative()
           .text_size(12)
           .text_color(t.muted)
           .child("No agent focused in this tab or space."),
       )
       .child(
         div()
+          .relative()
           .text_size(11)
           .text_color(t.dim)
           .child("Select any agent in AGENTS above to inspect its session, harness, and changes."),
@@ -7400,9 +7225,12 @@ export default class PiDeck extends View {
 
     return v_flex()
       .id("pi-deck-rail")
+      .relative()
       .size_full()
       .min_h(0)
       .text_size(12)
+      .overflow_hidden()
+      .child(renderCheckerOverlay(DECK_TEXTURE.CHROME))
       .child(
         v_flex()
           .id("deck-rail-agents")
@@ -7574,6 +7402,7 @@ export default class PiDeck extends View {
           borderCol: withAlpha(t.accent, "66"),
           accentCol: t.accent,
           leftRailCol: t.accent,
+          checkerCol: DECK_TEXTURE.PANEL,
         }),
       )
       .child(
@@ -7767,6 +7596,7 @@ export default class PiDeck extends View {
           borderCol: withAlpha(t.accent, "66"),
           accentCol: t.accent,
           leftRailCol: t.accent,
+          checkerCol: DECK_TEXTURE.PANEL,
         }),
       )
       .child(
@@ -7984,6 +7814,7 @@ export default class PiDeck extends View {
           borderCol: withAlpha(roleCol, "66"),
           accentCol: roleCol,
           leftRailCol: roleCol,
+          checkerCol: DECK_TEXTURE.PANEL,
         }),
       )
       .child(
@@ -8203,6 +8034,7 @@ export default class PiDeck extends View {
             fillTo: withAlpha(t.background, "cc"),
             borderCol: withAlpha(t.border, "aa"),
             accentCol: withAlpha(col, "88"),
+            checkerCol: DECK_TEXTURE.PANEL,
           }),
         )
         .child(
@@ -8340,15 +8172,18 @@ export default class PiDeck extends View {
           cx.notify();
         }
       })
+      .relative()
       .size_full()
       .p(16)
       .gap(12)
       .bg(t.background)
       .text_color(t.foreground)
       .overflow_hidden()
+      .child(renderCheckerOverlay(DECK_TEXTURE.CHROME))
       // Header
       .child(
         h_flex()
+          .relative()
           .w_full()
           .items_center()
           .justify_between()
@@ -8606,8 +8441,116 @@ export default class PiDeck extends View {
       );
   }
 
+  renderSpacesPart(t, narrow, mac, width) {
+    const searchRow = mac && !narrow && !window()?.fullscreen;
+    const allSpaces = spaces();
+    const spaceRows = this.spacesList.rows(t, narrow, allSpaces);
+    const active = allSpaces.find((s) => s.active)?.id;
+    if (
+      active !== this.revealedSpace ||
+      this.spacesList.activeAt !== this.revealedSpaceAt ||
+      this.spacesNarrow !== narrow
+    ) {
+      this.revealedSpace = active;
+      this.revealedSpaceAt = this.spacesList.activeAt;
+      this.spacesNarrow = narrow;
+      if (this.spacesList.activeAt >= 0) {
+        this.spacesScroll.scroll_to_item(this.spacesList.activeAt);
+      }
+    }
+    const cancelDrag = (cx) => {
+      if (this.spacesList.pressed === null) return;
+      this.spacesList.pressed = this.spacesList.over = null;
+      cx.notify();
+    };
+    return v_flex()
+      .id("deck-spaces-part")
+      .relative()
+      .size_full()
+      .min_h(0)
+      .overflow_hidden()
+      .text_size(12.5)
+      .text_color(t.foreground)
+      .child(renderCheckerOverlay(DECK_TEXTURE.CHROME))
+      .on_window_mouse_move((e, cx) => {
+        if (e.pressed_button !== "left") cancelDrag(cx);
+      })
+      .when(searchRow, (el) =>
+        el.child(
+          h_flex()
+            .relative()
+            .flex_none()
+            .px(8)
+            .pt(6)
+            .pb(2)
+            .child(renderSidebarSearch(t, mac, width)),
+        ),
+      )
+      .child(
+        div()
+          .relative()
+          .pt(4)
+          .pb(2)
+          .child(
+            renderSpacesSectionHeader({
+              count: allSpaces.length,
+              narrow,
+              t,
+            }),
+          ),
+      )
+      .child(
+        v_flex()
+          .id("deck-spaces-list")
+          .relative()
+          .flex_1()
+          .min_h(0)
+          .px(narrow ? 0 : 8)
+          .pb(6)
+          .gap(3)
+          .overflow_y_scrollbar()
+          .mode("hover")
+          .track_scroll(this.spacesScroll)
+          .on_size_change((_size, cx) => {
+            if (this.spacesList.activeAt < 0) return;
+            this.spacesScroll.scroll_to_item(this.spacesList.activeAt);
+            cx.notify();
+          })
+          .on_mouse_up("left", (_e, cx) => cancelDrag(cx))
+          .children(spaceRows),
+      );
+  }
+
   render(cx) {
     const t = theme();
+    if (this.sidebarMenu) return this.sidebarMenu.render(t);
+    if (this.modal === "hidden-tabs" && this.titlebarTabs) {
+      return this.titlebarTabs.render(cx);
+    }
+    if (this.part === "tabs" && this.titlebarTabs) {
+      return this.titlebarTabs.render(cx);
+    }
+    if (this.part === "pane" && this.paneHeader) {
+      return this.paneHeader.render();
+    }
+    if (this.part === "top" || this.part === "foot" || this.part === "spaces") {
+      const root = layout();
+      const node = findNode(root, SIDEBAR.id);
+      const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
+      const narrow = !expanded(width);
+      const mac = window()?.platform === "macos";
+      if (this.part === "top") {
+        rememberWidth(root, node);
+        return renderSidebarTop(t, narrow, mac, width);
+      }
+      if (this.part === "foot") {
+        return renderSidebarFooter(t, narrow);
+      }
+      return this.spacesList
+        ? this.renderSpacesPart(t, narrow, mac, width)
+        : div().size_full();
+    }
+
     const ts = computeResponsiveTypeScale(this.panelWidth);
     const mp = motionPolicy(shared("pi-deck.motion"));
     this._ts = ts;
@@ -8772,6 +8715,7 @@ export default class PiDeck extends View {
 
     return v_flex()
       .id("pi-deck-root")
+      .relative()
       .on_size_change((sz, cx) => {
         const w = toLayoutPx(sz.width);
         if (Math.abs((this.panelWidth ?? 0) - w) >= 4) {
@@ -8784,7 +8728,8 @@ export default class PiDeck extends View {
       .overflow_hidden()
       .text_color(t.foreground)
       .text_size(12.5)
-      .when(!isSidebar && (isFloat || !bare), (el) => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .when(!isSidebar && (isFloat || !bare), (el) => el.bg(t.background).border_1().border_color(t.border))
+      .child(renderCheckerOverlay(DECK_TEXTURE.CHROME))
       // Futuristic Cyber-Avionics Command Masthead
       .child(
         h_flex()
@@ -8797,6 +8742,7 @@ export default class PiDeck extends View {
           .border_b(1)
           .border_color(withAlpha(t.border, "cc"))
           .overflow_hidden()
+          .child(renderCheckerOverlay(DECK_TEXTURE.PANEL))
           .child(
             renderGradientOverlay(90, "#ffffff07", "#00000000"),
           )
@@ -9398,6 +9344,7 @@ export default class PiDeck extends View {
                                         cutY: 16,
                                         fillFrom: withAlpha(t.surface, "cc"),
                                         borderCol: withAlpha(t.border, "99"),
+                                        checkerCol: DECK_TEXTURE.SUBTLE,
                                         specularRim: this.hoveredArchiveHeader,
                                       }),
                                     )
@@ -9533,6 +9480,7 @@ export default class PiDeck extends View {
                                           cutY: 8,
                                           fillFrom: withAlpha(t.surface, "cc"),
                                           borderCol: withAlpha(t.border, "88"),
+                                          checkerCol: DECK_TEXTURE.SUBTLE,
                                         }),
                                       )
                                       .children(
@@ -9666,6 +9614,7 @@ export default class PiDeck extends View {
                                 fillAngle: 180,
                                 borderCol: withAlpha(t.border, "99"),
                                 accentCol: withAlpha(t.accent, "66"),
+                                checkerCol: DECK_TEXTURE.PANEL,
                               }),
                             )
                             .children(touchedFiles.map((f) => this.renderTouchedFileRow(f, currentTurn, t))),
