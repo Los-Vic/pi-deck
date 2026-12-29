@@ -501,9 +501,16 @@ export function mergeWorkersWithLive({
     const subContextTokens = typeof subTel?.context?.tokens === "number" ? subTel.context.tokens : null;
     const subContextWindow = typeof subTel?.context?.contextWindow === "number" ? subTel.context.contextWindow : null;
     const subExtra = extractSubTelemetryExtra(subTel);
+    const liveLabelTitle =
+      isOwner && typeof liveTerm?.labels?.title === "string" && liveTerm.labels.title.trim()
+        ? liveTerm.labels.title.trim()
+        : null;
+    const resolvedTitle =
+      (typeof w.title === "string" && w.title.trim() ? w.title.trim() : null) || liveLabelTitle;
 
     return {
       ...w,
+      ...(resolvedTitle ? { title: resolvedTitle } : {}),
       status,
       isLive,
       livePane,
@@ -546,11 +553,15 @@ export function mergeWorkersWithLive({
               ? "error"
               : "completed";
 
+      const childTitle =
+        typeof t.labels?.title === "string" && t.labels.title.trim() ? t.labels.title.trim() : null;
+
       merged.push({
         id: `child:${t.address}`,
         callId: "",
         role,
         termName: t.name || t.address,
+        ...(childTitle ? { title: childTitle } : {}),
         address: t.address,
         writable: Boolean(subTel?.role?.writable || t.labels?.writable === "true"),
         tier: subTel?.role?.tierId || "",
@@ -565,7 +576,7 @@ export function mergeWorkersWithLive({
         startedAt: typeof t.started_at === "number" ? t.started_at : Date.now(),
         finishedAt: status === "working" || status === "blocked" ? null : Date.now(),
         durationMs: null,
-        taskPreview: t.title || `${role} (${t.address})`,
+        taskPreview: childTitle || t.title || `${role} (${t.address})`,
         taskFull: "",
         taskFullResolved: "",
         taskFile: null,
@@ -1122,7 +1133,9 @@ export function buildWorkerTimeline(workers = [], now = Date.now()) {
       id: w.id || w.address || w.termName,
       role: w.role || "worker",
       termName: w.termName || w.role || "worker",
+      title: typeof w.title === "string" && w.title.trim() ? w.title.trim() : null,
       address: w.address || null,
+      reused: Boolean(w.reused),
       status: e.status,
       startedAt: e.startedAt,
       endAt: e.endAt,
@@ -2092,8 +2105,9 @@ export function phaseFramesSpec(phaseKey) {
 
 /**
  * Compute horizontal laser sweep bounds for a container of arbitrary width.
+ * Supports optional asymmetric `padRight` (e.g. to stop cleanly before a top-right chamfer).
  */
-export function computeScannerRange(containerWidth, laserWidth = 64, pad = 4) {
+export function computeScannerRange(containerWidth, laserWidth = 64, padLeft = 4, padRight = undefined) {
   const w =
     typeof containerWidth === "number" && Number.isFinite(containerWidth) && containerWidth > 0
       ? containerWidth
@@ -2102,13 +2116,20 @@ export function computeScannerRange(containerWidth, laserWidth = 64, pad = 4) {
     typeof laserWidth === "number" && Number.isFinite(laserWidth) && laserWidth > 0
       ? laserWidth
       : 64;
-  const p =
-    typeof pad === "number" && Number.isFinite(pad) && pad >= 0
-      ? pad
+  const pl =
+    typeof padLeft === "number" && Number.isFinite(padLeft) && padLeft >= 0
+      ? padLeft
       : 4;
+  const hasExplicitRight = padRight !== undefined;
+  const pr =
+    typeof padRight === "number" && Number.isFinite(padRight) && padRight >= 0
+      ? padRight
+      : pl;
   return {
-    from: p,
-    to: Math.max(p + 12, Math.round(w - lw - p)),
+    from: pl,
+    to: hasExplicitRight
+      ? Math.max(pl, Math.round(w - lw - pr))
+      : Math.max(pl + 12, Math.round(w - lw - pr)),
   };
 }
 
@@ -2280,4 +2301,103 @@ export function formatSequencerRuler(spanMs, hasLive = false) {
     mid: span > 0 ? fmtNeg(span / 2) : "",
     end: hasLive ? "NOW" : "END",
   };
+}
+
+const HERDR_BARE_ADDRESS_RE = /^(?:[^/]+\/)?t[0-9a-z]+$/i;
+const DEFAULT_ROLE_TERMINAL_ALIASES = new Map([
+  ["scout", new Set(["scout"])],
+  ["implementer", new Set(["implementer", "impl"])],
+  ["impl", new Set(["implementer", "impl"])],
+  ["reviewer", new Set(["reviewer", "review", "rev"])],
+  ["review", new Set(["reviewer", "review", "rev"])],
+]);
+
+function resolveWorkerSequencerBaseLabel(w) {
+  const title = typeof w?.title === "string" ? w.title.trim() : "";
+  if (title) return title;
+
+  const role = String(w?.role ?? "").trim();
+  const roleLower = role.toLowerCase();
+  const rv = roleVisual(role);
+  const shortLower = String(rv.short ?? "worker").toLowerCase();
+
+  const termName = typeof w?.termName === "string" ? w.termName.trim() : "";
+  const termLower = termName.toLowerCase();
+  const defaultAliases = DEFAULT_ROLE_TERMINAL_ALIASES.get(roleLower);
+  const isDefaultTerm =
+    !termName ||
+    termLower === roleLower ||
+    termLower === shortLower ||
+    (defaultAliases ? defaultAliases.has(termLower) : false) ||
+    HERDR_BARE_ADDRESS_RE.test(termName) ||
+    (typeof w?.address === "string" && w.address && termLower === w.address.toLowerCase());
+
+  if (!isDefaultTerm) {
+    return termName.toUpperCase();
+  }
+  return String(rv.short || "worker").toUpperCase();
+}
+
+function workerSequencerKey(w, fallbackIdx) {
+  const id = w?.id || w?.address || w?.termName || `w${fallbackIdx}`;
+  const started = typeof w?.startedAt === "number" && Number.isFinite(w.startedAt) ? w.startedAt : fallbackIdx;
+  return `${id}-${started}`;
+}
+
+/**
+ * Compute semantic, disambiguated lane labels for the Chrono Sequencer (`SEQ // TRACE`).
+ *
+ * Priority:
+ *   1. Explicit task `title` (from `herdr_dispatch({ title })` / Herdr `title` label)
+ *   2. Custom semantic Herdr `termName` (e.g. `SCOUT-2`, `CL-AUDIT`) — never bare `t45` addresses
+ *   3. Role short code (`IMPL`, `SCOUT`, `REV`, etc.)
+ *
+ * Repeated base labels across the session are chronologically numbered (`SCOUT#1`..`SCOUT#4`);
+ * reused terminals retain a trailing `*` marker.
+ */
+export function formatSequencerLaneLabels(items = [], allWorkers = null) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return [];
+
+  const sourcePool = Array.isArray(allWorkers) && allWorkers.length > 0 ? allWorkers : list;
+  const deduped = [];
+  const seenKeys = new Set();
+
+  const addCandidate = (w, fallbackIdx) => {
+    if (!w || typeof w !== "object") return;
+    const key = workerSequencerKey(w, fallbackIdx);
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    const startedAt =
+      typeof w.startedAt === "number" && Number.isFinite(w.startedAt) ? w.startedAt : fallbackIdx;
+    deduped.push({ key, w, startedAt, order: deduped.length });
+  };
+
+  sourcePool.forEach((w, idx) => addCandidate(w, idx));
+  list.forEach((w, idx) => addCandidate(w, sourcePool.length + idx));
+
+  deduped.sort((a, b) => a.startedAt - b.startedAt || a.order - b.order);
+
+  const countByBase = new Map();
+  const ordinalByKey = new Map();
+  const baseByKey = new Map();
+
+  for (const entry of deduped) {
+    const base = resolveWorkerSequencerBaseLabel(entry.w);
+    const norm = base.toLowerCase();
+    const nextOrdinal = (countByBase.get(norm) ?? 0) + 1;
+    countByBase.set(norm, nextOrdinal);
+    ordinalByKey.set(entry.key, nextOrdinal);
+    baseByKey.set(entry.key, base);
+  }
+
+  return list.map((item, idx) => {
+    const key = workerSequencerKey(item, idx);
+    const base = baseByKey.get(key) ?? resolveWorkerSequencerBaseLabel(item);
+    const norm = base.toLowerCase();
+    const total = countByBase.get(norm) ?? 1;
+    const ordinal = ordinalByKey.get(key) ?? 1;
+    const numbered = total > 1 ? `${base}#${ordinal}` : base;
+    return item?.reused ? `${numbered}*` : numbered;
+  });
 }

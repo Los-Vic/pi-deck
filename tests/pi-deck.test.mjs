@@ -64,6 +64,7 @@ const {
   computeSequencerPeakConcurrency,
   computeSequencerBarLayout,
   formatSequencerRuler,
+  formatSequencerLaneLabels,
 } = await import(modelUrl);
 
 test("safeTerminalFileId sanitizes unsafe filename chars", () => {
@@ -1951,10 +1952,13 @@ test("phaseFramesSpec differentiates tool, streaming, blocked, and thinking phas
   assert.equal(phaseFramesSpec("thinking").frames[0], "◢");
 });
 
-test("computeScannerRange adapts to container width and falls back safely", () => {
+test("computeScannerRange adapts to container width, supports asymmetric padRight, and falls back safely", () => {
   assert.deepEqual(computeScannerRange(300, 68, 4), { from: 4, to: 228 });
   assert.deepEqual(computeScannerRange(80, 68, 4), { from: 4, to: 16 });
   assert.deepEqual(computeScannerRange(null, 68, 4), { from: 4, to: 168 });
+  // Asymmetric right padding (e.g. chamfered top-right inset) never exceeds w - lw - padRight
+  assert.deepEqual(computeScannerRange(300, 68, 4, 20), { from: 4, to: 212 });
+  assert.deepEqual(computeScannerRange(80, 68, 4, 20), { from: 4, to: 4 });
 });
 
 test("computeTierSliderLayout computes exact single-row emitter coordinates", () => {
@@ -2040,4 +2044,60 @@ test("formatSequencerRuler formats seconds, minutes, hours, and live vs settled 
   assert.deepEqual(formatSequencerRuler(3_580_000, false), { start: "-1h", mid: "-30m", end: "END" });
   assert.deepEqual(formatSequencerRuler(12 * 60_000, false), { start: "-12m", mid: "-6m", end: "END" });
   assert.deepEqual(formatSequencerRuler(2 * 3_600_000, true), { start: "-2h", mid: "-1h", end: "NOW" });
+});
+
+test("formatSequencerLaneLabels prefers title, then semantic termName, then numbered role code (never bare tXX)", () => {
+  // Exact real-world scenario: 4 sequential unnamed scouts + 1 implementer, displayed newest-first
+  const sessionWorkers = [
+    { id: "w1", role: "scout", termName: "scout", address: "t41", startedAt: 1000, reused: false },
+    { id: "w2", role: "scout", termName: "scout", address: "t42", startedAt: 2000, reused: false },
+    { id: "w3", role: "scout", termName: "scout", address: "t43", startedAt: 3000, reused: false },
+    { id: "w4", role: "scout", termName: "scout", address: "t44", startedAt: 4000, reused: false },
+    { id: "w5", role: "implementer", termName: "impl", address: "t45", startedAt: 5000, reused: false },
+  ];
+  const displayNewestFirst = [...sessionWorkers].reverse();
+  assert.deepEqual(formatSequencerLaneLabels(displayNewestFirst, sessionWorkers), [
+    "IMPL",
+    "SCOUT#4",
+    "SCOUT#3",
+    "SCOUT#2",
+    "SCOUT#1",
+  ]);
+
+  // Explicit task title, custom Herdr termName, bare address fallback, and reused marker
+  const mixed = [
+    { id: "m1", role: "scout", termName: "scout-2", address: "t51", startedAt: 100, reused: false },
+    { id: "m2", role: "implementer", termName: "impl", title: "排序修复", address: "t52", startedAt: 200, reused: true },
+    { id: "m3", role: "reviewer", termName: "t53", address: "t53", startedAt: 300, reused: false },
+    { id: "m4", role: "scout", termName: "cl-audit", title: "CL71252审计", address: "t54", startedAt: 400, reused: false },
+  ];
+  assert.deepEqual(formatSequencerLaneLabels(mixed, mixed), [
+    "SCOUT-2",
+    "排序修复*",
+    "REV",
+    "CL71252审计",
+  ]);
+
+  // Numbering stays stable across full session when items is only the latest slice
+  const slice = sessionWorkers.slice(-2).reverse(); // [w5, w4]
+  assert.deepEqual(formatSequencerLaneLabels(slice, sessionWorkers), ["IMPL", "SCOUT#4"]);
+});
+
+test("mergeWorkersWithLive hydrates worker title from live terminal labels", () => {
+  const merged = mergeWorkersWithLive({
+    telemetry: {
+      workers: [
+        { id: "w1", role: "implementer", termName: "impl", address: "t9", status: "working", startedAt: 1000 },
+      ],
+    },
+    orchestratorId: "t1",
+    terminals: [
+      { address: "t9", state: "live", status: "working", parent: "t1", labels: { role: "implementer", title: "排序修复" } },
+      { address: "t10", state: "live", status: "working", parent: "t1", name: "scout-2", labels: { role: "scout", title: "日志溯源" } },
+    ],
+    panes: [{ terminal: "t9" }, { terminal: "t10" }],
+  });
+  assert.equal(merged[0].title, "排序修复");
+  assert.equal(merged[1].title, "日志溯源");
+  assert.equal(merged[1].taskPreview, "日志溯源");
 });

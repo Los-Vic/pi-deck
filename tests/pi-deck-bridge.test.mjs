@@ -1895,6 +1895,56 @@ try {
     assert.equal(cmd?.sourceLabel, "impl");
   });
 
+  await test("HarnessStore captures and persists worker title across dispatch lifecycle and branch restore", () => {
+    const store = new HarnessStore();
+    store.onDispatchStart(
+      "call-title-1",
+      { role: "scout", task: "audit CL 71252 in detail", title: "CL71252审计" },
+      parentCwd,
+      false,
+    );
+    assert.equal(store.snapshot()[0]?.title, "CL71252审计");
+
+    const updated = store.onDispatchUpdate("call-title-1", {
+      details: {
+        phase: "wait-done",
+        terminals: [{ role: "scout", terminal: "scout-2", address: "t77", title: "CL71252复核" }],
+      },
+    });
+    assert.equal(updated, true);
+    assert.equal(store.snapshot()[0]?.termName, "scout-2");
+    assert.equal(store.snapshot()[0]?.title, "CL71252复核");
+
+    store.onDispatchEnd(
+      "call-title-1",
+      {
+        details: {
+          status: "completed",
+          role: "scout",
+          terminal: "scout-2",
+          address: "t77",
+          title: "CL71252终审",
+          waitResult: { message: "done" },
+        },
+      },
+      false,
+      1200,
+      parentCwd,
+      false,
+    );
+    const persisted = store.consumePersistPayload();
+    assert.ok(persisted && persisted.length === 1);
+    assert.equal(persisted[0].title, "CL71252终审");
+
+    const restored = new HarnessStore();
+    restored.restoreFromBranch(
+      [{ type: "custom", customType: "slate-dock-harness", data: { workers: persisted } }],
+      parentCwd,
+      false,
+    );
+    assert.equal(restored.snapshot()[0]?.title, "CL71252终审");
+  });
+
   console.log(results.join("\n"));
   console.log(`\nALL ${results.length} TESTS PASSED`);
 } finally {

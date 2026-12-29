@@ -35,6 +35,7 @@ export interface WorkerRecord {
   callId: string;
   role: string;
   termName: string;
+  title?: string;
   address: string | null;
   writable: boolean;
   tier: string;
@@ -480,13 +481,14 @@ export class HarnessStore {
       role?: unknown;
       task?: unknown;
       name?: unknown;
-      workers?: Array<{ role?: unknown; task?: unknown; name?: unknown }>;
+      title?: unknown;
+      workers?: Array<{ role?: unknown; task?: unknown; name?: unknown; title?: unknown }>;
     };
 
     const rawSpecs = Array.isArray(raw.workers)
       ? raw.workers
       : typeof raw.role === "string"
-        ? [{ role: raw.role, task: raw.task, name: raw.name }]
+        ? [{ role: raw.role, task: raw.task, name: raw.name, title: raw.title }]
         : [];
 
     const createdIds: string[] = [];
@@ -498,6 +500,10 @@ export class HarnessStore {
       const roleCfg = cfg.roles[role];
       const baseTerm = roleCfg?.terminal ?? role;
       const customName = typeof spec?.name === "string" && spec.name.trim() ? spec.name.trim() : undefined;
+      const title =
+        typeof spec?.title === "string" && spec.title.trim()
+          ? spec.title.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 40)
+          : undefined;
       const termName = roleCfg?.singleton
         ? baseTerm
         : customName ?? (rawSpecs.length > 1 ? `${baseTerm}-${idx + 1}` : baseTerm);
@@ -512,6 +518,7 @@ export class HarnessStore {
         callId,
         role,
         termName,
+        ...(title ? { title } : {}),
         address: null,
         writable: roleCfg?.writable ?? false,
         tier: tierId,
@@ -545,7 +552,7 @@ export class HarnessStore {
 
     const d = details as {
       phase?: unknown;
-      terminals?: Array<{ role?: string; terminal?: string; address?: string }>;
+      terminals?: Array<{ role?: string; terminal?: string; address?: string; title?: string }>;
     };
     if (!Array.isArray(d.terminals)) return false;
 
@@ -562,6 +569,10 @@ export class HarnessStore {
       }
       if (typeof t.address === "string" && t.address !== rec.address) {
         rec.address = t.address;
+        changed = true;
+      }
+      if (typeof t.title === "string" && t.title.trim() && t.title.trim() !== rec.title) {
+        rec.title = t.title.trim().slice(0, 40);
         changed = true;
       }
     }
@@ -658,6 +669,7 @@ export class HarnessStore {
       }
 
       if (typeof w.terminal === "string") rec.termName = w.terminal;
+      if (typeof w.title === "string" && w.title.trim()) rec.title = w.title.trim().slice(0, 40);
       if (typeof w.address === "string") rec.address = w.address;
       if (typeof w.tier === "string") rec.tier = w.tier;
       if (typeof w.model === "string") rec.model = w.model;
@@ -896,6 +908,10 @@ export class HarnessStore {
         const turn = typeof d.turn === "number" ? d.turn : 0;
         const termName = d.name || d.address;
         const role = d.labels?.role || "worker";
+        const labelTitle =
+          typeof d.labels?.title === "string" && d.labels.title.trim()
+            ? d.labels.title.trim().slice(0, 40)
+            : undefined;
 
         // Match most recent record by address (critical when singleton workers are reused!), or by pending termName
         let rec =
@@ -910,6 +926,7 @@ export class HarnessStore {
             callId: "",
             role,
             termName,
+            ...(labelTitle ? { title: labelTitle } : {}),
             address: d.address,
             writable: d.labels?.writable === "true" || Boolean(roleCfg?.writable),
             tier: roleCfg?.tier ?? "fast",
@@ -922,7 +939,7 @@ export class HarnessStore {
             startedAt: Date.now(),
             finishedAt: rawStatus === "working" ? null : Date.now(),
             durationMs: null,
-            taskPreview: `${role} (${d.address})`,
+            taskPreview: labelTitle || `${role} (${d.address})`,
             taskFull: "",
             taskFile: null,
             reportText: "",
@@ -933,6 +950,10 @@ export class HarnessStore {
         }
 
         if (!rec) continue;
+        if (labelTitle && labelTitle !== rec.title) {
+          rec.title = labelTitle;
+          changed = true;
+        }
         if (!rec.address) {
           rec.address = d.address;
           changed = true;

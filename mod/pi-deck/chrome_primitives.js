@@ -149,6 +149,8 @@ export function renderChamferFrame({
   checkerCol = null,
   checkerSize = DECK_TEXTURE.PANEL_SIZE,
   specularRim = true,
+  topWashCol = null,
+  topWashStop = 0.28,
 }) {
   if (!globalThis.window?.paint_path) {
     return div()
@@ -169,6 +171,21 @@ export function renderChamferFrame({
   if (fillTo && Background?.linear_gradient) {
     fillBg = Background.linear_gradient(fillAngle, fillFrom, fillTo);
     if (typeof fillBg.color_space === "function") fillBg = fillBg.color_space("oklab");
+  }
+
+  let topWashBg = null;
+  if (polyFill && topWashCol && Background?.linear_gradient) {
+    const stopPct = Math.max(0.05, Math.min(1, Number(topWashStop) || 0.28));
+    if (typeof Background.stop === "function") {
+      topWashBg = Background.linear_gradient(
+        180,
+        Background.stop(topWashCol, 0),
+        Background.stop(withAlpha(topWashCol, "00"), stopPct),
+      );
+    } else {
+      topWashBg = Background.linear_gradient(180, topWashCol, withAlpha(topWashCol, "00"));
+    }
+    if (typeof topWashBg.color_space === "function") topWashBg = topWashBg.color_space("oklab");
   }
 
   let specularPath = null;
@@ -234,6 +251,9 @@ export function renderChamferFrame({
           .absolute()
           .inset_0(),
       ),
+    )
+    .when(Boolean(polyFill && topWashBg), (el) =>
+      el.child(globalThis.window.paint_path(polyFill, topWashBg).absolute().inset_0()),
     )
     .when(Boolean(polyStroke), (el) =>
       el.child(globalThis.window.paint_path(polyStroke, borderCol).absolute().inset_0()),

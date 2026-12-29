@@ -112,6 +112,7 @@ import {
   computeSequencerPeakConcurrency,
   computeSequencerBarLayout,
   formatSequencerRuler,
+  formatSequencerLaneLabels,
 } from "./deck_model.js";
 
 const FOLDS_STORAGE_KEY = "pi-deck.folds";
@@ -277,13 +278,24 @@ function contextBarColor(percent, t) {
   return t.accent;
 }
 
-function renderScannerLaser(color, containerWidth = 240, width = 64, period = 2100) {
-  const { from, to } = computeScannerRange(containerWidth, width, 4);
-  return div()
+function renderScannerLaser(color, containerWidth = 240, width = 64, period = 2100, cutX = 0) {
+  const safeCut = typeof cutX === "number" && Number.isFinite(cutX) && cutX > 0 ? Math.min(45, cutX) : 0;
+  const ix = safeCut > 0 ? Math.max(0.28, Math.min(1.2, safeCut * 0.065)) : 0;
+  const rightCutPct = safeCut > 0 ? Math.min(45, safeCut + ix) : 0;
+  const baseW =
+    typeof containerWidth === "number" && Number.isFinite(containerWidth) && containerWidth > 0
+      ? containerWidth
+      : 240;
+  const trackW = safeCut > 0 ? Math.max(24, baseW * (1 - (ix + rightCutPct) / 100)) : baseW;
+  const laserW = safeCut > 0 ? Math.min(width, Math.max(16, Math.round(trackW * 0.42))) : width;
+  const pad = safeCut > 0 ? 2 : 4;
+  const { from, to } = computeScannerRange(trackW, laserW, pad, pad);
+
+  const beam = div()
     .absolute()
     .top(0)
     .left(from)
-    .w(width)
+    .w(laserW)
     .h(1.5)
     .loop("left", { from, to, period, easing: "ease-in-out" })
     .child(renderGradientOverlay(90, withAlpha(color, "00"), color))
@@ -292,10 +304,21 @@ function renderScannerLaser(color, containerWidth = 240, width = 64, period = 21
         .absolute()
         .top(0)
         .right(0)
-        .w(12)
+        .w(Math.min(12, Math.max(4, Math.round(laserW * 0.2))))
         .h_full()
         .bg("#ffffffaa"),
     );
+
+  if (safeCut <= 0) return beam;
+
+  return div()
+    .absolute()
+    .top(0)
+    .left(`${ix.toFixed(2)}%`)
+    .right(`${rightCutPct.toFixed(2)}%`)
+    .h(2)
+    .overflow_hidden()
+    .child(beam);
 }
 
 function renderHudCorners(color, size = 5) {
@@ -3102,7 +3125,7 @@ export default class PiDeck extends View {
               .font_semibold()
               .text_color(t.foreground)
               .truncate()
-              .child(w.termName || w.role || "Worker"),
+              .child(w.title || w.termName || w.role || "Worker"),
           )
           .child(
             h_flex()
@@ -4460,29 +4483,15 @@ export default class PiDeck extends View {
               ? withAlpha(t.ansi1, "14")
               : null,
           checkerCol: DECK_TEXTURE.PANEL,
+          topWashCol: ambientColor
+            ? withAlpha(ambientColor, ambientKind === "danger" ? "18" : "12")
+            : null,
+          topWashStop: 0.24,
         }),
       )
-      // Phase-driven ambient optical wash at top of cockpit card
-      .when(Boolean(ambientColor), (el) =>
-        el.child(
-          div()
-            .absolute()
-            .top(0)
-            .left(0)
-            .right(0)
-            .h(48)
-            .child(
-              renderGradientOverlay(
-                180,
-                withAlpha(ambientColor, ambientKind === "danger" ? "18" : "12"),
-                withAlpha(ambientColor, "00"),
-              ),
-            ),
-        ),
-      )
-      // Top 30fps GPU sweeping laser scanner while working
+      // Top 30fps GPU sweeping laser scanner while working (clipped strictly to top straight edge)
       .when(isWorking && mp.ambient, (el) =>
-        el.child(renderScannerLaser(t.working, this.cockpitWidth ?? 240, 68, 2100)),
+        el.child(renderScannerLaser(t.working, this.cockpitWidth ?? 240, 68, 2100, 4.5)),
       )
       // Main cockpit payload
       .child(
@@ -5424,6 +5433,7 @@ export default class PiDeck extends View {
     const timeline = buildWorkerTimeline(recentWorkers, now);
     if (timeline.items.length < 2) return null;
     const items = [...timeline.items].reverse();
+    const laneLabels = formatSequencerLaneLabels(items, workers);
     const workerByKey = new Map();
     for (const w of recentWorkers) {
       const id = w.id || w.address || w.termName;
@@ -5540,7 +5550,7 @@ export default class PiDeck extends View {
               .absolute()
               .top(0)
               .bottom(0)
-              .left(46)
+              .left(64)
               .right(34)
               .overflow_hidden()
               .on_size_change((sz, cx) => {
@@ -5648,9 +5658,7 @@ export default class PiDeck extends View {
                         ? t.ansi3
                         : roleCol;
               const workerObj = workerByKey.get(`${item.id}-${item.startedAt}`) ?? null;
-              const shortLabel = item.address
-                ? `${item.address}${workerObj?.reused ? "*" : ""}`
-                : rv.short.toUpperCase();
+              const shortLabel = laneLabels[idx] || rv.short.toUpperCase();
               const barGeom = computeSequencerBarLayout(
                 item.leftPct,
                 item.widthPct,
@@ -5739,7 +5747,19 @@ export default class PiDeck extends View {
                   }
                 })
                 .tooltip(
-                  `${item.termName} (${item.role})${item.address ? ` · ${item.address}` : ""}${workerObj?.reused ? " · reused" : ""} · ${formatDuration(item.durationMs)} · ${item.status}`,
+                  [
+                    item.title || `${item.termName} (${item.role})`,
+                    item.title ? `${item.termName} (${item.role})` : null,
+                    item.address,
+                    workerObj?.reused ? "reused" : null,
+                    formatDuration(item.durationMs),
+                    item.status,
+                    workerObj?.taskPreview && workerObj.taskPreview !== item.title
+                      ? workerObj.taskPreview
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
                 )
                 .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                 .on_click((_e, cx) => {
@@ -5769,7 +5789,7 @@ export default class PiDeck extends View {
                 )
                 .child(
                   div()
-                    .w(34)
+                    .w(52)
                     .mr(5)
                     .flex_none()
                     .font_family(monoFont())
@@ -5821,7 +5841,7 @@ export default class PiDeck extends View {
         h_flex()
           .relative()
           .w_full()
-          .pl(46)
+          .pl(64)
           .pr(34)
           .pt(1)
           .items_center()
@@ -5935,6 +5955,7 @@ export default class PiDeck extends View {
             this.cockpitWidth ? this.cockpitWidth - 16 : 200,
             56,
             isBlocked ? 1200 : 1900,
+            3.4,
           ),
         ),
       )
@@ -5983,7 +6004,7 @@ export default class PiDeck extends View {
                   .font_bold()
                   .text_color(t.foreground)
                   .truncate()
-                  .child(String(w.termName || rv.short).toUpperCase()),
+                  .child(w.title || String(w.termName || rv.short).toUpperCase()),
               )
               .when(Boolean(w.address), (el) =>
                 el.child(
@@ -6148,6 +6169,9 @@ export default class PiDeck extends View {
       w.termName.toLowerCase() !== rv.short.toLowerCase() &&
       w.termName.toLowerCase() !== String(w.role ?? "").toLowerCase();
     const rowSummary =
+      (w.title && w.taskPreview && w.taskPreview !== w.role && w.taskPreview !== w.title
+        ? `${w.title} · ${w.taskPreview}`
+        : w.title) ||
       (w.taskPreview && w.taskPreview !== w.role ? w.taskPreview : "") ||
       (termDistinct ? w.termName : "") ||
       w.address ||
@@ -6156,7 +6180,7 @@ export default class PiDeck extends View {
       "worker";
     const touchedCount = w.subTouchedTotals?.files ?? 0;
     const costText = formatCost(w.subCost);
-    const rowTip = [w.termName || w.role, w.address, costText, w.taskPreview].filter(Boolean).join(" · ");
+    const rowTip = [w.title, w.termName || w.role, w.address, costText, w.taskPreview].filter(Boolean).join(" · ");
 
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
     const ts = this._ts ?? computeResponsiveTypeScale(this.panelWidth);
