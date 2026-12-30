@@ -129,6 +129,8 @@ import {
   filterTouchedFiles,
   resolveDrawerOpenState,
   toggleDrawerOverride,
+  resolveWingOpenState,
+  toggleWingOverride,
   partitionAgentPods,
   summarizeTurnPhaseSpectrum,
 } from "./deck_model.js";
@@ -176,7 +178,7 @@ function loadFolds() {
         spacesExpanded: false,
         agents: false,
         agentsOverflow: false,
-        harnessOverride: null,
+        harnessWingOverride: null,
         harnessSettled: false,
         touchedOverride: null,
       };
@@ -186,9 +188,9 @@ function loadFolds() {
       spacesExpanded: parsed?.spacesExpanded === true,
       agents: parsed?.agents === true,
       agentsOverflow: parsed?.agentsOverflow === true,
-      harnessOverride:
-        parsed?.harnessOverride && typeof parsed.harnessOverride === "object"
-          ? parsed.harnessOverride
+      harnessWingOverride:
+        parsed?.harnessWingOverride && typeof parsed.harnessWingOverride === "object"
+          ? parsed.harnessWingOverride
           : null,
       harnessSettled: parsed?.harnessSettled === true,
       touchedOverride:
@@ -201,7 +203,7 @@ function loadFolds() {
       spacesExpanded: false,
       agents: false,
       agentsOverflow: false,
-      harnessOverride: null,
+      harnessWingOverride: null,
       harnessSettled: false,
       touchedOverride: null,
     };
@@ -1819,6 +1821,18 @@ export default class PiDeck extends View {
     cx.notify();
   }
 
+  toggleHarnessWing(hasActiveWorkers, cx) {
+    this.hoveredSettledKey = null;
+    this.hoveredTouchedKey = null;
+    this.hoveredRoleId = null;
+    this.hoveredSeqId = null;
+    this.hoveredArchiveHeader = false;
+    const nextOverride = toggleWingOverride(this.folds?.harnessWingOverride ?? null, hasActiveWorkers);
+    this.folds = { ...this.folds, harnessWingOverride: nextOverride };
+    saveFolds(this.folds);
+    cx.notify();
+  }
+
   selectTier(cmdName, cx) {
     const tel = this.currentTelemetry();
     if (!this.targetId || !tel || this.tierBusyCmd) return;
@@ -2481,10 +2495,26 @@ export default class PiDeck extends View {
       .when(Boolean(right), (el) => el.child(right));
   }
 
-  renderSessionCard(tel, workers, _workerCounts, _touchedTotals, now, t) {
+  renderSessionCard(tel, workers, workerCounts, _touchedTotals, now, t) {
     const pal = deckPalette(t);
     const ts = this._ts ?? computeResponsiveTypeScale(this.panelWidth);
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
+    const workerParts = partitionWorkers(workers);
+    const { live: liveWorkers, settled: settledWorkers } = workerParts;
+    const resolvedWorkerCounts = workerCounts ?? workerParts.counts;
+    const hasHarnessWing =
+      Boolean(tel?.configuredRoles?.length) || (resolvedWorkerCounts?.total ?? 0) > 0;
+    const harnessAutoActive =
+      (resolvedWorkerCounts?.live ?? 0) > 0 || (resolvedWorkerCounts?.blocked ?? 0) > 0;
+    const harnessWingOpen = hasHarnessWing
+      ? resolveWingOpenState(this.folds?.harnessWingOverride ?? null, harnessAutoActive)
+      : false;
+    const cardCutY =
+      hasHarnessWing && harnessWingOpen && liveWorkers.length > 0
+        ? 1.8
+        : hasHarnessWing && harnessWingOpen
+          ? 2.6
+          : 4.2;
     const modelName = tel.model?.id || "No model";
     const providerName = tel.model?.provider || "";
     const isCustomModel = Boolean(tel.tierBar?.isCustomModel);
@@ -2673,7 +2703,7 @@ export default class PiDeck extends View {
       .child(
         renderGlassCockpitFrame({
           cutX: 4.5,
-          cutY: 4.8,
+          cutY: cardCutY,
           fillFrom: isWorking ? withAlpha(t.raised, "f0") : pal.glassFrom,
           fillTo: pal.glassTo,
           borderCol:
@@ -2740,7 +2770,7 @@ export default class PiDeck extends View {
       .when(isWorking && mp.ambient, (el) =>
         el.child(renderScannerLaser(t.working, this.cockpitWidth ?? 240, 68, 2100, 4.5, mp.ambient)),
       )
-      // Main cockpit payload: Upper Smoked Glass Viewport + Lower Matte Anodized Switch Deck
+      // Main cockpit payload: Upper Smoked Glass Viewport + Middle Embedded HARNESS Wing + Lower Matte Anodized Switch Deck
       .child(
         v_flex()
           .relative()
@@ -2754,9 +2784,9 @@ export default class PiDeck extends View {
               .min_w(0)
               .pl(12)
               .pr(10)
-              .pt(10)
-              .pb(9)
-              .gap(8)
+              .pt(11)
+              .pb(10)
+              .gap(9)
           // Row 1: Camera-Lens Model Identity + Subtle Anodized Thinking Badge
           .child(
             v_flex()
@@ -2904,7 +2934,7 @@ export default class PiDeck extends View {
                 ),
             ),
           )
-          // Row 2: Expanded 92x90 Orbital Reactor Core + Stratified 4-Metric Flight Telemetry
+          // Row 2: Expanded 102x98 Orbital Reactor Core + Stratified 4-Metric Flight Telemetry
           .child(
             h_flex()
               .w_full()
@@ -2912,7 +2942,7 @@ export default class PiDeck extends View {
               .items_center()
               .child(
                 div()
-                  .w(92)
+                  .w(102)
                   .flex_none()
                   .tooltip(
                     `Context ${tel.context?.estimated ? "~" : ""}${tokensText} / ${winText}${
@@ -3065,16 +3095,21 @@ export default class PiDeck extends View {
                                       .child("tok/s"),
                                   ),
                           )
-                          .when(peakSpeedVal !== null, (el) =>
-                            el.child(
-                              div()
-                                .flex_none()
-                                .font_family(monoFont())
-                                .text_size(8)
-                                .font_semibold()
-                                .text_color(pal.steel)
-                                .child(`PK ${formatTokPerSec(peakSpeedVal).replace(" tok/s", "/s")}`),
-                            ),
+                          .when(
+                            peakSpeedVal !== null &&
+                              (this.cockpitWidth ?? this.panelWidth ?? 280) >= 275,
+                            (el) =>
+                              el.child(
+                                div()
+                                  .flex_none()
+                                  .font_family(monoFont())
+                                  .text_size(8)
+                                  .font_semibold()
+                                  .text_color(pal.steel)
+                                  .child(
+                                    `PK ${formatTokPerSec(peakSpeedVal).replace(" tok/s", "/s")}`,
+                                  ),
+                              ),
                           ),
                       ),
                   )
@@ -3251,7 +3286,8 @@ export default class PiDeck extends View {
                               .when(Boolean(cacheSub), (el) =>
                                 el.child(
                                   div()
-                                    .flex_none()
+                                    .min_w(0)
+                                    .truncate()
                                     .font_family(monoFont())
                                     .text_size(8)
                                     .text_color(t.dim)
@@ -3499,7 +3535,7 @@ export default class PiDeck extends View {
                 ),
             );
           })
-          // Row 4: Turn Phase Flight Spectrum + Expanded 48px Dual-Trace Oscilloscope Visor
+          // Row 4: Turn Phase Flight Spectrum + Expanded 56px Dual-Trace Oscilloscope Visor
           .child(
             v_flex()
               .w_full()
@@ -3531,6 +3567,467 @@ export default class PiDeck extends View {
               ),
           ),
           )
+          // Middle Embedded HARNESS Wing (inside smoked glass monolith, default-open)
+          .when(hasHarnessWing, (wingWrap) => {
+            const quickRoles = Array.isArray(tel?.configuredRoles)
+              ? tel.configuredRoles.slice(
+                  0,
+                  (this.cockpitWidth ?? this.panelWidth ?? 280) < 255 ? 3 : 4,
+                )
+              : [];
+            const quickRoleTag = (roleId, rv) => {
+              const norm = String(roleId ?? "").trim().toLowerCase();
+              if (norm === "scout") return "SCT";
+              if (norm === "implementer" || norm === "impl") return "IMP";
+              if (norm === "reviewer" || norm === "review" || norm === "rev") return "REV";
+              return String(rv.short || roleId).toUpperCase().slice(0, 3);
+            };
+            const wingStatusColor =
+              resolvedWorkerCounts.blocked > 0
+                ? t.blocked
+                : resolvedWorkerCounts.live > 0
+                  ? t.working
+                  : resolvedWorkerCounts.settled > 0
+                    ? t.muted
+                    : pal.cool;
+            const wingStatusText =
+              resolvedWorkerCounts.blocked > 0
+                ? `${resolvedWorkerCounts.blocked} ALERT`
+                : resolvedWorkerCounts.live > 0
+                  ? `${resolvedWorkerCounts.live} LIVE`
+                  : resolvedWorkerCounts.settled > 0
+                    ? `${resolvedWorkerCounts.settled} DONE`
+                    : "READY";
+            const rolesDock = harnessWingOpen
+              ? this.renderRolesDock(tel?.configuredRoles, workers, t)
+              : null;
+            const timelineCard =
+              harnessWingOpen && resolvedWorkerCounts.total > 0
+                ? this.renderHarnessTimeline(workers, now, t)
+                : null;
+            const blockedWorkers = harnessWingOpen
+              ? liveWorkers.filter((w) => w.status === "blocked")
+              : [];
+            const blockedBanner =
+              harnessWingOpen && blockedWorkers.length > 0
+                ? this.renderBlockedBanner(blockedWorkers, now, t)
+                : null;
+            const cleanableAddrs = harnessWingOpen
+              ? [
+                  ...new Set(
+                    settledWorkers
+                      .filter(
+                        (w) =>
+                          w.isLive &&
+                          !w.writable &&
+                          typeof w.address === "string" &&
+                          w.address,
+                      )
+                      .map((w) => w.address),
+                  ),
+                ]
+              : [];
+            if ((!harnessWingOpen || settledWorkers.length === 0) && this.hoveredArchiveHeader) {
+              this.hoveredArchiveHeader = false;
+            }
+            return wingWrap.child(
+              v_flex()
+                .relative()
+                .w_full()
+                .min_w(0)
+                .pl(12)
+                .pr(10)
+                .pt(9)
+                .pb(9)
+                .gap(6)
+                // Inset partition seam so it never paints across leftEmitterRail or right outer border
+                .child(div().absolute().top(0).left(2).right(2).h(1).bg(withAlpha(t.border, "55")))
+                // Subtle internal optical glass partition sheen
+                .child(div().absolute().top(1).left(8).right(8).h(1).bg("#ffffff0a"))
+                // Compact 20px embedded HARNESS Wing Header Row
+                .child(
+                  h_flex()
+                    .id("deck-harness-header")
+                    .w_full()
+                    .h(20)
+                    .gap(4)
+                    .items_center()
+                    .child(
+                      h_flex()
+                        .id("deck-harness-toggle")
+                        .flex_1()
+                        .min_w(0)
+                        .h_full()
+                        .gap(4.5)
+                        .items_center()
+                        .cursor_pointer()
+                        .tooltip(harnessWingOpen ? "Collapse Harness wing" : "Expand Harness wing")
+                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                        .on_click((_e, cx) => this.toggleHarnessWing(harnessAutoActive, cx))
+                        .child(
+                          div()
+                            .flex_none()
+                            .font_family(monoFont())
+                            .text_size(8.5)
+                            .font_bold()
+                            .text_color(pal.steel)
+                            .child(harnessWingOpen ? "▾" : "▸"),
+                        )
+                        .child(
+                          div()
+                            .flex_none()
+                            .font_family(displayFont())
+                            .text_size(9.5)
+                            .font_weight(800)
+                            .text_color(pal.ink)
+                            .child("HARNESS"),
+                        )
+                        .when(resolvedWorkerCounts.total > 0, (hdr) =>
+                          hdr.child(
+                            div()
+                              .flex_none()
+                              .px(3.5)
+                              .bg(withAlpha(t.background, "aa"))
+                              .border_1()
+                              .border_color(pal.hairlineSoft)
+                              .font_family(monoFont())
+                              .text_size(8.5)
+                              .font_bold()
+                              .text_color(t.muted)
+                              .child(String(resolvedWorkerCounts.total)),
+                          ),
+                        ),
+                    )
+                    .when(!harnessWingOpen && quickRoles.length > 0, (hdr) =>
+                      hdr.child(
+                        h_flex()
+                          .flex_none()
+                          .gap(3)
+                          .items_center()
+                          .children(
+                            quickRoles.map((rItem) => {
+                              const roleId =
+                                typeof rItem === "string"
+                                  ? rItem
+                                  : rItem?.roleId || rItem?.id || "";
+                              const rv = roleVisual(roleId);
+                              const shortTag = quickRoleTag(roleId, rv);
+                              return h_flex()
+                                .id(`deck-quick-role-${roleId}`)
+                                .h(16)
+                                .px(4)
+                                .flex_none()
+                                .items_center()
+                                .bg(withAlpha(t.background, "99"))
+                                .border_1()
+                                .border_color(pal.hairlineSoft)
+                                .font_family(monoFont())
+                                .text_size(8)
+                                .font_semibold()
+                                .text_color(t.muted)
+                                .hover((s) =>
+                                  s
+                                    .bg(withAlpha(t.accent, "24"))
+                                    .border_color(withAlpha(t.accent, "88"))
+                                    .text_color(pal.ink),
+                                )
+                                .cursor_pointer()
+                                .tooltip(`Quick dispatch to ${roleId}`)
+                                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                                .on_click((_e, cx) => {
+                                  cx.stop_propagation();
+                                  this.openRoleDispatchModal(roleId, this.targetId);
+                                  cx.notify();
+                                })
+                                .child(`+${shortTag}`);
+                            }),
+                          ),
+                      ),
+                    )
+                    .when(harnessWingOpen || quickRoles.length === 0, (hdr) =>
+                      hdr.child(
+                        h_flex()
+                          .flex_none()
+                          .gap(3.5)
+                          .items_center()
+                          .when(
+                            resolvedWorkerCounts.blocked > 0 ||
+                              resolvedWorkerCounts.live > 0,
+                            (s) =>
+                              s.child(
+                                div()
+                                  .size(4.5)
+                                  .rounded_full()
+                                  .bg(wingStatusColor)
+                                  .when(
+                                    resolvedWorkerCounts.live > 0 && mp.ambient,
+                                    (d) =>
+                                      d.loop("opacity", {
+                                        from: 0.35,
+                                        to: 1.0,
+                                        period: 1100,
+                                        easing: "ease-in-out",
+                                      }),
+                                  ),
+                              ),
+                          )
+                          .child(
+                            div()
+                              .font_family(monoFont())
+                              .text_size(ts.micro)
+                              .font_bold()
+                              .text_color(wingStatusColor)
+                              .child(wingStatusText),
+                          ),
+                      ),
+                    ),
+                )
+                // Embedded HARNESS Wing Body (when open)
+                .when(harnessWingOpen, (body) =>
+                  body
+                    .when(Boolean(rolesDock), (grp) => grp.child(rolesDock))
+                    .when(Boolean(blockedBanner), (grp) => grp.child(blockedBanner))
+                    .when(liveWorkers.length > 0, (grp) =>
+                      grp
+                        .when(settledWorkers.length > 0, (hdr) =>
+                          hdr.child(
+                            div()
+                              .px(2)
+                              .font_family(monoFont())
+                              .text_size(9)
+                              .font_semibold()
+                              .text_color(t.working)
+                              .child(`LIVE · ${liveWorkers.length}`),
+                          ),
+                        )
+                        .child(
+                          v_flex()
+                            .gap(5)
+                            .children(
+                              liveWorkers.map((w) =>
+                                this.renderLiveWorkerCard(w, workers, tel?.touched ?? null, t),
+                              ),
+                            ),
+                        ),
+                    )
+                    .when(Boolean(timelineCard), (grp) => grp.child(timelineCard))
+                    .when(settledWorkers.length > 0, (grp) =>
+                      grp
+                        .child(
+                          h_flex()
+                            .id("deck-harness-settled-header")
+                            .relative()
+                            .h(24)
+                            .px(7)
+                            .gap(5)
+                            .items_center()
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .on_hover((hovered, cx) => {
+                              const prev = this.hoveredArchiveHeader;
+                              if (hovered !== prev) {
+                                this.hoveredArchiveHeader = hovered;
+                                cx.notify();
+                              }
+                            })
+                            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                            .on_click((_e, cx) => this.toggleFold("harnessSettled", cx))
+                            .child(
+                              renderChamferFrame({
+                                cutX: 3,
+                                cutY: 16,
+                                fillFrom: withAlpha(t.surface, "cc"),
+                                borderCol: withAlpha(t.border, "99"),
+                                checkerCol: null,
+                                specularRim: this.hoveredArchiveHeader,
+                              }),
+                            )
+                            .child(
+                              div()
+                                .absolute()
+                                .left(0)
+                                .top(0)
+                                .bottom(0)
+                                .w(2)
+                                .flex()
+                                .items_center()
+                                .child(
+                                  div()
+                                    .id("deck-archive-blade")
+                                    .w(2)
+                                    .h(
+                                      this.folds.harnessSettled
+                                        ? 12
+                                        : this.hoveredArchiveHeader
+                                          ? 9
+                                          : 0,
+                                    )
+                                    .bg(t.accent)
+                                    .when(mp.spring, (d) =>
+                                      d.spring("height", { response: 200, damping: 0.85 }),
+                                    ),
+                                ),
+                            )
+                            .child(
+                              div()
+                                .font_family(monoFont())
+                                .text_size(9)
+                                .font_bold()
+                                .text_color(t.dim)
+                                .child(this.folds.harnessSettled ? "▾" : "▸"),
+                            )
+                            .child(
+                              div()
+                                .font_family(monoFont())
+                                .text_size(9.5)
+                                .font_bold()
+                                .text_color(t.muted)
+                                .child("ARCHIVE"),
+                            )
+                            .child(
+                              div()
+                                .px(4)
+                                .bg(withAlpha(t.background, "aa"))
+                                .font_family(monoFont())
+                                .text_size(9)
+                                .font_bold()
+                                .text_color(t.muted)
+                                .child(String(resolvedWorkerCounts.settled)),
+                            )
+                            .child(div().flex_1())
+                            .when(cleanableAddrs.length > 0, (s) =>
+                              s.child(
+                                div()
+                                  .id("deck-harness-clean")
+                                  .relative()
+                                  .h(17)
+                                  .px(6)
+                                  .font_family(monoFont())
+                                  .text_size(9)
+                                  .font_bold()
+                                  .text_color(t.accent)
+                                  .overflow_hidden()
+                                  .flex()
+                                  .items_center()
+                                  .cursor_pointer()
+                                  .tooltip(`Purge ${cleanableAddrs.length} settled read-only pane(s)`)
+                                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                                  .on_click((_ev, cx) => {
+                                    cx.stop_propagation();
+                                    this.cleanSettledWorkers(cleanableAddrs, cx);
+                                  })
+                                  .child(
+                                    renderChamferFrame({
+                                      cutX: 14,
+                                      cutY: 28,
+                                      fillFrom: withAlpha(t.accent, "24"),
+                                      borderCol: withAlpha(t.accent, "88"),
+                                      accentCol: t.accent,
+                                    }),
+                                  )
+                                  .child(
+                                    div()
+                                      .relative()
+                                      .child(this.cleaningWorkers ? "…" : `PURGE ${cleanableAddrs.length}`),
+                                  ),
+                              ),
+                            )
+                            .when(resolvedWorkerCounts.completed > 0, (s) =>
+                              s.child(
+                                div()
+                                  .font_family(monoFont())
+                                  .text_size(9)
+                                  .font_bold()
+                                  .text_color(t.ansi2)
+                                  .child(`✓${resolvedWorkerCounts.completed}`),
+                              ),
+                            )
+                            .when(resolvedWorkerCounts.failed > 0, (s) =>
+                              s.child(
+                                div()
+                                  .font_family(monoFont())
+                                  .text_size(9)
+                                  .font_bold()
+                                  .text_color(t.ansi1)
+                                  .child(`✕${resolvedWorkerCounts.failed}`),
+                              ),
+                            ),
+                        )
+                        .when(this.folds.harnessSettled, (list) => {
+                          const ARCHIVE_PREVIEW_LIMIT = 4;
+                          const visibleSettled = this.archiveShowAll
+                            ? settledWorkers
+                            : settledWorkers.slice(0, ARCHIVE_PREVIEW_LIMIT);
+                          const hiddenArchiveCount = Math.max(
+                            0,
+                            settledWorkers.length - visibleSettled.length,
+                          );
+                          return list.child(
+                            v_flex()
+                              .relative()
+                              .overflow_hidden()
+                              .p(3.5)
+                              .gap(1.5)
+                              .child(
+                                renderChamferFrame({
+                                  cutX: 3.2,
+                                  cutY: 8,
+                                  fillFrom: withAlpha(t.surface, "cc"),
+                                  borderCol: withAlpha(t.border, "88"),
+                                  checkerCol: null,
+                                }),
+                              )
+                              .children(
+                                visibleSettled.map((w) =>
+                                  this.renderSettledWorkerRow(w, workers, tel?.touched ?? null, t),
+                                ),
+                              )
+                              .when(settledWorkers.length > ARCHIVE_PREVIEW_LIMIT, (grp) =>
+                                grp.child(
+                                  h_flex()
+                                    .id("deck-archive-toggle")
+                                    .relative()
+                                    .h(20)
+                                    .w_full()
+                                    .mt(1)
+                                    .px(6)
+                                    .items_center()
+                                    .justify_center()
+                                    .overflow_hidden()
+                                    .cursor_pointer()
+                                    .hover((s) => s.bg(withAlpha(t.raised, "aa")))
+                                    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                                    .on_click((_e, cx) => {
+                                      cx.stop_propagation();
+                                      this.archiveShowAll = !this.archiveShowAll;
+                                      cx.notify();
+                                    })
+                                    .child(
+                                      renderChamferFrame({
+                                        cutX: 2.5,
+                                        cutY: 5,
+                                        borderCol: withAlpha(t.border, "aa"),
+                                      }),
+                                    )
+                                    .child(
+                                      div()
+                                        .font_family(monoFont())
+                                        .text_size(9)
+                                        .text_color(t.muted)
+                                        .child(
+                                          this.archiveShowAll
+                                            ? `▴ SHOW RECENT ${ARCHIVE_PREVIEW_LIMIT}`
+                                            : `▾ +${hiddenArchiveCount} OLDER RUNS`,
+                                        ),
+                                    ),
+                                ),
+                              ),
+                          );
+                        }),
+                    ),
+                ),
+            );
+          })
           // Lower Matte Anodized Switch Deck (recessed hardware trough for Tier + Prompt shortcuts)
           .when(hasHardwareDeck, (deckWrap) =>
             deckWrap.child(
@@ -3545,7 +4042,7 @@ export default class PiDeck extends View {
                 .child(
                   renderBottomChamferTrough({
                     cutX: 4.5,
-                    cutY: hasPromptBar ? 26 : 42,
+                    cutY: hasPromptBar ? 24 : 38,
                     fillCol: withAlpha(pal.wellBg, "ea"),
                     seamCol: withAlpha(t.border, "aa"),
                     insetShadowCol: "#00000077",
@@ -3827,7 +4324,10 @@ export default class PiDeck extends View {
       Boolean(typeof item === "string" ? item : item?.roleId || item?.id),
     );
     if (validRoles.length === 0) return null;
-    const cols = computeRoleGridColumns(validRoles.length, this.panelWidth);
+    const cols = computeRoleGridColumns(
+      validRoles.length,
+      Math.max(160, (this.cockpitWidth ?? this.panelWidth ?? 280) - 22),
+    );
     const rows = [];
     for (let i = 0; i < validRoles.length; i += cols) {
       rows.push(validRoles.slice(i, i + cols));
@@ -6502,7 +7002,7 @@ export default class PiDeck extends View {
         })
       : [];
     const workerParts = partitionWorkers(workers);
-    const { live: liveWorkers, settled: settledWorkers, counts: workerCounts } = workerParts;
+    const { counts: workerCounts } = workerParts;
     const darkState = computeDarkCockpitState(tel, workers, now);
     this._darkState = darkState;
     this.ensureTickTimer(workerCounts.live > 0 || tel?.status === "working", cx);
@@ -6516,47 +7016,6 @@ export default class PiDeck extends View {
     const touchedFiles = touchedData.files;
     const touchedTotals = touchedData.totals;
     const currentTurn = touchedData.currentTurn;
-
-    const harnessRight =
-      workerCounts.blocked > 0
-        ? h_flex()
-            .flex_none()
-            .gap(4)
-            .items_center()
-            .child(div().size(4.5).rounded_full().bg(t.blocked))
-            .child(
-              div()
-                .font_family(monoFont())
-                .text_size(ts.micro)
-                .font_bold()
-                .text_color(t.blocked)
-                .child(`${workerCounts.blocked} BLOCKED`),
-            )
-        : workerCounts.live > 0
-          ? h_flex()
-              .flex_none()
-              .gap(4)
-              .items_center()
-              .child(
-                div()
-                  .size(4.5)
-                  .rounded_full()
-                  .bg(t.working)
-                  .when(mp.ambient, (d) =>
-                    d.loop("opacity", { from: 0.35, to: 1.0, period: 1100, easing: "ease-in-out" }),
-                  ),
-              )
-              .child(
-                div()
-                  .font_family(monoFont())
-                  .text_size(ts.micro)
-                  .font_bold()
-                  .text_color(t.working)
-                  .child(`${workerCounts.live} LIVE`),
-              )
-          : workerCounts.settled > 0
-            ? div().font_family(monoFont()).text_size(ts.micro).text_color(t.muted).child(`${workerCounts.settled} ARCHIVED`)
-            : div().font_family(monoFont()).text_size(ts.micro).text_color(t.muted).child("STANDBY");
 
     const mainWorking = tel?.status === "working";
     const headerBadgeAddr = nonPiTarget ? nonPiTarget.agent.address : targetId;
@@ -7157,413 +7616,9 @@ export default class PiDeck extends View {
               .when(Boolean(nonPiTarget && nonPiTarget.children?.length > 0), (el) =>
                 el.child(this.renderNonPiHarness(nonPiTarget.children, t)),
               )
-              .when(!nonPiTarget && Boolean(targetId), (el) => {
-                const harnessAutoActive = workerCounts.live > 0 || workerCounts.blocked > 0;
-                const harnessOpen = resolveDrawerOpenState(
-                  this.folds.harnessOverride,
-                  harnessAutoActive,
-                );
-                const quickRoles = Array.isArray(tel?.configuredRoles)
-                  ? tel.configuredRoles.slice(0, 4)
-                  : [];
-                return el
-                  // Layer 3A: State-Driven Breathing HARNESS Drawer
-                  .child(
-                    v_flex()
-                      .w_full()
-                      .gap(5)
-                      .when(!harnessOpen, (drawer) =>
-                        drawer.child(
-                          h_flex()
-                            .id("deck-harness-dormant-strip")
-                            .w_full()
-                            .h(26)
-                            .px(6)
-                            .gap(4)
-                            .items_center()
-                            .bg(withAlpha(t.background, "88"))
-                            .border_1()
-                            .border_color(
-                              harnessAutoActive ? withAlpha(t.working, "66") : pal.hairlineSoft,
-                            )
-                            .child(
-                              h_flex()
-                                .id("deck-harness-expand-btn")
-                                .flex_1()
-                                .min_w(0)
-                                .h_full()
-                                .gap(4.5)
-                                .items_center()
-                                .cursor_pointer()
-                                .hover((s) => s.text_color(pal.ink))
-                                .tooltip("Expand Harness bay")
-                                .on_mouse_down("left", stop)
-                                .on_click((_e, cx) =>
-                                  this.toggleBreathingDrawer("harnessOverride", harnessAutoActive, cx),
-                                )
-                                .child(
-                                  div()
-                                    .font_family(monoFont())
-                                    .text_size(8.5)
-                                    .font_bold()
-                                    .text_color(pal.steel)
-                                    .child("▸"),
-                                )
-                                .child(
-                                  div()
-                                    .font_family(displayFont())
-                                    .text_size(10)
-                                    .font_weight(700)
-                                    .text_color(workerCounts.total > 0 ? pal.ink : t.muted)
-                                    .child("HARNESS"),
-                                )
-                                .child(
-                                  div()
-                                    .min_w(0)
-                                    .truncate()
-                                    .font_family(monoFont())
-                                    .text_size(8.5)
-                                    .text_color(
-                                      workerCounts.live > 0
-                                        ? t.working
-                                        : workerCounts.settled > 0
-                                          ? t.muted
-                                          : t.dim,
-                                    )
-                                    .child(
-                                      workerCounts.live > 0
-                                        ? `${workerCounts.live} LIVE`
-                                        : workerCounts.settled > 0
-                                          ? `${workerCounts.settled} DONE`
-                                          : "STANDBY",
-                                    ),
-                                ),
-                            )
-                            .children(
-                              quickRoles.map((rItem) => {
-                                const roleId =
-                                  typeof rItem === "string"
-                                    ? rItem
-                                    : rItem?.roleId || rItem?.id || "";
-                                const rv = roleVisual(roleId);
-                                const shortTag = String(rv.short || roleId)
-                                  .toUpperCase()
-                                  .slice(0, 4);
-                                return h_flex()
-                                  .id(`deck-quick-role-${roleId}`)
-                                  .h(18)
-                                  .px(4.5)
-                                  .flex_none()
-                                  .items_center()
-                                  .bg(withAlpha(t.background, "99"))
-                                  .border_1()
-                                  .border_color(pal.hairlineSoft)
-                                  .font_family(monoFont())
-                                  .text_size(8)
-                                  .font_semibold()
-                                  .text_color(t.muted)
-                                  .hover((s) =>
-                                    s
-                                      .bg(withAlpha(t.accent, "24"))
-                                      .border_color(withAlpha(t.accent, "88"))
-                                      .text_color(pal.ink),
-                                  )
-                                  .cursor_pointer()
-                                  .tooltip(`Quick dispatch to ${roleId}`)
-                                  .on_mouse_down("left", stop)
-                                  .on_click((_e, cx) => {
-                                    cx.stop_propagation();
-                                    this.openRoleDispatchModal(roleId, this.targetId);
-                                    cx.notify();
-                                  })
-                                  .child(`+${shortTag}`);
-                              }),
-                            ),
-                        ),
-                      )
-                      .when(harnessOpen, (drawer) =>
-                        drawer
-                          .child(
-                            this.renderSectionHeader({
-                              index: null,
-                              id: "deck-harness-header",
-                              open: true,
-                              title: "HARNESS",
-                              count: workerCounts.total,
-                              right: harnessRight,
-                              onClick: (_e, cx) =>
-                                this.toggleBreathingDrawer("harnessOverride", harnessAutoActive, cx),
-                              t,
-                              busActive: workerCounts.live > 0,
-                              busCol: t.working,
-                            }),
-                          )
-                          .child(
-                            (() => {
-                              const rolesDock = this.renderRolesDock(tel?.configuredRoles, workers, t);
-                              const timelineCard =
-                                workerCounts.total > 0 ? this.renderHarnessTimeline(workers, now, t) : null;
-                              const blockedWorkers = liveWorkers.filter((w) => w.status === "blocked");
-                              const blockedBanner =
-                                workerCounts.total > 0 ? this.renderBlockedBanner(blockedWorkers, now, t) : null;
-                              const cleanableAddrs = [
-                                ...new Set(
-                                  settledWorkers
-                                    .filter((w) => w.isLive && !w.writable && typeof w.address === "string" && w.address)
-                                    .map((w) => w.address),
-                                ),
-                              ];
-                              if (settledWorkers.length === 0 && this.hoveredArchiveHeader) {
-                                this.hoveredArchiveHeader = false;
-                              }
-                              return v_flex()
-                                .w_full()
-                                .gap(6)
-                                .when(Boolean(rolesDock), (grp) => grp.child(rolesDock))
-                                .when(Boolean(blockedBanner), (grp) => grp.child(blockedBanner))
-                                .when(liveWorkers.length > 0, (grp) =>
-                                  grp
-                                    .when(settledWorkers.length > 0, (hdr) =>
-                                      hdr.child(
-                                        div()
-                                          .px(4)
-                                          .font_family(monoFont())
-                                          .text_size(9)
-                                          .font_semibold()
-                                          .text_color(t.working)
-                                          .child(`LIVE · ${liveWorkers.length}`),
-                                      ),
-                                    )
-                                    .child(
-                                      v_flex()
-                                        .gap(5)
-                                        .children(
-                                          liveWorkers.map((w) =>
-                                            this.renderLiveWorkerCard(w, workers, tel?.touched ?? null, t),
-                                          ),
-                                        ),
-                                    ),
-                                )
-                                .when(Boolean(timelineCard), (grp) => grp.child(timelineCard))
-                                .when(settledWorkers.length > 0, (grp) =>
-                                  grp
-                                    .child(
-                                      h_flex()
-                                        .id("deck-harness-settled-header")
-                                        .relative()
-                                        .h(24)
-                                        .px(7)
-                                        .gap(5)
-                                        .items_center()
-                                        .overflow_hidden()
-                                        .cursor_pointer()
-                                        .on_hover((hovered, cx) => {
-                                          const prev = this.hoveredArchiveHeader;
-                                          if (hovered !== prev) {
-                                            this.hoveredArchiveHeader = hovered;
-                                            cx.notify();
-                                          }
-                                    })
-                                    .on_mouse_down("left", stop)
-                                    .on_click((_e, cx) => this.toggleFold("harnessSettled", cx))
-                                    .child(
-                                      renderChamferFrame({
-                                        cutX: 3,
-                                        cutY: 16,
-                                        fillFrom: withAlpha(t.surface, "cc"),
-                                        borderCol: withAlpha(t.border, "99"),
-                                        checkerCol: null,
-                                        specularRim: this.hoveredArchiveHeader,
-                                      }),
-                                    )
-                                    .child(
-                                      div()
-                                        .absolute()
-                                        .left(0)
-                                        .top(0)
-                                        .bottom(0)
-                                        .w(2)
-                                        .flex()
-                                        .items_center()
-                                        .child(
-                                          div()
-                                            .id("deck-archive-blade")
-                                            .w(2)
-                                            .h(
-                                              this.folds.harnessSettled
-                                                ? 12
-                                                : this.hoveredArchiveHeader
-                                                  ? 9
-                                                  : 0,
-                                            )
-                                            .bg(t.accent)
-                                            .when(mp.spring, (d) =>
-                                              d.spring("height", { response: 200, damping: 0.85 }),
-                                            ),
-                                        ),
-                                    )
-                                    .child(
-                                      div()
-                                        .font_family(monoFont())
-                                        .text_size(9)
-                                        .font_bold()
-                                        .text_color(t.dim)
-                                        .child(this.folds.harnessSettled ? "▾" : "▸"),
-                                    )
-                                    .child(
-                                      div()
-                                        .font_family(monoFont())
-                                        .text_size(9.5)
-                                        .font_bold()
-                                        .text_color(t.muted)
-                                        .child("ARCHIVE"),
-                                    )
-                                    .child(
-                                      div()
-                                        .px(4)
-                                        .bg(withAlpha(t.background, "aa"))
-                                        .font_family(monoFont())
-                                        .text_size(9)
-                                        .font_bold()
-                                        .text_color(t.muted)
-                                        .child(String(workerCounts.settled)),
-                                    )
-                                    .child(div().flex_1())
-                                    .when(cleanableAddrs.length > 0, (s) =>
-                                      s.child(
-                                        div()
-                                          .id("deck-harness-clean")
-                                          .relative()
-                                          .h(17)
-                                          .px(6)
-                                          .font_family(monoFont())
-                                          .text_size(9)
-                                          .font_bold()
-                                          .text_color(t.accent)
-                                          .overflow_hidden()
-                                          .flex()
-                                          .items_center()
-                                          .cursor_pointer()
-                                          .tooltip(`Purge ${cleanableAddrs.length} settled read-only pane(s)`)
-                                          .on_mouse_down("left", stop)
-                                          .on_click((_ev, cx) => {
-                                            cx.stop_propagation();
-                                            this.cleanSettledWorkers(cleanableAddrs, cx);
-                                          })
-                                          .child(
-                                            renderChamferFrame({
-                                              cutX: 14,
-                                              cutY: 28,
-                                              fillFrom: withAlpha(t.accent, "24"),
-                                              borderCol: withAlpha(t.accent, "88"),
-                                              accentCol: t.accent,
-                                            }),
-                                          )
-                                          .child(
-                                            div()
-                                              .relative()
-                                              .child(this.cleaningWorkers ? "…" : `PURGE ${cleanableAddrs.length}`),
-                                          ),
-                                      ),
-                                    )
-                                    .when(workerCounts.completed > 0, (s) =>
-                                      s.child(
-                                        div()
-                                          .font_family(monoFont())
-                                          .text_size(9)
-                                          .font_bold()
-                                          .text_color(t.ansi2)
-                                          .child(`✓${workerCounts.completed}`),
-                                      ),
-                                    )
-                                    .when(workerCounts.failed > 0, (s) =>
-                                      s.child(
-                                        div()
-                                          .font_family(monoFont())
-                                          .text_size(9)
-                                          .font_bold()
-                                          .text_color(t.ansi1)
-                                          .child(`✕${workerCounts.failed}`),
-                                      ),
-                                    ),
-                                )
-                                .when(this.folds.harnessSettled, (list) => {
-                                  const ARCHIVE_PREVIEW_LIMIT = 4;
-                                  const visibleSettled = this.archiveShowAll
-                                    ? settledWorkers
-                                    : settledWorkers.slice(0, ARCHIVE_PREVIEW_LIMIT);
-                                  const hiddenArchiveCount = Math.max(
-                                    0,
-                                    settledWorkers.length - visibleSettled.length,
-                                  );
-                                  return list.child(
-                                    v_flex()
-                                      .relative()
-                                      .overflow_hidden()
-                                      .p(3.5)
-                                      .gap(1.5)
-                                      .child(
-                                        renderChamferFrame({
-                                          cutX: 3.2,
-                                          cutY: 8,
-                                          fillFrom: withAlpha(t.surface, "cc"),
-                                          borderCol: withAlpha(t.border, "88"),
-                                          checkerCol: null,
-                                        }),
-                                      )
-                                      .children(
-                                        visibleSettled.map((w) =>
-                                          this.renderSettledWorkerRow(w, workers, tel?.touched ?? null, t),
-                                        ),
-                                      )
-                                      .when(settledWorkers.length > ARCHIVE_PREVIEW_LIMIT, (grp) =>
-                                        grp.child(
-                                          h_flex()
-                                            .id("deck-archive-toggle")
-                                            .relative()
-                                            .h(20)
-                                            .w_full()
-                                            .mt(1)
-                                            .px(6)
-                                            .items_center()
-                                            .justify_center()
-                                            .overflow_hidden()
-                                            .cursor_pointer()
-                                            .hover((s) => s.bg(withAlpha(t.raised, "aa")))
-                                            .on_mouse_down("left", stop)
-                                            .on_click((_e, cx) => {
-                                              cx.stop_propagation();
-                                              this.archiveShowAll = !this.archiveShowAll;
-                                              cx.notify();
-                                            })
-                                            .child(
-                                              renderChamferFrame({
-                                                cutX: 2.5,
-                                                cutY: 5,
-                                                borderCol: withAlpha(t.border, "aa"),
-                                              }),
-                                            )
-                                            .child(
-                                              div()
-                                                .font_family(monoFont())
-                                                .text_size(9)
-                                                .text_color(t.muted)
-                                                .child(
-                                                  this.archiveShowAll
-                                                    ? `▴ SHOW RECENT ${ARCHIVE_PREVIEW_LIMIT}`
-                                                    : `▾ +${hiddenArchiveCount} OLDER RUNS`,
-                                                ),
-                                            ),
-                                        ),
-                                      ),
-                                  );
-                                }),
-                            );
-                            })(),
-                          ),
-                      ),
-                  )
-                  // Layer 3B: State-Driven Breathing TOUCHED Drawer
+              .when(!nonPiTarget && Boolean(targetId), (el) =>
+                el
+                  // Layer 3: State-Driven Breathing TOUCHED Drawer (HARNESS is fused inside #deck-cockpit-card)
                   .child(
                     (() => {
                       const touchedAutoActive = touchedFiles.length > 0;
@@ -7725,8 +7780,8 @@ export default class PiDeck extends View {
                         );
                         });
                     })(),
-                  );
-              }),
+                  ),
+              ),
           )
           .child(Scrollbar.vertical("deck-main-scroll").absolute().inset_0()),
       )

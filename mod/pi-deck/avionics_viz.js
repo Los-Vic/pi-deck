@@ -192,14 +192,14 @@ export function renderAvionicsGauge(
 ) {
   const canPaint = Boolean(globalThis.window?.paint_path);
   const pal = deckPalette(t);
-  const w = 92;
-  const h = 90;
-  const cx = 46;
-  const cy = 41;
+  const w = 102;
+  const h = 98;
+  const cx = 51;
+  const cy = 44;
   const startDeg = 140;
   const totalSweep = 260;
-  const arcR = 30.5;
-  const innerR = 23.0;
+  const arcR = 34;
+  const innerR = 25.5;
   const hasValue = typeof pct === "number" && Number.isFinite(pct) && pct > 0;
   const clampedPct = hasValue ? Math.max(0, Math.min(100, pct)) : 0;
   const pctKey = hasValue ? Math.round(clampedPct * 100) : 0;
@@ -260,9 +260,9 @@ export function renderAvionicsGauge(
       renderOpticalGlow(t, {
         tone: isCompactState ? "cool" : clampedPct >= 85 ? "alert" : "accent",
         opacity: isCompactState ? 0.52 : isWorking ? 0.44 : 0.16,
-        size: 96,
-        left: cx - 48,
-        top: cy - 48,
+        size: 108,
+        left: cx - 54,
+        top: cy - 54,
         pulse: (isWorking || isCompactState) && motion.ambient,
         period: isCompactState ? 1100 : 2400,
       }),
@@ -271,9 +271,9 @@ export function renderAvionicsGauge(
     .child(
       svg("mods/pi-deck/icons/reactor-ticks.svg")
         .absolute()
-        .left(cx - 42)
-        .top(cy - 42)
-        .size(84)
+        .left(cx - 46)
+        .top(cy - 46)
+        .size(92)
         .text_color(withAlpha(ringColor, isCompactState ? "bb" : isWorking ? "78" : "2c"))
         .when(motion.spin && (isWorking || isCompactState || motion.ambient), (s) =>
           s.spin(isCompactState ? 2200 : isWorking ? 4500 : 18000),
@@ -324,9 +324,9 @@ export function renderAvionicsGauge(
       el.child(
         div()
           .absolute()
-          .left(13)
-          .top(9)
-          .size(66)
+          .left(cx - 37)
+          .top(cy - 37)
+          .size(74)
           .rounded_full()
           .border(4)
           .border_color(hasValue ? ringColor : t.raised),
@@ -339,7 +339,7 @@ export function renderAvionicsGauge(
         .top(0)
         .left(0)
         .right(0)
-        .h(72)
+        .h(80)
         .items_center()
         .justify_center()
         .child(
@@ -349,7 +349,7 @@ export function renderAvionicsGauge(
             .child(
               div()
                 .font_family(displayFont())
-                .text_size(Math.max(22, ts.hero + 6))
+                .text_size(Math.max(24, ts.hero + 7))
                 .line_height(1.0)
                 .font_weight(800)
                 .text_color(pct !== null && pct !== undefined ? pal.ink : t.dim)
@@ -371,7 +371,7 @@ export function renderAvionicsGauge(
       el.child(
         h_flex()
           .absolute()
-          .bottom(14)
+          .bottom(17)
           .left(0)
           .right(0)
           .justify_center()
@@ -390,7 +390,7 @@ export function renderAvionicsGauge(
       el.child(
         h_flex()
           .absolute()
-          .bottom(14)
+          .bottom(17)
           .left(0)
           .right(0)
           .justify_center()
@@ -416,7 +416,7 @@ export function renderAvionicsGauge(
     .child(
       h_flex()
         .absolute()
-        .bottom(0)
+        .bottom(2)
         .left(0)
         .right(0)
         .justify_center()
@@ -525,10 +525,11 @@ export function renderOscilloscopeVisor({
   let lastCoord = null;
   const stemEls = [];
 
+  const visorH = 56;
   if (canPaint && primaryPts.length >= 2) {
     const coords = primaryPts.map((v, i) => [
       (i / (primaryPts.length - 1)) * 100,
-      90 - v * 50,
+      91 - v * 58,
     ]);
     lastCoord = coords[coords.length - 1];
 
@@ -544,14 +545,14 @@ export function renderOscilloscopeVisor({
     if (secondaryPts.length >= 2) {
       const secCoords = secondaryPts.map((v, i) => [
         (i / (secondaryPts.length - 1)) * 100,
-        90 - v * 46,
+        91 - v * 52,
       ]);
       harmonicStroke = appendBezierWave(PathBuilder.stroke(1.2), secCoords).build();
     }
 
     let gridPb = PathBuilder.stroke(1.0);
     if (typeof gridPb.dash_array === "function") gridPb = gridPb.dash_array([3, 4]);
-    midGridStroke = gridPb.move_to("0%", "64%").line_to("100%", "64%").build();
+    midGridStroke = gridPb.move_to("0%", "62%").line_to("100%", "62%").build();
 
     // Discrete vertical spectrum stems under the Bezier wave
     if (hasWaveSignal) {
@@ -614,8 +615,8 @@ export function renderOscilloscopeVisor({
               : "Spectrum & throughput visor (standby)";
 
   const playheadTop = lastCoord
-    ? Math.max(4, Math.min(39, Math.round((lastCoord[1] / 100) * 48)))
-    : 22;
+    ? Math.max(6, Math.min(visorH - 9, Math.round((lastCoord[1] / 100) * visorH)))
+    : 34;
 
   // Constrain scanner sweep inside recessed CRT glass well
   const innerTrackW = Math.max(40, safeVisorW - 2);
@@ -634,7 +635,7 @@ export function renderOscilloscopeVisor({
   return div()
     .relative()
     .w_full()
-    .h(48)
+    .h(visorH)
     .overflow_hidden()
     .bg(pal.wellBg)
     .border_1()

@@ -2897,6 +2897,32 @@ export function toggleDrawerOverride(overrideEntry, autoActive) {
 }
 
 /**
+ * Default-open breathing wing resolver (e.g. embedded HARNESS Wing inside Cockpit).
+ * Opens by default even when idle; honors manual user collapse while
+ * `hasActiveWorkers` is unchanged, and auto-reopens when active workers appear.
+ */
+export function resolveWingOpenState(overrideEntry, hasActiveWorkers) {
+  const active = Boolean(hasActiveWorkers);
+  if (
+    overrideEntry &&
+    typeof overrideEntry === "object" &&
+    typeof overrideEntry.open === "boolean" &&
+    typeof overrideEntry.forActive === "boolean"
+  ) {
+    if (overrideEntry.forActive === active) {
+      return overrideEntry.open;
+    }
+  }
+  return true;
+}
+
+export function toggleWingOverride(overrideEntry, hasActiveWorkers) {
+  const active = Boolean(hasActiveWorkers);
+  const currentOpen = resolveWingOpenState(overrideEntry, active);
+  return { open: !currentOpen, forActive: active };
+}
+
+/**
  * Partition global ordered agents into 2-column tactical blade pods + idle overflow drawer,
  * and auto-hide when only 1 agent exists and is already bound to the Cockpit below.
  */

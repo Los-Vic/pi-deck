@@ -76,6 +76,8 @@ const {
   filterTouchedFiles,
   resolveDrawerOpenState,
   toggleDrawerOverride,
+  resolveWingOpenState,
+  toggleWingOverride,
   partitionAgentPods,
   summarizeTurnPhaseSpectrum,
 } = await import(modelUrl);
@@ -2410,6 +2412,31 @@ test("resolveDrawerOpenState and toggleDrawerOverride manage breathing drawers w
   assert.deepEqual(manualClosed, { open: false, forActive: false });
   assert.equal(resolveDrawerOpenState(manualClosed, false), false);
   assert.equal(resolveDrawerOpenState(manualClosed, true), true);
+});
+
+test("resolveWingOpenState and toggleWingOverride default open and auto-reopen on active workers", () => {
+  // Default open regardless of active worker state
+  assert.equal(resolveWingOpenState(null, false), true);
+  assert.equal(resolveWingOpenState(null, true), true);
+  assert.equal(resolveWingOpenState(undefined, false), true);
+  assert.equal(resolveWingOpenState({}, false), true);
+
+  // Manual collapse while idle stays collapsed while idle, then auto-reopens when live workers appear
+  const idleCollapse = toggleWingOverride(null, false);
+  assert.deepEqual(idleCollapse, { open: false, forActive: false });
+  assert.equal(resolveWingOpenState(idleCollapse, false), false);
+  assert.equal(resolveWingOpenState(idleCollapse, true), true);
+
+  // Manual reopen while idle
+  const idleReopen = toggleWingOverride(idleCollapse, false);
+  assert.deepEqual(idleReopen, { open: true, forActive: false });
+  assert.equal(resolveWingOpenState(idleReopen, false), true);
+
+  // Manual collapse while active stays collapsed while active, resets to open when back to idle
+  const activeCollapse = toggleWingOverride(idleCollapse, true);
+  assert.deepEqual(activeCollapse, { open: false, forActive: true });
+  assert.equal(resolveWingOpenState(activeCollapse, true), false);
+  assert.equal(resolveWingOpenState(activeCollapse, false), true);
 });
 
 test("partitionAgentPods auto-hides single bound agent and buckets idle overflow", () => {
