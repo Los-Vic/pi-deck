@@ -89,9 +89,9 @@ Remove-Target (Join-Path $PiThemesDir "grays-cockpit.json")
 Remove-Target (Join-Path $HerdrThemesDir "grays-cockpit.json")
 Remove-Target (Join-Path $PiThemesDir "grays-platinum.json")
 Remove-Target (Join-Path $HerdrThemesDir "grays-platinum.json")
-Install-File (Join-Path $RepoDir "themes\grays-amethyst.json") (Join-Path $PiThemesDir "grays-amethyst.json")
+Remove-Target (Join-Path $PiThemesDir "grays-amethyst.json")
+Remove-Target (Join-Path $HerdrThemesDir "grays-amethyst.json")
 Install-File (Join-Path $RepoDir "themes\grays-vermilion.json") (Join-Path $PiThemesDir "grays-vermilion.json")
-Install-File (Join-Path $RepoDir "themes\herdr-grays-amethyst.json") (Join-Path $HerdrThemesDir "grays-amethyst.json")
 Install-File (Join-Path $RepoDir "themes\herdr-grays-vermilion.json") (Join-Path $HerdrThemesDir "grays-vermilion.json")
 
 Write-Host ""

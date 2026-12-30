@@ -51,10 +51,8 @@ install_file() {
 
 install_dir "$REPO_DIR/mod/pi-deck" "$HERDR_MOD_DIR/pi-deck"
 install_dir "$REPO_DIR/extension/pi-deck-bridge" "$PI_EXT_DIR/pi-deck-bridge"
-rm -f "$PI_THEMES_DIR/grays-cockpit.json" "$HERDR_THEMES_DIR/grays-cockpit.json" "$PI_THEMES_DIR/grays-platinum.json" "$HERDR_THEMES_DIR/grays-platinum.json"
-install_file "$REPO_DIR/themes/grays-amethyst.json" "$PI_THEMES_DIR/grays-amethyst.json"
+rm -f "$PI_THEMES_DIR/grays-cockpit.json" "$HERDR_THEMES_DIR/grays-cockpit.json" "$PI_THEMES_DIR/grays-platinum.json" "$HERDR_THEMES_DIR/grays-platinum.json" "$PI_THEMES_DIR/grays-amethyst.json" "$HERDR_THEMES_DIR/grays-amethyst.json"
 install_file "$REPO_DIR/themes/grays-vermilion.json" "$PI_THEMES_DIR/grays-vermilion.json"
-install_file "$REPO_DIR/themes/herdr-grays-amethyst.json" "$HERDR_THEMES_DIR/grays-amethyst.json"
 install_file "$REPO_DIR/themes/herdr-grays-vermilion.json" "$HERDR_THEMES_DIR/grays-vermilion.json"
 
 echo ""

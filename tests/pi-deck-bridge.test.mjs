@@ -80,7 +80,7 @@ const {
 const { CostLedgerStore, MAX_COST_LEDGER_ENTRIES } = await import(
   pathToFileURL(path.join(extDir, "cost-ledger.ts")).href
 );
-const { HarnessStore, isPreFlightDispatchRejection } = await import(pathToFileURL(path.join(extDir, "harness-store.ts")).href);
+const { HarnessStore, HARNESS_ENTRY_TYPE, isPreFlightDispatchRejection } = await import(pathToFileURL(path.join(extDir, "harness-store.ts")).href);
 const {
   CockpitEditor,
   CockpitUiController,
@@ -729,23 +729,10 @@ try {
     assert.ok(spread <= 8, `${label} (${hex}) is not neutral carbon (RGB spread ${spread} > 8)`);
   };
 
-  const assertDarkPurpleBaseHex = (hex, label) => {
-    const m = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/.exec(hex);
-    assert.ok(m, `${label} must be #rrggbb: ${hex}`);
-    const r = parseInt(m[1], 16);
-    const g = parseInt(m[2], 16);
-    const b = parseInt(m[3], 16);
-    const maxC = Math.max(r, g, b);
-    const spread = maxC - Math.min(r, g, b);
-    assert.ok(maxC <= 64, `${label} (${hex}) is not dark obsidian base (max channel ${maxC} > 64)`);
-    assert.ok(b > r && r >= g, `${label} (${hex}) is not purple-tinted (expected b > r >= g)`);
-    assert.ok(spread <= 24, `${label} (${hex}) purple base spread too high (${spread} > 24)`);
-  };
-
-  // Theme schema validation tests (grays-amethyst & grays-vermilion)
-  for (const themeName of ["grays-amethyst", "grays-vermilion"]) {
-    const assertBaseHex = themeName === "grays-amethyst" ? assertDarkPurpleBaseHex : assertNeutralHex;
-    const baseDesc = themeName === "grays-amethyst" ? "dark obsidian-purple base" : "neutral carbon base";
+  // Theme schema validation tests (grays-vermilion)
+  for (const themeName of ["grays-vermilion"]) {
+    const assertBaseHex = assertNeutralHex;
+    const baseDesc = "neutral carbon base";
     await test(`themes/${themeName}.json satisfies Pi Theme Schema and ${baseDesc}`, async () => {
       const themePath = fileURLToPath(new URL(`../themes/${themeName}.json`, import.meta.url));
       const theme = JSON.parse(fs.readFileSync(themePath, "utf8"));
@@ -1513,35 +1500,6 @@ try {
     controller.restore(tuiCtx);
     assert.equal(setEditorCalls, 0);
     assert.equal(currentEditor, thirdPartyEditor);
-  });
-
-  // parseBridgeCommand security boundary tests
-  await test("parseBridgeCommand validates set_theme protocol boundaries", () => {
-    assert.deepEqual(
-      parseBridgeCommand(JSON.stringify({ id: "1", type: "set_theme", theme: "grays-vermilion" })),
-      { id: "1", type: "set_theme", theme: "grays-vermilion" },
-    );
-    assert.equal(
-      parseBridgeCommand(JSON.stringify({ id: "2", type: "set_theme", theme: "../evil" })),
-      null,
-    );
-    assert.equal(
-      parseBridgeCommand(JSON.stringify({ id: "3", type: "set_theme", theme: "grays\nvermilion" })),
-      null,
-    );
-    assert.equal(
-      parseBridgeCommand(JSON.stringify({ id: "4", type: "set_theme", theme: "grays-vermilion\n" })),
-      null,
-    );
-    assert.equal(parseBridgeCommand(""), null);
-    assert.equal(
-      parseBridgeCommand(JSON.stringify({ id: "5", type: "set_theme", theme: "" })),
-      null,
-    );
-    assert.equal(
-      parseBridgeCommand(JSON.stringify({ id: "6", type: "set_theme", theme: "a".repeat(65) })),
-      null,
-    );
   });
 
   await test("HerdrBridge dispose removes sequenced tmp files and unregisters exit hook, and cleanupStaleTelemetryFiles preserves live PIDs", () => {
@@ -2551,6 +2509,7 @@ try {
       true,
     );
     assert.equal(isPreFlightDispatchRejection("hc run failed: connection refused"), false);
+    assert.equal(isPreFlightDispatchRejection("DAG 依赖存在环路: a -> b -> a"), true);
 
     const store = new HarnessStore();
     // 1. Pre-flight batch singleton rejection before any terminal address is assigned -> dropped cleanly
@@ -2627,6 +2586,35 @@ try {
     assert.ok(startedRec);
     assert.equal(startedRec.status, "error");
     assert.equal(startedRec.address, "t99");
+
+    // 4. v2 inproc DAG pre-flight rejection drops ghost records despite pre-filled inproc:* addresses
+    const countBeforeDag = store.snapshot().length;
+    store.onDispatchStart(
+      "call-dag-preflight",
+      {
+        nodes: [
+          { id: "a", role: "scout", task: "task a", dependsOn: ["b"] },
+          { id: "b", role: "scout", task: "task b", dependsOn: ["a"] },
+        ],
+      },
+      parentCwd,
+      true,
+    );
+    assert.equal(store.snapshot().length, countBeforeDag + 2);
+    const dagPreRes = store.onDispatchEnd(
+      "call-dag-preflight",
+      { content: [{ type: "text", text: "DAG 依赖存在环路: a -> b -> a" }] },
+      true,
+      3,
+      parentCwd,
+      true,
+    );
+    assert.equal(dagPreRes.changed, true);
+    assert.equal(store.snapshot().length, countBeforeDag);
+    assert.equal(
+      store.snapshot().some((w) => w.callId === "call-dag-preflight"),
+      false,
+    );
   });
 
   // 2.0 Aesthetic Upgrade tests
@@ -2922,6 +2910,205 @@ try {
     );
     assert.ok(costLine.includes("<toolTitle:$16><muted:.58>"), `expected split cost luminance, got: ${costLine}`);
     assert.ok(notices.some((n) => n.includes("minimal")));
+  });
+
+  await test("HarnessStore handles v2 inproc DAG lifecycle (nodes, updates, end, restoreFromBranch backfill)", async () => {
+    const store = new HarnessStore();
+    const callId = "call_v2_dag_1";
+    const startArgs = {
+      nodes: [
+        { id: "plan_a", role: "scout", task: "Inspect repo layout" },
+        { id: "impl_b", role: "implementer", task: "Apply feature patch", dependsOn: ["plan_a"] },
+      ],
+      verify: ["npm test"],
+    };
+
+    // isWritableDispatch recognizes nodes
+    assert.equal(store.isWritableDispatch(startArgs, parentCwd, false), true);
+    assert.equal(store.isWritableDispatch({ nodes: [{ role: "scout", task: "read" }] }, parentCwd, false), false);
+
+    // onDispatchStart pre-creates inproc records and marks dependent node as queued
+    store.onDispatchStart(callId, startArgs, parentCwd, false);
+    const snapStart = store.snapshot();
+    assert.equal(snapStart.length, 2);
+    const planRec = snapStart.find((w) => w.termName === "plan_a");
+    const implRec = snapStart.find((w) => w.termName === "impl_b");
+    assert.ok(planRec && implRec);
+    assert.equal(planRec.runtime, "inproc");
+    assert.equal(planRec.address, "inproc:plan_a");
+    assert.equal(planRec.livePane, false);
+    assert.equal(planRec.isolation, "none");
+    assert.equal(planRec.dagState, undefined);
+    assert.equal(implRec.runtime, "inproc");
+    assert.equal(implRec.address, "inproc:impl_b");
+    assert.equal(implRec.livePane, false);
+    assert.equal(implRec.isolation, "overlay");
+    assert.equal(implRec.dagState, "queued");
+
+    // onDispatchUpdate streams running + turn + activity, awaiting_flush, completed
+    const changed1 = store.onDispatchUpdate(callId, {
+      details: {
+        terminals: [
+          { address: "inproc:plan_a", status: "running", activity: "grep", turn: 2, startedAt: 1000 },
+          { address: "inproc:impl_b", status: "pending" },
+        ],
+      },
+    });
+    assert.equal(changed1, true);
+    assert.equal(planRec.turn, 2);
+    assert.equal(planRec.startedAt, 1000);
+    assert.equal(planRec.dagState, undefined);
+    assert.equal(planRec.cockpit?.phase, "tool");
+    assert.equal(planRec.cockpit?.activeTool?.name, "grep");
+    assert.equal(implRec.dagState, "queued");
+
+    store.onDispatchUpdate(callId, {
+      details: {
+        terminals: [
+          { address: "inproc:plan_a", status: "completed", finishedAt: 3500 },
+          { address: "inproc:impl_b", status: "awaiting_flush", turn: 4, startedAt: 4000 },
+        ],
+      },
+    });
+    assert.equal(planRec.status, "completed");
+    assert.equal(planRec.durationMs, 2500);
+    assert.equal(planRec.cockpit, undefined);
+    assert.equal(implRec.dagState, "verifying");
+    assert.equal(implRec.cockpit?.activeTool?.name, "verify/merge");
+
+    // onDispatchEnd extracts report, turns, durationMs, livePane: false
+    const endRes = store.onDispatchEnd(
+      callId,
+      {
+        details: {
+          workers: [
+            {
+              terminal: "plan_a",
+              address: "inproc:plan_a",
+              runtime: "inproc",
+              isolation: "none",
+              status: "completed",
+              turns: 3,
+              startedAt: 1000,
+              finishedAt: 3600,
+              durationMs: 2600,
+              report: "Found 3 target files.",
+            },
+            {
+              terminal: "impl_b",
+              address: "inproc:impl_b",
+              runtime: "inproc",
+              isolation: "overlay",
+              status: "skipped",
+              turns: 0,
+              skipReason: "Upstream gate failed",
+            },
+          ],
+        },
+      },
+      false,
+      9999,
+      parentCwd,
+      false,
+    );
+    assert.equal(endRes.changed, true);
+    assert.equal(planRec.status, "completed");
+    assert.equal(planRec.livePane, false);
+    assert.equal(planRec.turn, 3);
+    assert.equal(planRec.durationMs, 2600);
+    assert.equal(planRec.reportText, "Found 3 target files.");
+    assert.equal(planRec.dagState, undefined);
+    assert.equal(planRec.cockpit, undefined);
+    assert.equal(implRec.status, "error");
+    assert.equal(implRec.livePane, false);
+    assert.equal(implRec.reportText, "Upstream gate failed");
+
+    // focusWorkerPane & fetchLiveTailOutput fast-return for inproc
+    assert.equal(await store.focusWorkerPane(planRec), false);
+    assert.equal(await store.fetchLiveTailOutput(planRec), null);
+
+    // restoreFromBranch repairs historical inproc record missing taskFull / reportText
+    const store2 = new HarnessStore();
+    store2.restoreFromBranch(
+      [
+        {
+          type: "custom",
+          customType: HARNESS_ENTRY_TYPE,
+          id: "c1",
+          parentId: null,
+          timestamp: "2026-01-01T00:00:00Z",
+          data: {
+            workers: [
+              {
+                id: `${callId}:0`,
+                callId,
+                role: "scout",
+                termName: "plan_a",
+                address: "inproc:plan_a",
+                writable: false,
+                tier: "lite",
+                model: "m",
+                reused: false,
+                status: "completed",
+                livePane: false,
+                runtime: "inproc",
+                turn: 0,
+                startedAt: 1000,
+                finishedAt: 2000,
+                durationMs: 1000,
+                taskPreview: "old",
+                taskFull: "",
+                taskFile: null,
+                reportText: "",
+              },
+            ],
+          },
+        },
+        {
+          type: "message",
+          id: "m1",
+          parentId: "c1",
+          timestamp: "2026-01-01T00:00:01Z",
+          message: {
+            role: "assistant",
+            content: [{ type: "toolCall", id: callId, name: "herdr_dispatch", arguments: startArgs }],
+          },
+        },
+        {
+          type: "message",
+          id: "m2",
+          parentId: "m1",
+          timestamp: "2026-01-01T00:00:02Z",
+          message: {
+            role: "toolResult",
+            toolCallId: callId,
+            toolName: "herdr_dispatch",
+            isError: false,
+            content: [{ type: "text", text: "ok" }],
+            details: {
+              workers: [
+                {
+                  terminal: "plan_a",
+                  address: "inproc:plan_a",
+                  runtime: "inproc",
+                  status: "completed",
+                  turns: 5,
+                  report: "Backfilled report text",
+                },
+              ],
+            },
+          },
+        },
+      ],
+      parentCwd,
+      false,
+    );
+    const repaired = store2.snapshot().find((w) => w.address === "inproc:plan_a");
+    assert.ok(repaired);
+    assert.equal(repaired.taskFull, "Inspect repo layout");
+    assert.equal(repaired.reportText, "Backfilled report text");
+    assert.equal(repaired.turn, 5);
+    assert.equal(repaired.livePane, false);
   });
 
   console.log(results.join("\n"));

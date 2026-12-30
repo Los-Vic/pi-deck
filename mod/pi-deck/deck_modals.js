@@ -19,6 +19,7 @@ import {
   renderChamferFrame,
 } from "./chrome_primitives.js";
 import {
+  isInprocWorker,
   parseUnifiedDiff,
   formatCompactNum,
   formatCompactTokens,
@@ -216,7 +217,8 @@ export function renderWorkerModalView(deck, t) {
   const fireTargetId = w.terminalId ?? w.address ?? null;
   const pendingCmd = fireTargetId ? deck.getPendingCmdFor?.(fireTargetId) ?? null : null;
   const fireState = resolveFireControlState(w.lastCmdAck ?? null, pendingCmd, now);
-  const canSoftControl = Boolean(w.address && w.isLive && isLiveStatus);
+  const isInproc = isInprocWorker(w);
+  const canSoftControl = Boolean(w.address && w.isLive && isLiveStatus && !isInproc);
   const steerExpanded = Boolean(deck.workerSteerOpen && canSoftControl);
 
   const actionBtn = (id, label, danger, onClick, opts = {}) => {
@@ -553,7 +555,29 @@ export function renderWorkerModalView(deck, t) {
               ),
           ),
         )
-        .when(Boolean(w.address && w.isLive), (e) =>
+        .when(isInproc, (e) =>
+          e.child(
+            div()
+              .h(24)
+              .px(8)
+              .border_1()
+              .border_color(withAlpha(t.accent, "66"))
+              .bg(withAlpha(t.accent, "18"))
+              .font_family(monoFont())
+              .text_size(9.5)
+              .font_bold()
+              .text_color(t.accent)
+              .flex()
+              .items_center()
+              .flex_none()
+              .child(
+                w.isolation === "overlay"
+                  ? "⚡ IN-PROCESS SESSION · CoW OVERLAY"
+                  : "⚡ IN-PROCESS SESSION",
+              ),
+          ),
+        )
+        .when(Boolean(w.address && w.isLive && !isInproc), (e) =>
           e
             .child(
               actionBtn("dw-focus", "Focus", false, () => {
@@ -770,7 +794,7 @@ export function renderWorkerModalView(deck, t) {
                       .truncate()
                       .child(pendingAsk.title || "AWAITING USER INPUT"),
                   )
-                  .when(Boolean(w.address), (btnWrap) =>
+                  .when(Boolean(w.address && !isInproc), (btnWrap) =>
                     btnWrap.child(
                       renderChamferActionBtn({
                         id: "dw-ask-focus",

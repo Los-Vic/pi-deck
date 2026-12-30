@@ -43,6 +43,13 @@ export interface WorkerRecord {
   reused: boolean;
   status: WorkerStatus;
   livePane: boolean;
+  runtime?: "pty" | "inproc";
+  isolation?: "overlay" | "none";
+  dagState?: "queued" | "verifying";
+  cockpit?: {
+    phase?: string;
+    activeTool?: { name: string; target: string | null; startedAt: number } | null;
+  };
   turn: number;
   maxTurnsHint?: number;
   startedAt: number;
@@ -227,6 +234,7 @@ const PREFLIGHT_DISPATCH_REJECTION_PATTERNS: readonly RegExp[] = [
   /请提供顶层\s*`role`\s*与\s*`task`/,
   /缺少\s*\$HC_TERMINAL_ID/,
   /禁止嵌套派发|allowNestedDispatch/i,
+  /DAG 依赖存在环路|引用了不存在的节点|重复的节点 id|不能依赖自身|不能同时传入|必须为非空数组|请提供顶层/,
   /Validation failed for tool\s+"herdr_dispatch"/i,
   /Invalid arguments/i,
 ];
@@ -257,6 +265,7 @@ export class HarnessStore {
 
   private workers: WorkerRecord[] = [];
   private activeDispatchCallIds = new Map<string, string[]>();
+  private startedDispatchCallIds = new Set<string>();
   private dirtyForPersist = false;
   private pollInFlight = false;
   private selfTurnCount = 0;
@@ -295,6 +304,7 @@ export class HarnessStore {
   reset(): void {
     this.workers = [];
     this.activeDispatchCallIds.clear();
+    this.startedDispatchCallIds.clear();
     this.dirtyForPersist = false;
     this.selfTurnCount = 0;
   }
@@ -490,7 +500,13 @@ export class HarnessStore {
   isWritableDispatch(args: unknown, cwd: string, trusted: boolean): boolean {
     if (!args || typeof args !== "object") return false;
     const cfg = this.getConfig(cwd, trusted);
-    const raw = args as { role?: unknown; workers?: unknown };
+    const raw = args as { role?: unknown; workers?: unknown; nodes?: unknown };
+    if (Array.isArray(raw.nodes)) {
+      return raw.nodes.some((n) => {
+        const r = n && typeof n === "object" ? (n as { role?: unknown }).role : undefined;
+        return typeof r === "string" && cfg.roles[r]?.writable === true;
+      });
+    }
     if (Array.isArray(raw.workers)) {
       return raw.workers.some((w) => {
         const r = w && typeof w === "object" ? (w as { role?: unknown }).role : undefined;
@@ -508,14 +524,61 @@ export class HarnessStore {
       task?: unknown;
       name?: unknown;
       title?: unknown;
-      workers?: Array<{ role?: unknown; task?: unknown; name?: unknown; title?: unknown }>;
+      runtime?: unknown;
+      isolation?: unknown;
+      verify?: unknown;
+      workers?: Array<{
+        id?: unknown;
+        role?: unknown;
+        task?: unknown;
+        name?: unknown;
+        title?: unknown;
+        dependsOn?: unknown;
+        runtime?: unknown;
+        isolation?: unknown;
+      }>;
+      nodes?: Array<{
+        id?: unknown;
+        role?: unknown;
+        task?: unknown;
+        name?: unknown;
+        title?: unknown;
+        dependsOn?: unknown;
+        runtime?: unknown;
+        isolation?: unknown;
+      }>;
     };
 
-    const rawSpecs = Array.isArray(raw.workers)
-      ? raw.workers
-      : typeof raw.role === "string"
-        ? [{ role: raw.role, task: raw.task, name: raw.name, title: raw.title }]
-        : [];
+    const rawSpecs =
+      Array.isArray(raw.nodes) && raw.nodes.length > 0
+        ? raw.nodes
+        : Array.isArray(raw.workers)
+          ? raw.workers
+          : typeof raw.role === "string"
+            ? [
+                {
+                  role: raw.role,
+                  task: raw.task,
+                  name: raw.name,
+                  title: raw.title,
+                  runtime: raw.runtime,
+                  isolation: raw.isolation,
+                },
+              ]
+            : [];
+
+    const isV2Call =
+      Array.isArray(raw.nodes) ||
+      raw.runtime === "inproc" ||
+      raw.isolation === "overlay" ||
+      Array.isArray(raw.verify) ||
+      rawSpecs.some(
+        (s) =>
+          Boolean(s?.id) ||
+          Array.isArray(s?.dependsOn) ||
+          s?.runtime === "inproc" ||
+          s?.isolation === "overlay",
+      );
 
     const createdIds: string[] = [];
     const now = Date.now();
@@ -526,18 +589,31 @@ export class HarnessStore {
       const roleCfg = cfg.roles[role];
       const baseTerm = roleCfg?.terminal ?? role;
       const customName = typeof spec?.name === "string" && spec.name.trim() ? spec.name.trim() : undefined;
+      const specId = typeof spec?.id === "string" && spec.id.trim() ? spec.id.trim() : undefined;
+      const hasDeps = Array.isArray(spec?.dependsOn) && spec.dependsOn.length > 0;
       const title =
         typeof spec?.title === "string" && spec.title.trim()
           ? spec.title.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 40)
           : undefined;
-      const termName = roleCfg?.singleton
-        ? baseTerm
-        : customName ?? (rawSpecs.length > 1 ? `${baseTerm}-${idx + 1}` : baseTerm);
+      const termName = isV2Call
+        ? customName ?? specId ?? (rawSpecs.length > 1 ? `${baseTerm}-${idx + 1}` : baseTerm)
+        : roleCfg?.singleton
+          ? baseTerm
+          : customName ?? (rawSpecs.length > 1 ? `${baseTerm}-${idx + 1}` : baseTerm);
 
       const tierId = roleCfg?.tier ?? "fast";
       const tierSpec = cfg.tiers[tierId];
       const id = `${callId}:${idx}`;
       createdIds.push(id);
+
+      const writable = roleCfg?.writable ?? false;
+      const isolation: "overlay" | "none" | undefined = isV2Call
+        ? writable
+          ? spec?.isolation === "none" || raw.isolation === "none"
+            ? "none"
+            : "overlay"
+          : "none"
+        : undefined;
 
       const record: WorkerRecord = {
         id,
@@ -545,13 +621,15 @@ export class HarnessStore {
         role,
         termName,
         ...(title ? { title } : {}),
-        address: null,
-        writable: roleCfg?.writable ?? false,
+        address: isV2Call ? `inproc:${specId || termName}` : null,
+        writable,
         tier: tierId,
         model: tierSpec ? `${tierSpec.provider}/${tierSpec.model}:${tierSpec.thinking}` : tierId,
         reused: false,
         status: "working",
-        livePane: true,
+        livePane: !isV2Call,
+        ...(isV2Call ? { runtime: "inproc" as const, isolation } : {}),
+        ...(isV2Call && hasDeps ? { dagState: "queued" as const } : {}),
         turn: 0,
         maxTurnsHint: roleCfg?.maxTurnsHint,
         startedAt: now,
@@ -578,17 +656,34 @@ export class HarnessStore {
 
     const d = details as {
       phase?: unknown;
-      terminals?: Array<{ role?: string; terminal?: string; address?: string; title?: string }>;
+      terminals?: Array<{
+        role?: string;
+        terminal?: string;
+        address?: string;
+        title?: string;
+        runtime?: string;
+        isolation?: string;
+        status?: string;
+        activity?: string;
+        turn?: number;
+        startedAt?: number;
+        finishedAt?: number;
+      }>;
     };
     if (!Array.isArray(d.terminals)) return false;
 
+    const now = Date.now();
     let changed = false;
     for (let i = 0; i < d.terminals.length; i++) {
       const t = d.terminals[i];
+      if (!t) continue;
       const targetId = ids[i];
-      if (!t || !targetId) continue;
-      const rec = this.workers.find((w) => w.id === targetId);
+      let rec = targetId ? this.workers.find((w) => w.id === targetId) : undefined;
+      if (!rec && typeof t.address === "string" && t.address) {
+        rec = this.workers.find((w) => w.callId === callId && w.address === t.address);
+      }
       if (!rec) continue;
+      this.startedDispatchCallIds.add(callId);
       if (typeof t.terminal === "string" && t.terminal !== rec.termName) {
         rec.termName = t.terminal;
         changed = true;
@@ -600,6 +695,162 @@ export class HarnessStore {
       if (typeof t.title === "string" && t.title.trim() && t.title.trim() !== rec.title) {
         rec.title = t.title.trim().slice(0, 40);
         changed = true;
+      }
+      if (t.runtime === "inproc" || String(t.address ?? "").startsWith("inproc:")) {
+        if (rec.runtime !== "inproc") {
+          rec.runtime = "inproc";
+          changed = true;
+        }
+        if (rec.livePane !== false) {
+          rec.livePane = false;
+          changed = true;
+        }
+        if (t.isolation === "overlay" || t.isolation === "none") {
+          if (rec.isolation !== t.isolation) {
+            rec.isolation = t.isolation;
+            changed = true;
+          }
+        }
+      }
+      if (typeof t.startedAt === "number" && t.startedAt !== rec.startedAt) {
+        rec.startedAt = t.startedAt;
+        changed = true;
+      }
+      if (typeof t.turn === "number" && t.turn > rec.turn) {
+        rec.turn = t.turn;
+        changed = true;
+      }
+      if (typeof t.status === "string") {
+        if (t.status === "pending") {
+          if (rec.status !== "working") {
+            rec.status = "working";
+            changed = true;
+          }
+          if (rec.dagState !== "queued") {
+            rec.dagState = "queued";
+            changed = true;
+          }
+          if (rec.cockpit !== undefined) {
+            delete rec.cockpit;
+            changed = true;
+          }
+        } else if (t.status === "running") {
+          if (rec.status !== "working") {
+            rec.status = "working";
+            changed = true;
+          }
+          if (rec.dagState !== undefined) {
+            delete rec.dagState;
+            changed = true;
+          }
+          if (typeof t.activity === "string" && t.activity) {
+            const nextCockpit =
+              t.activity === "thinking" || t.activity === "starting"
+                ? { phase: "thinking", activeTool: null }
+                : t.activity === "streaming"
+                  ? { phase: "streaming", activeTool: null }
+                  : { phase: "tool", activeTool: { name: t.activity, target: null, startedAt: now } };
+            const prevPhase = rec.cockpit?.phase;
+            const prevTool = rec.cockpit?.activeTool?.name ?? null;
+            const nextTool = nextCockpit.activeTool?.name ?? null;
+            if (prevPhase !== nextCockpit.phase || prevTool !== nextTool) {
+              rec.cockpit = nextCockpit;
+              changed = true;
+            }
+          }
+        } else if (t.status === "awaiting_flush") {
+          if (rec.status !== "working") {
+            rec.status = "working";
+            changed = true;
+          }
+          if (rec.dagState !== "verifying") {
+            rec.dagState = "verifying";
+            changed = true;
+          }
+          if (rec.cockpit?.phase !== "tool" || rec.cockpit?.activeTool?.name !== "verify/merge") {
+            rec.cockpit = { phase: "tool", activeTool: { name: "verify/merge", target: null, startedAt: now } };
+            changed = true;
+          }
+        } else if (t.status === "completed") {
+          if (rec.status !== "completed") {
+            rec.status = "completed";
+            changed = true;
+          }
+          if (rec.dagState !== undefined) {
+            delete rec.dagState;
+            changed = true;
+          }
+          if (rec.cockpit !== undefined) {
+            delete rec.cockpit;
+            changed = true;
+          }
+          const fin = typeof t.finishedAt === "number" ? t.finishedAt : now;
+          const dur = Math.max(0, fin - rec.startedAt);
+          if (rec.finishedAt !== fin) {
+            rec.finishedAt = fin;
+            changed = true;
+          }
+          if (rec.durationMs !== dur) {
+            rec.durationMs = dur;
+            changed = true;
+          }
+        } else if (t.status === "blocked") {
+          if (rec.status !== "blocked") {
+            rec.status = "blocked";
+            changed = true;
+          }
+          if (rec.dagState !== undefined) {
+            delete rec.dagState;
+            changed = true;
+          }
+        } else if (t.status === "failed" || t.status === "skipped") {
+          if (rec.status !== "error") {
+            rec.status = "error";
+            changed = true;
+          }
+          if (rec.dagState !== undefined) {
+            delete rec.dagState;
+            changed = true;
+          }
+          if (rec.cockpit !== undefined) {
+            delete rec.cockpit;
+            changed = true;
+          }
+          const fin = typeof t.finishedAt === "number" ? t.finishedAt : now;
+          const dur = Math.max(0, fin - rec.startedAt);
+          if (rec.finishedAt !== fin) {
+            rec.finishedAt = fin;
+            changed = true;
+          }
+          if (rec.durationMs !== dur) {
+            rec.durationMs = dur;
+            changed = true;
+          }
+        } else if (t.status === "timeout" || t.status === "aborted") {
+          const nextStatus: WorkerStatus = t.status === "timeout" ? "timeout" : "aborted";
+          if (rec.status !== nextStatus) {
+            rec.status = nextStatus;
+            changed = true;
+          }
+          if (rec.dagState !== undefined) {
+            delete rec.dagState;
+            changed = true;
+          }
+          if (rec.cockpit !== undefined) {
+            delete rec.cockpit;
+            changed = true;
+          }
+          const fin = typeof t.finishedAt === "number" ? t.finishedAt : now;
+          const dur = Math.max(0, fin - rec.startedAt);
+          if (rec.finishedAt !== fin) {
+            rec.finishedAt = fin;
+            changed = true;
+          }
+          if (rec.durationMs !== dur) {
+            rec.durationMs = dur;
+            changed = true;
+          }
+        }
       }
     }
     return changed;
@@ -619,6 +870,7 @@ export class HarnessStore {
   } {
     const ids = this.activeDispatchCallIds.get(callId) ?? [];
     this.activeDispatchCallIds.delete(callId);
+    const hadUpdate = this.startedDispatchCallIds.delete(callId);
     const now = Date.now();
     const cfg = this.getConfig(cwd, trusted);
 
@@ -646,7 +898,9 @@ export class HarnessStore {
       const matchedRecs = ids
         .map((id) => this.workers.find((w) => w.id === id))
         .filter((w): w is WorkerRecord => Boolean(w));
-      const anyStarted = matchedRecs.some((w) => Boolean(w.address));
+      const anyStarted = matchedRecs.some((w) =>
+        w.runtime === "inproc" ? w.turn > 0 || hadUpdate : Boolean(w.address),
+      );
 
       if (!anyStarted && isPreFlightDispatchRejection(errText)) {
         const idSet = new Set(ids);
@@ -714,39 +968,84 @@ export class HarnessStore {
       if (typeof w.reused === "boolean") rec.reused = w.reused;
       if (typeof w.taskFile === "string") rec.taskFile = w.taskFile;
 
+      const isInproc =
+        w.runtime === "inproc" || String(w.address ?? rec.address ?? "").startsWith("inproc:");
+      if (isInproc) {
+        rec.runtime = "inproc";
+        rec.livePane = false;
+        if (w.isolation === "overlay" || w.isolation === "none") {
+          rec.isolation = w.isolation;
+        }
+      }
+      delete rec.dagState;
+      delete rec.cockpit;
+
       const rawStatus = typeof w.status === "string" ? w.status : "completed";
-      if (rawStatus === "dispatched") {
+      if (rawStatus === "dispatched" && !isInproc) {
         // Async background dispatch (`wait: false`) — remains live & working!
         rec.status = "working";
         rec.livePane = true;
       } else {
         rec.status =
-          rawStatus === "timeout"
-            ? "timeout"
-            : rawStatus === "aborted"
-              ? "aborted"
-              : "completed";
-        rec.finishedAt = now;
-        rec.durationMs = durationMs ?? Math.max(0, now - rec.startedAt);
+          rawStatus === "failed" || rawStatus === "error" || rawStatus === "skipped"
+            ? "error"
+            : rawStatus === "timeout"
+              ? "timeout"
+              : rawStatus === "aborted"
+                ? "aborted"
+                : "completed";
+        if (typeof w.startedAt === "number") {
+          rec.startedAt = w.startedAt;
+        }
+        rec.finishedAt = typeof w.finishedAt === "number" ? w.finishedAt : now;
+        rec.durationMs =
+          typeof w.durationMs === "number"
+            ? w.durationMs
+            : (durationMs ?? Math.max(0, rec.finishedAt - rec.startedAt));
         // Writable singletons stay open under autoCloseOnDone unless killed; read-only close
-        rec.livePane = cfg.autoCloseOnDone ? rec.writable : true;
+        rec.livePane = isInproc ? false : cfg.autoCloseOnDone ? rec.writable : true;
       }
 
       const waitRes = w.waitResult && typeof w.waitResult === "object"
         ? (w.waitResult as Record<string, unknown>)
         : undefined;
-      if (waitRes && typeof waitRes.turn === "number" && waitRes.turn > rec.turn) {
+      if (typeof w.turns === "number" && w.turns > rec.turn) {
+        rec.turn = w.turns;
+      } else if (waitRes && typeof waitRes.turn === "number" && waitRes.turn > rec.turn) {
         rec.turn = waitRes.turn;
       }
 
       const inlineMsg =
-        typeof waitRes?.message === "string"
-          ? waitRes.message
-          : typeof w.tailOutput === "string"
-            ? w.tailOutput
-            : "";
+        typeof w.report === "string" && w.report.trim()
+          ? w.report.trim()
+          : typeof waitRes?.message === "string" && waitRes.message.trim()
+            ? waitRes.message.trim()
+            : typeof w.tailOutput === "string" && w.tailOutput.trim()
+              ? w.tailOutput.trim()
+              : rawStatus === "failed" || rawStatus === "error" || rawStatus === "skipped"
+                ? typeof w.error === "string" && w.error.trim()
+                  ? w.error.trim()
+                  : typeof w.skipReason === "string" && w.skipReason.trim()
+                    ? w.skipReason.trim()
+                    : ""
+                : "";
       if (inlineMsg && !rec.reportText) {
-        rec.reportText = inlineMsg.trim();
+        rec.reportText = inlineMsg;
+      }
+      if (rawStatus === "failed" || rawStatus === "error") {
+        const failErr =
+          typeof w.error === "string" && w.error.trim()
+            ? w.error.trim()
+            : typeof detailsObj.flushError === "string" && detailsObj.flushError.trim()
+              ? detailsObj.flushError.trim()
+              : "";
+        if (failErr) {
+          if (!rec.reportText) {
+            rec.reportText = failErr;
+          } else if (!rec.reportText.includes(failErr)) {
+            rec.reportText = `${rec.reportText}\n\n[Error] ${failErr}`;
+          }
+        }
       }
       if (rec.reportText) reports.push(rec.reportText);
       if (rec.writable) {
@@ -854,9 +1153,41 @@ export class HarnessStore {
       } else if (msg.role === "assistant") {
         for (const block of msg.content) {
           if (block.type === "toolCall" && block.name === "herdr_dispatch") {
-            // Skip if already restored from custom entry
-            if (!this.workers.some((w) => w.callId === block.id)) {
+            const existing = this.workers.filter((w) => w.callId === block.id);
+            if (existing.length === 0) {
               this.onDispatchStart(block.id, block.arguments, cwd, trusted);
+            } else {
+              const needsRepair = existing.some(
+                (w) =>
+                  (w.runtime === "inproc" || String(w.address ?? "").startsWith("inproc:")) &&
+                  (!w.reportText || !w.taskFull),
+              );
+              if (needsRepair) {
+                const rawArgs = (block.arguments ?? {}) as {
+                  nodes?: Array<{ task?: unknown; id?: unknown; title?: unknown }>;
+                  workers?: Array<{ task?: unknown; id?: unknown; title?: unknown }>;
+                  task?: unknown;
+                };
+                const argSpecs =
+                  Array.isArray(rawArgs.nodes) && rawArgs.nodes.length > 0
+                    ? rawArgs.nodes
+                    : Array.isArray(rawArgs.workers)
+                      ? rawArgs.workers
+                      : typeof rawArgs.task === "string"
+                        ? [{ task: rawArgs.task }]
+                        : [];
+                existing.forEach((rec, idx) => {
+                  const spec = argSpecs[idx];
+                  if (!rec.taskFull && typeof spec?.task === "string" && spec.task) {
+                    rec.taskFull = spec.task;
+                    rec.taskPreview = summarizeTaskOneLine(spec.task);
+                  }
+                });
+                this.activeDispatchCallIds.set(
+                  block.id,
+                  existing.map((w) => w.id),
+                );
+              }
             }
           }
         }
@@ -954,7 +1285,7 @@ export class HarnessStore {
         // Match most recent record by address (critical when singleton workers are reused!), or by pending termName
         let rec =
           [...this.workers].reverse().find((w) => w.address === d.address) ??
-          [...this.workers].reverse().find((w) => !w.address && w.termName === termName);
+          [...this.workers].reverse().find((w) => !w.address && w.runtime !== "inproc" && w.termName === termName);
 
         if (!rec && isLive) {
           // Adopt an existing child terminal launched earlier in Herdr
@@ -1047,6 +1378,7 @@ export class HarnessStore {
   }
 
   async focusWorkerPane(worker: WorkerRecord): Promise<boolean> {
+    if (worker.runtime === "inproc" || worker.address?.startsWith("inproc:")) return false;
     const target = worker.address || worker.termName;
     if (!target) return false;
     const primary = await runCommandText("herdr-app", ["do", "pane.focus", "--terminal", target], 2200);
@@ -1056,6 +1388,7 @@ export class HarnessStore {
   }
 
   async fetchLiveTailOutput(worker: WorkerRecord, lines = 100): Promise<string | null> {
+    if (worker.runtime === "inproc" || worker.address?.startsWith("inproc:")) return null;
     const target = worker.address || worker.termName;
     if (!target) return null;
     const res = await runCommandText("hc", ["read", target, "--lines", String(lines)], 2500);

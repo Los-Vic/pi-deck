@@ -12,6 +12,12 @@ export function safeTerminalFileId(id) {
   return String(id ?? "").replace(/[^a-zA-Z0-9._-]/g, "_");
 }
 
+export function isInprocWorker(w) {
+  return Boolean(
+    w && (w.runtime === "inproc" || (typeof w.address === "string" && w.address.startsWith("inproc:"))),
+  );
+}
+
 export function isLiveTerminal(term) {
   if (!term || !term.address) return false;
   if (term.state === undefined || term.state === null) return true;
@@ -478,6 +484,36 @@ export function mergeWorkersWithLive({
 
   const merged = baseWorkers.map((w, idx) => {
     const addr = typeof w.address === "string" && w.address ? w.address : null;
+    if (isInprocWorker(w)) {
+      const status = w.status || "completed";
+      const isLive = status === "working" || status === "blocked";
+      return {
+        ...w,
+        runtime: "inproc",
+        status,
+        isLive,
+        livePane: false,
+        liveStatus: isLive ? status : null,
+        turn: w.turn ?? 0,
+        subTurns: typeof w.turn === "number" ? w.turn : null,
+        subContextPercent: null,
+        subContextTokens: null,
+        subContextWindow: null,
+        subModel: null,
+        subThinking: null,
+        subStatus: isLive ? status : null,
+        ...(w.isolation ? { isolation: w.isolation } : {}),
+        ...(w.dagState ? { dagState: w.dagState } : {}),
+        ...(w.cockpit ? { cockpit: w.cockpit } : {}),
+        taskFullResolved: w.taskFullResolved || w.taskFull || "",
+        hasReport: Boolean(w.hasReport || (typeof w.reportText === "string" && w.reportText.trim())),
+        hasTaskFull: Boolean(
+          w.hasTaskFull ||
+            (typeof w.taskFullResolved === "string" && w.taskFullResolved.trim()) ||
+            (typeof w.taskFull === "string" && w.taskFull.trim()),
+        ),
+      };
+    }
     if (addr) knownAddrs.add(addr);
     const liveTerm = addr ? termByAddr.get(addr) ?? null : null;
     const isTermLive = Boolean(liveTerm && isLiveTerminal(liveTerm));
@@ -1606,8 +1642,152 @@ export function formatTtft(ms) {
   return sec >= 10 ? `${Math.round(sec)}s` : `${sec.toFixed(1)}s`;
 }
 
-export function computeContextTone(pct) {
+export function mapBilinearContextPct(pct) {
+  if (typeof pct !== "number" || !Number.isFinite(pct)) return 0;
+  const clamped = Math.max(0, Math.min(100, pct));
+  if (clamped <= 50) return clamped * 1.5;
+  return 75 + (clamped - 50) * 0.5;
+}
+
+export function resolveCompactionReserveFromSettings(
+  settingsObj,
+  provider = "",
+  modelId = "",
+) {
+  if (!settingsObj || typeof settingsObj !== "object") {
+    return { enabled: true, reserveTokens: null };
+  }
+  const compaction = settingsObj.compaction;
+  if (compaction?.enabled === false) {
+    return { enabled: false, reserveTokens: null };
+  }
+  const overrides = compaction?.modelOverrides;
+  const candidates = [
+    provider && modelId ? overrides?.[`${provider}/${modelId}`]?.reserveTokens : undefined,
+    modelId ? overrides?.[modelId]?.reserveTokens : undefined,
+    compaction?.reserveTokens,
+  ];
+  for (const val of candidates) {
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      return { enabled: true, reserveTokens: val };
+    }
+  }
+  return { enabled: true, reserveTokens: null };
+}
+
+export function resolveCompactionBudget({
+  tokens = null,
+  contextWindow = null,
+  reserveTokens = null,
+  compactionEnabled = true,
+} = {}) {
+  const hasValidWin =
+    typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0;
+  const hasValidReserve =
+    typeof reserveTokens === "number" &&
+    Number.isFinite(reserveTokens) &&
+    reserveTokens > 0 &&
+    hasValidWin &&
+    reserveTokens < contextWindow;
+
+  if (compactionEnabled !== false && hasValidWin && hasValidReserve) {
+    const compactAtTokens = Math.max(1, contextWindow - reserveTokens);
+    const compactAtPct = (compactAtTokens / contextWindow) * 100;
+    const hasTokens = typeof tokens === "number" && Number.isFinite(tokens);
+    const toCompactTokens = hasTokens ? Math.max(0, compactAtTokens - tokens) : compactAtTokens;
+    const isOverGate = hasTokens && tokens >= compactAtTokens;
+    const spilloverTokens = isOverGate && hasTokens ? Math.max(0, tokens - compactAtTokens) : 0;
+    return {
+      hasCustomGate: true,
+      compactionEnabled: true,
+      compactAtTokens,
+      compactAtPct,
+      toCompactTokens,
+      spilloverTokens,
+      isOverGate,
+    };
+  }
+
+  const effectivePct = compactionEnabled === false ? null : 50;
+  return {
+    hasCustomGate: false,
+    compactionEnabled: compactionEnabled !== false,
+    compactAtTokens: null,
+    compactAtPct: effectivePct,
+    toCompactTokens: null,
+    spilloverTokens: 0,
+    isOverGate: false,
+  };
+}
+
+export function formatContextHeroPctParts(pct) {
+  if (typeof pct !== "number" || !Number.isFinite(pct)) {
+    return { intText: "—", decText: "", unitText: "" };
+  }
+  const clamped = Math.max(0, Math.min(100, pct));
+  if (clamped >= 99.95) {
+    return { intText: "100", decText: "", unitText: "%" };
+  }
+  if (clamped === 0) {
+    return { intText: "0", decText: ".0", unitText: "%" };
+  }
+  if (clamped > 0 && clamped < 0.1) {
+    return { intText: "0", decText: ".1", unitText: "%" };
+  }
+  const fixed = clamped.toFixed(1);
+  const dotIdx = fixed.indexOf(".");
+  if (dotIdx === -1) {
+    return { intText: fixed, decText: ".0", unitText: "%" };
+  }
+  return {
+    intText: fixed.slice(0, dotIdx),
+    decText: fixed.slice(dotIdx),
+    unitText: "%",
+  };
+}
+
+const TOOL_CALLSIGN_MAP = {
+  herdr_dispatch: "DISPATCH",
+  web_search: "SEARCH",
+  fetch_content: "FETCH",
+  get_search_content: "WEB_READ",
+  source_check: "VERIFY",
+  ask_user: "ASK_USER",
+};
+
+export function formatAgentPhaseCallsign({
+  phase = null,
+  activeToolName = null,
+  isWorking = false,
+  isBlocked = false,
+  isCompacting = false,
+  subtitle = "",
+} = {}) {
+  if (isBlocked) return "BLOCKED";
+  if (isCompacting) return "COMPACT";
+  if (isWorking && activeToolName) {
+    const raw = String(activeToolName).trim();
+    const mapped = TOOL_CALLSIGN_MAP[raw.toLowerCase()];
+    return mapped || raw.toUpperCase();
+  }
+  if (isWorking) {
+    const p = String(phase ?? "").trim().toLowerCase();
+    if (p === "streaming") return "STREAM";
+    if (p === "thinking") return "THINK";
+    if (p === "waiting_sub") return "WAIT_SUB";
+    if (p === "tool") return "TOOL";
+    return "WORKING";
+  }
+  return subtitle || "IDLE";
+}
+
+export function computeContextTone(pct, compactAtPct = null) {
   if (typeof pct !== "number" || !Number.isFinite(pct)) return "accent";
+  if (typeof compactAtPct === "number" && Number.isFinite(compactAtPct) && compactAtPct > 0) {
+    if (pct >= compactAtPct) return "blocked";
+    if (pct >= compactAtPct * 0.78) return "working";
+    return "accent";
+  }
   if (pct >= 80) return "blocked";
   if (pct >= 60) return "working";
   return "accent";
@@ -2436,36 +2616,7 @@ export function formatSequencerLaneLabels(items = [], allWorkers = null) {
   });
 }
 
-// ── Phase 2: Theme semantics, Dark Cockpit, EEG Waveform, Sequencer Micro-Spectrum, Fire Control, Sound & Touched Actors ──
-
-function parseHexRgb(hex) {
-  if (typeof hex !== "string") return null;
-  const s = hex.trim();
-  if (!s.startsWith("#")) return null;
-  const body = s.slice(1);
-  if (/^[0-9a-f]{3}$/i.test(body)) {
-    return {
-      r: parseInt(body[0] + body[0], 16),
-      g: parseInt(body[1] + body[1], 16),
-      b: parseInt(body[2] + body[2], 16),
-    };
-  }
-  if (/^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(body)) {
-    return {
-      r: parseInt(body.slice(0, 2), 16),
-      g: parseInt(body.slice(2, 4), 16),
-      b: parseInt(body.slice(4, 6), 16),
-    };
-  }
-  return null;
-}
-
-export function detectDeckThemeVariant(accentHex) {
-  const rgb = parseHexRgb(accentHex);
-  if (!rgb) return "amethyst";
-  if (rgb.r - rgb.b >= 30 && rgb.r - rgb.g >= 20) return "vermilion";
-  return "amethyst";
-}
+// ── Phase 2: Dark Cockpit, EEG Waveform, Sequencer Micro-Spectrum, Fire Control, Sound & Touched Actors ──
 
 export function computeDarkCockpitState(tel, workers = [], now = Date.now()) {
   const workerList = Array.isArray(workers) ? workers : [];
@@ -3063,6 +3214,278 @@ export function summarizeTurnPhaseSpectrum({
     totalMs,
     segments,
     summaryText,
+  };
+}
+
+/**
+ * Pure geometry builder for the dual-scale GT-Mecha swept-wing tachometer.
+ * Left bay (0..50%): 24 high-resolution fine segments.
+ * Right bay (50..100%): 6 wide overdrive compression blocks.
+ * Operates in 0..100 percentage coordinate space (zero GPUI dependencies).
+ */
+export function buildMechaTachometerGeometry(opts = {}) {
+  const { pct = null, compactAtPct = null } = opts ?? {};
+  const fineCount = 24;
+  const coarseCount = 6;
+  const slantX = 1.05;
+  const kneePct = 10;
+  const fineLeft = 3.5;
+  const fineRight = 73.5;
+  const coarseLeft = 76.2;
+  const coarseRight = 96.5;
+  const baseBotY = 30.2;
+  const startBotY = 48.0;
+
+  const clampPct = (v) => Math.max(0, Math.min(100, v));
+
+  const xAtPct = (p) => {
+    const cp = clampPct(p);
+    if (cp <= 50) {
+      return fineLeft + (cp / 50) * (fineRight - fineLeft);
+    }
+    return coarseLeft + ((cp - 50) / 50) * (coarseRight - coarseLeft);
+  };
+
+  const botYAtPct = (p) => {
+    const cp = clampPct(p);
+    if (cp <= kneePct) {
+      return startBotY - (cp / kneePct) * (startBotY - baseBotY);
+    }
+    return baseBotY;
+  };
+
+  const gatePct =
+    typeof compactAtPct === "number" &&
+    Number.isFinite(compactAtPct) &&
+    compactAtPct > 5 &&
+    compactAtPct <= 95
+      ? compactAtPct
+      : 50;
+
+  const critThreshold = gatePct;
+  const elevThreshold = gatePct * 0.78;
+
+  const zoneForPct = (p) =>
+    p >= critThreshold ? "critical" : p >= elevThreshold ? "elevated" : "nominal";
+
+  const heightForZone = (zone, pMid) => {
+    if (zone === "critical") return 14.0;
+    if (zone === "elevated") return 11.8;
+    return pMid >= 25 ? 10.4 : 9.6;
+  };
+
+  const hasPct = typeof pct === "number" && Number.isFinite(pct);
+  const clampedPct = hasPct ? clampPct(pct) : 0;
+
+  const segments = [];
+
+  // Left fine bay: 0..50% (24 narrow high-density segments)
+  const fineSlot = (fineRight - fineLeft) / fineCount;
+  const fineGap = 0.62;
+  const finePctStep = 50 / fineCount;
+
+  for (let i = 0; i < fineCount; i++) {
+    const p0 = i * finePctStep;
+    const p1 = (i + 1) * finePctStep;
+    const pMid = (p0 + p1) * 0.5;
+    const zone = zoneForPct(pMid);
+    const heightPct = heightForZone(zone, pMid);
+    const x0 = fineLeft + i * fineSlot + fineGap * 0.5;
+    const x1 = fineLeft + (i + 1) * fineSlot - fineGap * 0.5;
+    const pAtX0 = ((x0 - fineLeft) / (fineRight - fineLeft)) * 50;
+    const pAtX1 = ((x1 - fineLeft) / (fineRight - fineLeft)) * 50;
+    const botY0 = botYAtPct(pAtX0);
+    const botY1 = botYAtPct(pAtX1);
+    const topY0 = botY0 - heightPct;
+    const topY1 = botY1 - heightPct;
+    const poly = [
+      [`${x0.toFixed(2)}%`, `${botY0.toFixed(2)}%`],
+      [`${(x0 + slantX).toFixed(2)}%`, `${topY0.toFixed(2)}%`],
+      [`${(x1 + slantX).toFixed(2)}%`, `${topY1.toFixed(2)}%`],
+      [`${x1.toFixed(2)}%`, `${botY1.toFixed(2)}%`],
+    ];
+    const lit = hasPct && clampedPct > p0;
+    const fillRatio = lit ? Math.min(1, (clampedPct - p0) / Math.max(1e-6, p1 - p0)) : 0;
+
+    segments.push({
+      index: i,
+      coarse: false,
+      p0,
+      p1,
+      pMid,
+      s0: p0 / 100,
+      s1: p1 / 100,
+      mid: pMid / 100,
+      zone,
+      heightPct,
+      x0,
+      x1,
+      botY0,
+      botY1,
+      topY0,
+      topY1,
+      poly,
+      lit,
+      fillRatio,
+    });
+  }
+
+  // Right overdrive bay: 50..100% (6 wide heavy blocks)
+  const coarseSlot = (coarseRight - coarseLeft) / coarseCount;
+  const coarseGap = 0.86;
+  const coarsePctStep = 50 / coarseCount;
+
+  for (let j = 0; j < coarseCount; j++) {
+    const i = fineCount + j;
+    const p0 = 50 + j * coarsePctStep;
+    const p1 = 50 + (j + 1) * coarsePctStep;
+    const pMid = (p0 + p1) * 0.5;
+    const zone = zoneForPct(pMid);
+    const heightPct = heightForZone(zone, pMid);
+    const x0 = coarseLeft + j * coarseSlot + coarseGap * 0.5;
+    const x1 = coarseLeft + (j + 1) * coarseSlot - coarseGap * 0.5;
+    const botY0 = baseBotY;
+    const botY1 = baseBotY;
+    const topY0 = botY0 - heightPct;
+    const topY1 = botY1 - heightPct;
+    const poly = [
+      [`${x0.toFixed(2)}%`, `${botY0.toFixed(2)}%`],
+      [`${(x0 + slantX).toFixed(2)}%`, `${topY0.toFixed(2)}%`],
+      [`${(x1 + slantX).toFixed(2)}%`, `${topY1.toFixed(2)}%`],
+      [`${x1.toFixed(2)}%`, `${botY1.toFixed(2)}%`],
+    ];
+    const lit = hasPct && clampedPct > p0;
+    const fillRatio = lit ? Math.min(1, (clampedPct - p0) / Math.max(1e-6, p1 - p0)) : 0;
+
+    segments.push({
+      index: i,
+      coarse: true,
+      p0,
+      p1,
+      pMid,
+      s0: p0 / 100,
+      s1: p1 / 100,
+      mid: pMid / 100,
+      zone,
+      heightPct,
+      x0,
+      x1,
+      botY0,
+      botY1,
+      topY0,
+      topY1,
+      poly,
+      lit,
+      fillRatio,
+    });
+  }
+
+  const splitGatePts = [
+    ["74.85%", "14.20%"],
+    ["74.85%", "35.20%"],
+  ];
+
+  const subRailPts = [
+    ["3.50%", "51.60%"],
+    ["17.70%", "33.60%"],
+    ["73.60%", "33.60%"],
+  ];
+
+  const overdriveRailPts = [
+    ["76.10%", "33.60%"],
+    ["96.50%", "33.60%"],
+    ["98.00%", "37.80%"],
+  ];
+
+  const majorTickPcts = [10, 20, 30, 40, 50, 75, 100];
+  const ticks = majorTickPcts.map((pctVal) => {
+    const x = xAtPct(pctVal);
+    const botY = botYAtPct(pctVal);
+    const zone = zoneForPct(pctVal);
+    const topY = botY - heightForZone(zone, pctVal);
+    return {
+      pct: pctVal,
+      frac: pctVal / 100,
+      label: pctVal === 100 ? "" : `${pctVal}`,
+      xPct: Number((x + slantX).toFixed(2)),
+      topYPct: Number(topY.toFixed(2)),
+      pts: [
+        [`${(x + slantX).toFixed(2)}%`, `${(topY - 1.2).toFixed(2)}%`],
+        [`${(x + slantX + 0.3).toFixed(2)}%`, `${(topY - 3.3).toFixed(2)}%`],
+      ],
+    };
+  });
+
+  const minorTickPcts = [5, 15, 25, 35, 45];
+  const minorTicks = minorTickPcts.map((pctVal) => {
+    const x = xAtPct(pctVal);
+    const botY = botYAtPct(pctVal);
+    const zone = zoneForPct(pctVal);
+    const topY = botY - heightForZone(zone, pctVal);
+    return {
+      pct: pctVal,
+      frac: pctVal / 100,
+      xPct: Number((x + slantX).toFixed(2)),
+      topYPct: Number(topY.toFixed(2)),
+      pts: [
+        [`${(x + slantX).toFixed(2)}%`, `${(topY - 1.0).toFixed(2)}%`],
+        [`${(x + slantX + 0.25).toFixed(2)}%`, `${(topY - 2.3).toFixed(2)}%`],
+      ],
+    };
+  });
+
+  let compactionGate = null;
+  if (
+    typeof compactAtPct === "number" &&
+    Number.isFinite(compactAtPct) &&
+    compactAtPct > 5 &&
+    compactAtPct <= 95
+  ) {
+    const gateXPct = Number(xAtPct(compactAtPct).toFixed(2));
+    const gateBotY = botYAtPct(compactAtPct);
+    compactionGate = {
+      pct: compactAtPct,
+      xPct: gateXPct,
+      yPct: Number((gateBotY + 3.5).toFixed(2)),
+      pts: [
+        [`${gateXPct.toFixed(2)}%`, `${(gateBotY + 0.6).toFixed(2)}%`],
+        [`${gateXPct.toFixed(2)}%`, `${(gateBotY + 3.4).toFixed(2)}%`],
+      ],
+    };
+  }
+
+  let needle = null;
+  if (hasPct && clampedPct > 0) {
+    const xS = xAtPct(clampedPct);
+    const botYS = botYAtPct(clampedPct);
+    const topYS = botYS - heightForZone(zoneForPct(clampedPct), clampedPct);
+    needle = {
+      pts: [
+        [`${(xS - 0.25).toFixed(2)}%`, `${(botYS + 2.6).toFixed(2)}%`],
+        [`${(xS + slantX + 0.25).toFixed(2)}%`, `${(topYS - 2.6).toFixed(2)}%`],
+      ],
+      xPct: Number((xS + slantX * 0.5).toFixed(2)),
+      yPct: Number(((botYS + topYS) * 0.5).toFixed(2)),
+    };
+  }
+
+  return {
+    kneePct,
+    kneeS: kneePct / 100,
+    slantX,
+    fineCount,
+    coarseCount,
+    gatePct,
+    hasPct,
+    clampedPct,
+    segments,
+    splitGatePts,
+    subRailPts,
+    overdriveRailPts,
+    ticks,
+    minorTicks,
+    compactionGate,
+    needle,
   };
 }
 

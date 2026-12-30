@@ -12,11 +12,6 @@
       "words": "pi deck title rename header control center"
     },
     {
-      "title": "Pi Deck: Cycle Theme (Amethyst / Vermilion)",
-      "command": "pi-deck.theme",
-      "words": "pi deck theme amethyst purple vermilion color dark"
-    },
-    {
       "title": "Pi Deck: Open Cost Ledger",
       "command": "pi-deck.ledger",
       "words": "pi deck cost ledger burn tokens cache history"

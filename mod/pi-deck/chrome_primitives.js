@@ -1,7 +1,6 @@
 import { div, image, svg, PathBuilder, Background } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { layout, layoutOptions, run, setShared, settings, shared, window } from "herdr";
-import { detectDeckThemeVariant } from "./deck_model.js";
 
 const NATIVE_CACHE_MAX = 256;
 const _pathCache = new Map();
@@ -81,10 +80,6 @@ function getCachedPatternSlash(color, width, interval) {
   return lruSet(_bgCache, key, Background.pattern_slash(color, width, interval));
 }
 
-export function resolveDeckThemeVariant(t) {
-  return detectDeckThemeVariant(t?.accent);
-}
-
 // Tiered texture tokens (global checkerboard retired for calm optical surfaces)
 export const DECK_TEXTURE = {
   // L0: Outer chrome & structural chassis
@@ -102,22 +97,19 @@ export const DECK_TEXTURE = {
 };
 
 export function deckPalette(t) {
-  const variant = resolveDeckThemeVariant(t);
-  const isAmethyst = variant === "amethyst";
   return {
-    variant,
-    ink: isAmethyst ? "#dfd6d8" : "#ded8cc",
-    inkOnPlate: isAmethyst ? "#141115" : "#111113",
-    plateBg: isAmethyst ? "#d9cfd1" : "#d8d2c6",
-    cool: t?.ansi6 || (isAmethyst ? "#829e93" : "#7d9c91"),
-    steel: t?.ansi4 || (isAmethyst ? "#988eb0" : "#989da6"),
+    ink: "#ebe5d8",
+    inkOnPlate: "#111113",
+    plateBg: "#d8d2c6",
+    cool: t?.ansi6 || "#7d9c91",
+    steel: t?.ansi4 || "#989da6",
     hairline: withAlpha(t?.border, "58"),
     hairlineSoft: withAlpha(t?.border, "30"),
-    wellBg: isAmethyst ? "#0c0a0d" : "#0b0b0c",
-    glassFrom: isAmethyst ? "#18141c" : "#17171a",
-    glassTo: isAmethyst ? "#0b090e" : "#0b0b0d",
-    carbonFrom: isAmethyst ? "#161318" : "#151517",
-    carbonTo: isAmethyst ? "#0b090d" : "#0b0b0c",
+    wellBg: "#0b0b0c",
+    glassFrom: "#17171a",
+    glassTo: "#0b0b0d",
+    carbonFrom: "#151517",
+    carbonTo: "#0b0b0c",
   };
 }
 
@@ -159,15 +151,12 @@ export function renderOpticalGlow(t, opts = {}) {
   const size = opts?.size ?? 140;
   const pulse = Boolean(opts?.pulse);
   const period = opts?.period ?? 2400;
-  const variant = resolveDeckThemeVariant(t);
 
   let texture = "radial-glow-vermilion.png";
   if (tone === "alert") {
     texture = "radial-glow-alert.png";
   } else if (tone === "cool") {
     texture = "radial-glow-cyan.png";
-  } else if (variant === "amethyst") {
-    texture = "radial-glow-amethyst.png";
   }
 
   return image(`mods/pi-deck/textures/${texture}`)
@@ -546,7 +535,7 @@ export function renderCarbonCockpitFrame({
     pctPt(xLeft, 7.5 + vinylSlope * (xRight - xLeft)),
     pctPt(xLeft, yTop + vinylSlope * (58.0 - xLeft)),
   ]);
-  const wideVinylBg = accentCol ? withAlpha(accentCol, "20") : "#ffffff12";
+  const wideVinylBg = accentCol ? withAlpha(accentCol, "18") : "#ffffff12";
   const companionRacingStripe = buildPolygonFill([
     pctPt(xRight, 9.5),
     pctPt(xRight, 11.4),
@@ -561,7 +550,7 @@ export function renderCarbonCockpitFrame({
     1.8,
     false,
   );
-  const upperPinStripeCol = accentCol ? withAlpha(accentCol, "72") : "#ffffff28";
+  const upperPinStripeCol = accentCol ? withAlpha(accentCol, "5c") : "#ffffff28";
   const counterTopRight = pctPt(xRight, 62.0);
   const counterTopLeft = pctPt(72.0, 62.0 + vinylSlope * (xRight - 72.0));
   const counterDecalBlock = buildPolygonFill([
@@ -693,7 +682,7 @@ export function renderCarbonCockpitFrame({
       el.child(globalThis.window.paint_path(wideVinylBand, wideVinylBg).absolute().inset_0()),
     )
     .when(Boolean(companionRacingStripe), (el) =>
-      el.child(globalThis.window.paint_path(companionRacingStripe, "#ffffff1d").absolute().inset_0()),
+      el.child(globalThis.window.paint_path(companionRacingStripe, "#ffffff0d").absolute().inset_0()),
     )
     .when(Boolean(upperPinStripe), (el) =>
       el.child(globalThis.window.paint_path(upperPinStripe, upperPinStripeCol).absolute().inset_0()),
@@ -755,6 +744,143 @@ export function renderCarbonCockpitFrame({
 }
 
 export const renderGlassCockpitFrame = renderCarbonCockpitFrame;
+
+/**
+ * Dual-layer crisp foreground text with a hard 1px drop shadow for high contrast
+ * over dark carbon/decal surfaces (zero GPUI text_shadow dependency).
+ */
+export function renderCrispText({
+  text,
+  font = null,
+  size = 14,
+  weight = 700,
+  lineHeight = 1.05,
+  color,
+  shadowColor = "#000000e6",
+  truncate = false,
+} = {}) {
+  const f = font || displayFont();
+  const s = String(text ?? "");
+  return div()
+    .relative()
+    .min_w(0)
+    .child(
+      div()
+        .absolute()
+        .top(1)
+        .left(1)
+        .font_family(f)
+        .text_size(size)
+        .line_height(lineHeight)
+        .font_weight(weight)
+        .text_color(shadowColor)
+        .when(truncate, (d) => d.w_full().truncate())
+        .child(s),
+    )
+    .child(
+      div()
+        .relative()
+        .font_family(f)
+        .text_size(size)
+        .line_height(lineHeight)
+        .font_weight(weight)
+        .text_color(color)
+        .when(truncate, (d) => d.w_full().truncate())
+        .child(s),
+    );
+}
+
+/**
+ * Compact HUD index label with a vertical accent pip bar.
+ */
+export function renderIndexTag({
+  label,
+  pipCol,
+  textCol = "#c4bfb4",
+  size = 8.5,
+} = {}) {
+  return h_flex()
+    .flex_none()
+    .items_center()
+    .gap(3.5)
+    .child(div().w(2).h(7).flex_none().bg(pipCol))
+    .child(
+      div()
+        .font_family(monoFont())
+        .text_size(size)
+        .font_bold()
+        .text_color(textCol)
+        .child(String(label ?? "")),
+    );
+}
+
+/**
+ * Chamfered smoked obsidian optical backing well (~85% opacity) that tames
+ * underlying chassis decals while letting subtle livery show through.
+ */
+export function renderSmokedVisorWell({
+  cutX = 3.2,
+  cutY = 8.5,
+  fillFrom = "#060608e0",
+  fillTo = "#0a0a0dd6",
+  borderCol,
+  accentCol = null,
+} = {}) {
+  if (!globalThis.window?.paint_path) {
+    return div()
+      .absolute()
+      .inset_0()
+      .bg(fillFrom)
+      .border_1()
+      .border_color(borderCol);
+  }
+  const verts = buildChamferVertices(cutX, cutY, 0.25, 0.35);
+  const polyFill = buildPolygonFill(verts);
+  const polyStroke = buildStrokePath(verts, 1.0, true);
+  const fillBg = Background?.linear_gradient
+    ? getCachedLinearGradient(180, fillFrom, fillTo, "oklab")
+    : fillFrom;
+  const topGroove = buildStrokePath(
+    [
+      ["0.80%", "1.10%"],
+      [`${Math.max(1, 99.75 - cutX - 0.5).toFixed(2)}%`, "1.10%"],
+    ],
+    1.0,
+    false,
+  );
+  const bottomLip = buildStrokePath(
+    [
+      [`${Math.min(99, 0.25 + cutX + 0.5).toFixed(2)}%`, "99.10%"],
+      ["99.20%", "99.10%"],
+    ],
+    0.9,
+    false,
+  );
+  const bevelTR = accentCol ? buildStrokePath([verts[1], verts[2]], 1.4, false) : null;
+  const bevelBL = accentCol ? buildStrokePath([verts[4], verts[5]], 1.4, false) : null;
+
+  return div()
+    .absolute()
+    .inset_0()
+    .when(Boolean(polyFill), (el) =>
+      el.child(globalThis.window.paint_path(polyFill, fillBg).absolute().inset_0()),
+    )
+    .when(Boolean(polyStroke), (el) =>
+      el.child(globalThis.window.paint_path(polyStroke, borderCol).absolute().inset_0()),
+    )
+    .when(Boolean(topGroove), (el) =>
+      el.child(globalThis.window.paint_path(topGroove, "#000000dd").absolute().inset_0()),
+    )
+    .when(Boolean(bottomLip), (el) =>
+      el.child(globalThis.window.paint_path(bottomLip, "#ffffff14").absolute().inset_0()),
+    )
+    .when(Boolean(bevelTR), (el) =>
+      el.child(globalThis.window.paint_path(bevelTR, accentCol).absolute().inset_0()),
+    )
+    .when(Boolean(bevelBL), (el) =>
+      el.child(globalThis.window.paint_path(bevelBL, accentCol).absolute().inset_0()),
+    );
+}
 
 /**
  * Recessed lower hardware trough clipped to match a bottom-left chamfered cockpit card,

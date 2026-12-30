@@ -508,97 +508,10 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     },
   });
 
-  const DECK_THEME_AMETHYST = "grays-amethyst";
-  const DECK_THEME_VERMILION = "grays-vermilion";
-  const VALID_DECK_THEMES = new Set([DECK_THEME_AMETHYST, DECK_THEME_VERMILION]);
-
-  const getPiSettingsPath = (): string => {
-    const agentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent");
-    return path.join(agentDir, "settings.json");
-  };
-
-  const readCurrentPiTheme = (): string | null => {
-    try {
-      const settingsPath = getPiSettingsPath();
-      if (!fs.existsSync(settingsPath)) return null;
-      const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as Record<string, unknown>;
-      return typeof parsed.theme === "string" ? parsed.theme : null;
-    } catch {
-      return null;
-    }
-  };
-
-  const applyDeckTheme = async (
-    themeName: string,
-    ctx: ExtensionContext,
-    syncHerdr: boolean,
-  ): Promise<{ status: TelemetryCommandAck["status"]; message?: string }> => {
-    if (!VALID_DECK_THEMES.has(themeName)) {
-      const safeName = sanitizeSingleLine(themeName).slice(0, 64);
-      if (ctx.mode === "tui") {
-        ctx.ui.notify(
-          `未知主题 "${safeName}"，可选：amethyst (${DECK_THEME_AMETHYST}) / vermilion (${DECK_THEME_VERMILION})`,
-          "warning",
-        );
-      }
-      return { status: "rejected", message: `Unknown theme: ${safeName}` };
-    }
-    const res = ctx.ui.setTheme(themeName);
-    if (!res.success) {
-      if (ctx.mode === "tui") {
-        ctx.ui.notify(`切换主题失败: ${res.error || themeName}`, "warning");
-      }
-      return { status: "rejected", message: res.error || `Failed to set theme: ${themeName}` };
-    }
-    if (syncHerdr && Boolean(HC_TERMINAL_ID)) {
-      try {
-        const execRes = await pi.exec("herdr-app", ["do", "app.theme", "--name", themeName]);
-        if (execRes.code === 0) {
-          if (ctx.mode === "tui") {
-            ctx.ui.notify(`已三端同步切换主题 → ${themeName}`, "info");
-          }
-          return { status: "ok", message: `Theme synced: ${themeName}` };
-        }
-      } catch {
-        // Fall through to Pi-only notification
-      }
-    }
-    if (ctx.mode === "tui") {
-      ctx.ui.notify(`已切换 Pi 主题 → ${themeName}`, "info");
-    }
-    return { status: "ok", message: `Theme set: ${themeName}` };
-  };
-
   pi.registerCommand("cockpit-ui", {
     description: "Toggle Pi Deck tactical Cockpit TUI chrome (on|off|minimal|toggle)",
     handler: async (args, ctx) => {
       cockpitUi.handleToggleCommand(args ?? "", ctx);
-    },
-  });
-
-  pi.registerCommand("cockpit-theme", {
-    description: "Sync Pi + settings.json + Herdr theme (amethyst|vermilion)",
-    handler: async (args, ctx) => {
-      const token = (args ?? "").trim().toLowerCase();
-      let nextTheme: string;
-      if (!token) {
-        const cur = readCurrentPiTheme();
-        nextTheme = cur === DECK_THEME_VERMILION ? DECK_THEME_AMETHYST : DECK_THEME_VERMILION;
-      } else if (
-        token === "amethyst" ||
-        token === "purple" ||
-        token === "violet" ||
-        token === "a" ||
-        token === DECK_THEME_AMETHYST
-      ) {
-        nextTheme = DECK_THEME_AMETHYST;
-      } else if (token === "vermilion" || token === "c" || token === DECK_THEME_VERMILION) {
-        nextTheme = DECK_THEME_VERMILION;
-      } else {
-        ctx.ui.notify("用法：/cockpit-theme [amethyst|vermilion]", "warning");
-        return;
-      }
-      await applyDeckTheme(nextTheme, ctx, true);
     },
   });
 
@@ -862,7 +775,6 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   const SUBAGENT_ALLOWED_COMMANDS = new Set<BridgeCommand["type"]>([
     "abort_turn",
     "steer_turn",
-    "set_theme",
   ]);
 
   const handleBridgeCommand = async (cmd: BridgeCommand): Promise<void> => {
@@ -901,11 +813,6 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       }
       if (cmd.type === "select_tier") {
         const res = await handleSelectTier(cmd.cmdName);
-        setCmdAck(cmd, res.status, res.message);
-        return;
-      }
-      if (cmd.type === "set_theme") {
-        const res = await applyDeckTheme(cmd.theme, ctx, false);
         setCmdAck(cmd, res.status, res.message);
         return;
       }

@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 const modelUrl = new URL("../mod/pi-deck/deck_model.js", import.meta.url).href;
 const {
   safeTerminalFileId,
+  isInprocWorker,
   buildPiAgentAddrSet,
   hasActivePiSignal,
   hasAgentExitedInTerminal,
@@ -39,6 +40,11 @@ const {
   applyDetailToFiles,
   formatTokPerSec,
   formatTtft,
+  mapBilinearContextPct,
+  resolveCompactionReserveFromSettings,
+  resolveCompactionBudget,
+  formatContextHeroPctParts,
+  formatAgentPhaseCallsign,
   computeContextTone,
   cockpitPhaseMeta,
   splitMetricParts,
@@ -65,7 +71,6 @@ const {
   computeSequencerBarLayout,
   formatSequencerRuler,
   formatSequencerLaneLabels,
-  detectDeckThemeVariant,
   computeDarkCockpitState,
   buildOscilloscopeWaveform,
   buildSequencerPhaseSegments,
@@ -80,6 +85,7 @@ const {
   toggleWingOverride,
   partitionAgentPods,
   summarizeTurnPhaseSpectrum,
+  buildMechaTachometerGeometry,
 } = await import(modelUrl);
 
 test("safeTerminalFileId sanitizes unsafe filename chars", () => {
@@ -2122,20 +2128,6 @@ test("mergeWorkersWithLive hydrates worker title from live terminal labels", () 
 
 // ── Phase 2 unit tests ──
 
-test("detectDeckThemeVariant detects vermilion vs amethyst by RGB semantics", () => {
-  assert.equal(detectDeckThemeVariant("#d4604a"), "vermilion");
-  assert.equal(detectDeckThemeVariant("#e06c4e"), "vermilion");
-  assert.equal(detectDeckThemeVariant("#f53"), "vermilion");
-  assert.equal(detectDeckThemeVariant("#d47458cc"), "vermilion");
-  assert.equal(detectDeckThemeVariant("#9967a6"), "amethyst");
-  assert.equal(detectDeckThemeVariant("#8266ae"), "amethyst");
-  assert.equal(detectDeckThemeVariant("#9b72cf"), "amethyst");
-  assert.equal(detectDeckThemeVariant("#789fd4"), "amethyst");
-  assert.equal(detectDeckThemeVariant("#888888"), "amethyst");
-  assert.equal(detectDeckThemeVariant(null), "amethyst");
-  assert.equal(detectDeckThemeVariant("invalid"), "amethyst");
-});
-
 test("computeDarkCockpitState classifies alert, engaged, and cruise states", () => {
   const now = 1_000_000;
   // Calm cruise
@@ -2486,6 +2478,290 @@ test("summarizeTurnPhaseSpectrum aggregates thinking, tool, and streaming durati
   assert.equal(spec.hasData, true);
   assert.equal(spec.totalMs, 8000);
   assert.equal(spec.segments.length, 3);
-  assert.match(spec.summaryText, /THINK.*TOOL.*GEN/);
+  const summaryText = spec.summaryText;
+  assert.match(summaryText, /THINK.*TOOL.*GEN/);
 });
+
+test("mapBilinearContextPct maps 0..50% to 0..75% and 50..100% to 75..100% with clamping", () => {
+  assert.equal(mapBilinearContextPct(null), 0);
+  assert.equal(mapBilinearContextPct(NaN), 0);
+  assert.equal(mapBilinearContextPct(-10), 0);
+  assert.equal(mapBilinearContextPct(0), 0);
+  assert.equal(mapBilinearContextPct(10), 15);
+  assert.equal(mapBilinearContextPct(25), 37.5);
+  assert.equal(mapBilinearContextPct(50), 75);
+  assert.equal(mapBilinearContextPct(75), 87.5);
+  assert.equal(mapBilinearContextPct(100), 100);
+  assert.equal(mapBilinearContextPct(150), 100);
+});
+
+test("resolveCompactionReserveFromSettings resolves model overrides, fallback, and disabled state", () => {
+  assert.deepEqual(resolveCompactionReserveFromSettings(null), { enabled: true, reserveTokens: null });
+  assert.deepEqual(
+    resolveCompactionReserveFromSettings({ compaction: { enabled: false, reserveTokens: 200000 } }),
+    { enabled: false, reserveTokens: null },
+  );
+  const cfg = {
+    compaction: {
+      reserveTokens: 16384,
+      modelOverrides: {
+        "google-vertex/gemini-helium": { reserveTokens: 600000 },
+        "claude-sonnet": { reserveTokens: 400000 },
+      },
+    },
+  };
+  assert.deepEqual(
+    resolveCompactionReserveFromSettings(cfg, "google-vertex", "gemini-helium"),
+    { enabled: true, reserveTokens: 600000 },
+  );
+  assert.deepEqual(
+    resolveCompactionReserveFromSettings(cfg, "anthropic", "claude-sonnet"),
+    { enabled: true, reserveTokens: 400000 },
+  );
+  assert.deepEqual(
+    resolveCompactionReserveFromSettings(cfg, "openai", "gpt-5"),
+    { enabled: true, reserveTokens: 16384 },
+  );
+  assert.deepEqual(
+    resolveCompactionReserveFromSettings({ compaction: { reserveTokens: -1 } }),
+    { enabled: true, reserveTokens: null },
+  );
+});
+
+test("resolveCompactionBudget computes custom gate, headroom, spillover, and defaults", () => {
+  const custom = resolveCompactionBudget({
+    tokens: 150000,
+    contextWindow: 1000000,
+    reserveTokens: 600000,
+    compactionEnabled: true,
+  });
+  assert.equal(custom.hasCustomGate, true);
+  assert.equal(custom.compactAtTokens, 400000);
+  assert.equal(custom.compactAtPct, 40);
+  assert.equal(custom.toCompactTokens, 250000);
+  assert.equal(custom.spilloverTokens, 0);
+  assert.equal(custom.isOverGate, false);
+
+  const over = resolveCompactionBudget({
+    tokens: 450000,
+    contextWindow: 1000000,
+    reserveTokens: 600000,
+    compactionEnabled: true,
+  });
+  assert.equal(over.toCompactTokens, 0);
+  assert.equal(over.spilloverTokens, 50000);
+  assert.equal(over.isOverGate, true);
+
+  const fallback = resolveCompactionBudget({ tokens: 100000, contextWindow: 1000000 });
+  assert.equal(fallback.hasCustomGate, false);
+  assert.equal(fallback.compactionEnabled, true);
+  assert.equal(fallback.compactAtPct, 50);
+  assert.equal(fallback.compactAtTokens, null);
+  assert.equal(fallback.toCompactTokens, null);
+  assert.equal(fallback.spilloverTokens, 0);
+
+  const disabled = resolveCompactionBudget({
+    tokens: 100000,
+    contextWindow: 1000000,
+    reserveTokens: 600000,
+    compactionEnabled: false,
+  });
+  assert.equal(disabled.hasCustomGate, false);
+  assert.equal(disabled.compactionEnabled, false);
+  assert.equal(disabled.compactAtPct, null);
+  assert.equal(disabled.spilloverTokens, 0);
+});
+
+test("formatContextHeroPctParts splits integer, decimal, and unit with immediate non-zero feedback", () => {
+  assert.deepEqual(formatContextHeroPctParts(null), { intText: "—", decText: "", unitText: "" });
+  assert.deepEqual(formatContextHeroPctParts(0), { intText: "0", decText: ".0", unitText: "%" });
+  assert.deepEqual(formatContextHeroPctParts(0.02), { intText: "0", decText: ".1", unitText: "%" });
+  assert.deepEqual(formatContextHeroPctParts(6.84), { intText: "6", decText: ".8", unitText: "%" });
+  assert.deepEqual(formatContextHeroPctParts(24.02), { intText: "24", decText: ".0", unitText: "%" });
+  assert.deepEqual(formatContextHeroPctParts(99.96), { intText: "100", decText: "", unitText: "%" });
+  assert.deepEqual(formatContextHeroPctParts(120), { intText: "100", decText: "", unitText: "%" });
+});
+
+test("formatAgentPhaseCallsign avoids truncating streaming to STREAMIN and maps long tool names", () => {
+  assert.equal(formatAgentPhaseCallsign({ isBlocked: true, isWorking: true, phase: "streaming" }), "BLOCKED");
+  assert.equal(formatAgentPhaseCallsign({ isCompacting: true, isWorking: true }), "COMPACT");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true, phase: "streaming" }), "STREAM");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true, phase: "thinking" }), "THINK");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true, phase: "waiting_sub" }), "WAIT_SUB");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true, phase: "tool" }), "TOOL");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true }), "WORKING");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true, activeToolName: "herdr_dispatch" }), "DISPATCH");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true, activeToolName: "web_search" }), "SEARCH");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true, activeToolName: "fetch_content" }), "FETCH");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true, activeToolName: "get_search_content" }), "WEB_READ");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true, activeToolName: "source_check" }), "VERIFY");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true, activeToolName: "ask_user" }), "ASK_USER");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: true, activeToolName: "custom_long_tool" }), "CUSTOM_LONG_TOOL");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: false, subtitle: "Tab A" }), "Tab A");
+  assert.equal(formatAgentPhaseCallsign({ isWorking: false }), "IDLE");
+});
+
+test("computeContextTone stays backward compatible and adapts to custom compactAtPct", () => {
+  assert.equal(computeContextTone(30), "accent");
+  assert.equal(computeContextTone(65), "working");
+  assert.equal(computeContextTone(85), "blocked");
+
+  assert.equal(computeContextTone(20, 38), "accent");
+  assert.equal(computeContextTone(30, 38), "working");
+  assert.equal(computeContextTone(37.9, 38), "working");
+  assert.equal(computeContextTone(38, 38), "blocked");
+  assert.equal(computeContextTone(42, 38), "blocked");
+  assert.equal(computeContextTone(50, 38), "blocked");
+  assert.equal(computeContextTone(70, 65), "blocked");
+  // compactionEnabled: false passes null -> physical thresholds 60/80
+  assert.equal(computeContextTone(45, null), "accent");
+  assert.equal(computeContextTone(60, null), "working");
+  assert.equal(computeContextTone(80, null), "blocked");
+});
+
+test("buildMechaTachometerGeometry computes dual-scale 24+6=30 segments, split gate, and compaction anchor", () => {
+  // Standby (null)
+  const standby = buildMechaTachometerGeometry({ pct: null });
+  assert.equal(standby.segments.length, 30);
+  assert.equal(standby.fineCount, 24);
+  assert.equal(standby.coarseCount, 6);
+  assert.equal(standby.segments.filter((s) => !s.coarse).length, 24);
+  assert.equal(standby.segments.filter((s) => s.coarse).length, 6);
+  assert.equal(standby.hasPct, false);
+  assert.equal(standby.needle, null);
+  assert.equal(standby.compactionGate, null);
+  assert.ok(standby.segments.every((s) => s.lit === false && s.fillRatio === 0));
+  assert.deepEqual(standby.splitGatePts, [["74.85%", "14.20%"], ["74.85%", "35.20%"]]);
+  assert.equal(standby.subRailPts.length, 3);
+  assert.equal(standby.overdriveRailPts.length, 3);
+  assert.equal(standby.ticks.length, 7);
+  assert.equal(standby.minorTicks.length, 5);
+
+  // Standby (0%)
+  const zero = buildMechaTachometerGeometry({ pct: 0 });
+  assert.equal(zero.segments.length, 30);
+  assert.equal(zero.needle, null);
+  assert.ok(zero.segments.every((s) => s.lit === false));
+
+  // Monotonic X across all 30 segments; slope before kneePct=10, flat 30.2% after
+  for (let i = 1; i < standby.segments.length; i++) {
+    const prev = standby.segments[i - 1];
+    const cur = standby.segments[i];
+    assert.ok(cur.x0 > prev.x1, `x should increase at seg ${i}`);
+    if (cur.p1 <= standby.kneePct) {
+      assert.ok(cur.botY0 < prev.botY0, `botY should climb before knee at seg ${i}`);
+    } else if (cur.p0 >= standby.kneePct) {
+      assert.equal(cur.botY0, 30.2);
+      assert.equal(cur.botY1, 30.2);
+    }
+  }
+
+  // Three-zone height progression with custom compactAtPct=38
+  const gated = buildMechaTachometerGeometry({ pct: 32, compactAtPct: 38 });
+  assert.ok(gated.compactionGate);
+  assert.equal(gated.compactionGate.pct, 38);
+  assert.ok(gated.compactionGate.xPct > 50 && gated.compactionGate.xPct < 74);
+  assert.equal(gated.compactionGate.pts.length, 2);
+  assert.equal(gated.compactionGate.yPct, 33.7);
+  assert.deepEqual(gated.compactionGate.pts[0][1], "30.80%");
+  assert.deepEqual(gated.compactionGate.pts[1][1], "33.60%");
+  // Segments above custom gate 38% (even < 50%) are critical
+  assert.ok(gated.segments.some((s) => s.pMid >= 38 && s.pMid < 50 && s.zone === "critical"));
+  assert.ok(gated.segments.some((s) => s.zone === "elevated" && s.lit));
+  assert.ok(gated.segments.every((s) => s.zone !== "critical" || !s.lit));
+
+  // Boundary compactAtPct=95 still generates compactionGate
+  const gated95 = buildMechaTachometerGeometry({ pct: 90, compactAtPct: 95 });
+  assert.ok(gated95.compactionGate);
+  assert.equal(gated95.compactionGate.pct, 95);
+
+  const nom = gated.segments.find((s) => s.zone === "nominal");
+  const elev = gated.segments.find((s) => s.zone === "elevated");
+  const crit = gated.segments.find((s) => s.zone === "critical");
+  assert.ok(nom && elev && crit);
+  assert.equal(elev.heightPct, 11.8);
+  assert.equal(crit.heightPct, 14.0);
+  assert.ok(crit.heightPct > elev.heightPct && elev.heightPct > nom.heightPct);
+
+  // Lit states: 50% lights all 24 fine segments and 0 coarse overdrive blocks
+  const g50 = buildMechaTachometerGeometry({ pct: 50 });
+  assert.ok(g50.needle !== null);
+  assert.equal(g50.clampedPct, 50);
+  assert.equal(g50.segments.filter((s) => !s.coarse && s.lit).length, 24);
+  assert.equal(g50.segments.filter((s) => s.coarse && s.lit).length, 0);
+  assert.equal(g50.segments[0].lit, true);
+  assert.equal(g50.segments[0].fillRatio, 1);
+  assert.equal(g50.segments[29].lit, false);
+
+  // 75% lights half of overdrive blocks
+  const g75 = buildMechaTachometerGeometry({ pct: 75 });
+  assert.equal(g75.segments.filter((s) => s.coarse && s.lit).length, 3);
+
+  // 120% clamps to 100% and lights all 30 segments
+  const g120 = buildMechaTachometerGeometry({ pct: 120 });
+  assert.equal(g120.clampedPct, 100);
+  assert.ok(g120.needle !== null);
+  assert.ok(g120.segments.every((s) => s.lit === true && s.fillRatio === 1));
+});
+
+test("isInprocWorker and mergeWorkersWithLive handle active and settled inproc DAG nodes", () => {
+  assert.equal(isInprocWorker(null), false);
+  assert.equal(isInprocWorker({ address: "t1", runtime: "pty" }), false);
+  assert.equal(isInprocWorker({ address: "inproc:plan_a" }), true);
+  assert.equal(isInprocWorker({ address: "custom", runtime: "inproc" }), true);
+
+  const merged = mergeWorkersWithLive({
+    telemetry: {
+      workers: [
+        {
+          id: "c1:0",
+          address: "inproc:plan_a",
+          role: "scout",
+          termName: "plan_a",
+          status: "working",
+          runtime: "inproc",
+          isolation: "none",
+          dagState: "queued",
+          turn: 2,
+          taskFull: "inspect",
+        },
+        {
+          id: "c1:1",
+          address: "inproc:impl_b",
+          role: "implementer",
+          termName: "impl_b",
+          status: "completed",
+          runtime: "inproc",
+          isolation: "overlay",
+          turn: 4,
+          reportText: "Done!",
+        },
+      ],
+    },
+    orchestratorId: "orch1",
+    terminals: [],
+    panes: [{ terminal: "inproc:plan_a" }],
+    subTelemetryMap: {},
+  });
+
+  assert.equal(merged.length, 2);
+  const w0 = merged[0];
+  assert.equal(w0.runtime, "inproc");
+  assert.equal(w0.isLive, true);
+  assert.equal(w0.livePane, false);
+  assert.equal(w0.status, "working");
+  assert.equal(w0.dagState, "queued");
+  assert.equal(w0.isolation, "none");
+  assert.equal(w0.turn, 2);
+
+  const w1 = merged[1];
+  assert.equal(w1.runtime, "inproc");
+  assert.equal(w1.isLive, false);
+  assert.equal(w1.livePane, false);
+  assert.equal(w1.status, "completed");
+  assert.equal(w1.isolation, "overlay");
+  assert.equal(w1.hasReport, true);
+  assert.equal(w1.turn, 4);
+});
+
 

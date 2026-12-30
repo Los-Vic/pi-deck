@@ -42,8 +42,8 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 - **Full-Window Cyber-Avionics Chrome (`part: "top" | "spaces" | "foot" | "tabs" | "pane"`)**:
   - Single-mod multi-part takeover for the entire Herdr window: sidebar command/search bar, `00 // SPACES` list (with Git worktree nesting, ahead/behind counts, multi-machine support, drag-to-reorder, and chamfered context menus), machine/settings footer, chamfered titlebar/tab strip (with overflow menu, panel switches, and window controls), and focused pane headers — all unified with a tiered carbon-weave micro-checkerboard backdrop and crisp 0px right-angle framing (zero `.rounded(...)` boxes; only circular status dots/rings use `.rounded_full()`).
 - **Zero External Icon Dependencies**: All required SVG icons are bundled in `mod/pi-deck/icons/`.
-- **Dual Flagship Themes (`grays-amethyst` / `grays-vermilion` + `/cockpit-theme` + `/cockpit-ui`)**:
-  - Matching Pi 1.12 and Herdr dark themes: `grays-amethyst` (Obsidian Amethyst) and `grays-vermilion` (Matte Carbon & Braun Vermilion), synced across Pi TUI, `settings.json`, and Herdr via `/cockpit-theme [amethyst|vermilion]` or the top-bar theme dial.
+- **Vermilion Theme (`grays-vermilion` + `/cockpit-ui`)**:
+  - Matching Pi 1.12 and Herdr dark theme: `grays-vermilion` (Matte Carbon & Braun Vermilion).
   - Tactical 3-line header (distinguishing main session vs subagent pods), rotating radar working indicator (`◢ ◣ ◤ ◥`), fire-control `CustomEditor` borders, single-line responsive avionics footer, and tactical tool-call headers (`bash`, `read`, `edit`, `write`, `grep`, `find`, `ls`, `herdr_dispatch`, `herdr_report`, `ask_user`, `web_search`, `fetch_content`) while preserving native tool outputs and diffs.
   - Runtime toggle via `/cockpit-ui [on|off|toggle]` (persisted to `~/.pi/agent/cockpit-ui.json`, enabled by default).
   - Header title automatically follows `"pi-deck.title"` in `~/.config/herdr-app/shared.json` (defaults to `"GRAY'S CONTROL CENTER"`).
@@ -76,8 +76,8 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 - **全窗口赛博航电 Chrome 接管（`part: "top" | "spaces" | "foot" | "tabs" | "pane"`）**：
   - 单 Mod 多 `part` 统一接管整个 Herdr 窗口：侧栏搜索/折叠顶栏、`00 // SPACES` 空间列表（完整保留 Git worktree 归组、ahead/behind、多机支持、拖拽排序与切角右键菜单）、底部机器/设置条、切角标题栏与标签页（含溢出菜单、右侧面板开关与窗口三键）、以及窗格标题栏；全界面覆盖分级碳纤维微棋盘底纹与硬朗 0px 直角边框（全 Mod 仅正圆指示灯/圆环保留 `.rounded_full()`）。
 - **零外部图标依赖**：所需 SVG 图标已内置在 `mod/pi-deck/icons/`。
-- **双旗舰暗色主题（`grays-amethyst` / `grays-vermilion` + `/cockpit-theme` + `/cockpit-ui`）**：
-  - 提供暗紫曜石 `grays-amethyst` 与博朗赤橙 `grays-vermilion` 两套双端（Pi + Herdr）暗色主题，支持 `/cockpit-theme [amethyst|vermilion]` 与顶栏切色按钮三端一键同步切换。
+- **赤橙暗色主题（`grays-vermilion` + `/cockpit-ui`）**：
+  - 提供博朗赤橙 `grays-vermilion` 双端（Pi + Herdr）暗色主题。
   - 集成 3 行战术启动铭牌 Header（主会话 / 子智能体 pod 一眼可辨）、旋转雷达流式指示器（`◢ ◣ ◤ ◥`）、火控台 `CustomEditor` 边框、单行响应式航电 Footer 与 12 类高频工具调用头战术化（`bash`、`read`、`edit`、`write`、`grep`、`find`、`ls`、`herdr_dispatch`、`herdr_report`、`ask_user`、`web_search`、`fetch_content`，完整保留原生输出框与 Diff 高亮）。
   - 支持 `/cockpit-ui [on|off|toggle]` 实时开关并持久化到 `~/.pi/agent/cockpit-ui.json`（默认开启）。
   - Header 标题自动同步 `~/.config/herdr-app/shared.json` 中的 `"pi-deck.title"`（默认 `"GRAY'S CONTROL CENTER"`）。
@@ -91,8 +91,6 @@ pi-deck/
 ├── mod/pi-deck/                 # Herdr GPUI mod (main, avionics_viz, deck_modals, chrome & icons/)
 ├── extension/pi-deck-bridge/    # Pi telemetry, command bridge & Cockpit TUI
 ├── themes/
-│   ├── grays-amethyst.json        # Pi 1.12 dark theme (Obsidian Amethyst)
-│   ├── herdr-grays-amethyst.json  # Herdr app & terminal theme (Obsidian Amethyst)
 │   ├── grays-vermilion.json       # Pi 1.12 dark theme (Matte Carbon & Vermilion)
 │   └── herdr-grays-vermilion.json # Herdr app & terminal theme (Matte Carbon & Vermilion)
 ├── examples/
@@ -139,8 +137,8 @@ cd pi-deck
 This installs:
 - Mod → `~/.config/herdr-app/mods/pi-deck`
 - Extension → `~/.pi/agent/extensions/pi-deck-bridge` (or `$PI_CODING_AGENT_DIR/extensions/pi-deck-bridge`)
-- Pi Themes → `~/.pi/agent/themes/grays-vermilion.json` (default), `~/.pi/agent/themes/grays-amethyst.json` (enable with `"theme": "grays-vermilion"` in `~/.pi/agent/settings.json` or `/cockpit-theme`)
-- Herdr Themes → `~/.config/herdr-app/themes/grays-amethyst.json`, `~/.config/herdr-app/themes/grays-vermilion.json`
+- Pi Theme → `~/.pi/agent/themes/grays-vermilion.json` (enable with `"theme": "grays-vermilion"` in `~/.pi/agent/settings.json`)
+- Herdr Theme → `~/.config/herdr-app/themes/grays-vermilion.json`
 
 ### 2. Mount `pi-deck` in Your Herdr Layout / 在 Herdr 布局中挂载侧栏或全窗口布局
 

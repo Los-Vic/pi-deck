@@ -30,7 +30,6 @@ import {
   checking,
 } from "herdr";
 import {
-  resolveDeckThemeVariant,
   deckPalette,
   withAlpha,
   monoFont,
@@ -46,6 +45,8 @@ import {
   renderBottomChamferTrough,
   renderTopChamferTab,
   renderDashedBusLine,
+  renderCrispText,
+  renderIndexTag,
   SIDEBAR,
   DEFAULT_SIDEBAR_WIDTH,
   expanded,
@@ -66,6 +67,7 @@ import { DeckTitlebarTabs } from "./titlebar_tabs.js";
 import { DeckPaneHeader } from "./pane_header.js";
 import {
   safeTerminalFileId,
+  isInprocWorker,
   buildPiAgentAddrSet,
   hasAgentExitedInTerminal,
   isPiLike,
@@ -95,6 +97,10 @@ import {
   applyDetailToFiles,
   formatTokPerSec,
   formatTtft,
+  mapBilinearContextPct,
+  resolveCompactionReserveFromSettings,
+  resolveCompactionBudget,
+  formatAgentPhaseCallsign,
   computeContextTone,
   cockpitPhaseMeta,
   splitMetricParts,
@@ -606,6 +612,7 @@ export default class PiDeck extends View {
 
     // Main panel / floating window state
     this.folds = loadFolds();
+    this._prevLiveWorkerCount = 0;
     this.spacesList = new DeckSpaceList(cx, !checking());
     this.mainSteerOpen = false;
     this.mainSteerDraft = "";
@@ -613,6 +620,8 @@ export default class PiDeck extends View {
     this.mainSteerInput = null;
     this.ledger24hTotal = null;
     this.ledgerLastReadAt = 0;
+    this.piSettings = null;
+    this.piSettingsLoadedAt = 0;
     if (!checking()) {
       this.mainSteerInput = InputState.new({
         value: "",
@@ -717,8 +726,6 @@ export default class PiDeck extends View {
           this.refreshAll(cx, true);
         } else if (cmd === "title") {
           this.openTitleModal();
-        } else if (cmd === "theme") {
-          this.cycleTheme(cx);
         } else if (cmd === "ledger") {
           this.openLedgerModal();
         } else if (cmd === "sound") {
@@ -1045,21 +1052,6 @@ export default class PiDeck extends View {
     const next = nextSoundMode(shared("pi-deck.sound"));
     setShared("pi-deck.sound", next);
     cx?.notify();
-  }
-
-  cycleTheme(cx) {
-    const isVermilion = resolveDeckThemeVariant(theme()) === "vermilion";
-    const nextTheme = isVermilion ? "grays-amethyst" : "grays-vermilion";
-    run("app.theme", { name: nextTheme });
-    if (this.targetId) {
-      this.sendBridgeCommand(
-        this.targetId,
-        { type: "set_theme", theme: nextTheme },
-        cx,
-        null,
-      );
-    }
-    cx.notify();
   }
 
   resolveFocusedNonPi(ctxData, allAgents, agentData) {
@@ -1502,7 +1494,7 @@ export default class PiDeck extends View {
         const targetTel = resolved.targetId ? nextMainMap[resolved.targetId] : null;
         if (targetTel && Array.isArray(targetTel.workers)) {
           for (const w of targetTel.workers) {
-            if (w?.address && !nextSubMap[w.address]) subIds.add(w.address);
+            if (w?.address && !isInprocWorker(w) && !nextSubMap[w.address]) subIds.add(w.address);
           }
         }
         if (resolved.targetId) {
@@ -1561,6 +1553,7 @@ export default class PiDeck extends View {
           this.pinnedId = null;
         }
         if (this.targetId !== resolved.targetId) {
+          this._prevLiveWorkerCount = 0;
           this.archiveShowAll = false;
           this.hoveredRoleId = null;
           this.hoveredSeqId = null;
@@ -1687,7 +1680,10 @@ export default class PiDeck extends View {
               }
             } else if (ev.kind === "worker_alert") {
               const roleLabel = String(ev.role || "worker").toUpperCase();
-              const focusAddr = ev.workerAddress || ev.terminalId;
+              const focusAddr =
+                ev.workerAddress && !String(ev.workerAddress).startsWith("inproc:")
+                  ? ev.workerAddress
+                  : ev.terminalId;
               notify({
                 title: `${roleLabel} · ${String(ev.status).toUpperCase()}`,
                 body: ev.summary ? String(ev.summary).slice(0, 120) : (ev.workerAddress || "Check worker status"),
@@ -1762,6 +1758,25 @@ export default class PiDeck extends View {
               typeof summary24h?.totalCost === "number" ? summary24h.totalCost : null;
           } catch {
             // Ignore missing or unreadable ledger
+          }
+        }
+        if (force || !this.piSettingsLoadedAt || now - this.piSettingsLoadedAt >= 10_000) {
+          try {
+            const settingsPath = `${home().replace(/\\/g, "/")}/.pi/agent/settings.json`;
+            const rawSettings = await readTextFile(settingsPath).catch(() => null);
+            if (rawSettings === null) {
+              this.piSettings = null;
+            } else {
+              const parsedSettings = parseJsonSafe(rawSettings);
+              this.piSettings =
+                parsedSettings && typeof parsedSettings === "object" && !Array.isArray(parsedSettings)
+                  ? parsedSettings
+                  : null;
+            }
+          } catch {
+            this.piSettings = null;
+          } finally {
+            this.piSettingsLoadedAt = now;
           }
         }
       } finally {
@@ -1849,7 +1864,7 @@ export default class PiDeck extends View {
   }
 
   killWorker(addr, cx) {
-    if (!addr) return;
+    if (!addr || String(addr).startsWith("inproc:")) return;
     const now = Date.now();
     if (this.confirmKillAddr !== addr || now >= this.confirmKillUntil) {
       this.confirmKillAddr = addr;
@@ -1883,12 +1898,15 @@ export default class PiDeck extends View {
   }
 
   cleanSettledWorkers(addrs, cx) {
-    if (this.cleaningWorkers || !Array.isArray(addrs) || addrs.length === 0) return;
+    const filtered = Array.isArray(addrs)
+      ? addrs.filter((addr) => addr && !String(addr).startsWith("inproc:"))
+      : [];
+    if (this.cleaningWorkers || filtered.length === 0) return;
     this.cleaningWorkers = true;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await Promise.all(addrs.map((addr) => hc(["kill", addr]).catch(() => null)));
+        await Promise.all(filtered.map((addr) => hc(["kill", addr]).catch(() => null)));
       } finally {
         this.cleaningWorkers = false;
         if (!this.closed) this.refreshAll(cx, false);
@@ -1998,10 +2016,10 @@ export default class PiDeck extends View {
         const mainTel =
           rawMainTel && rawMainTel.version === 1 && rawMainTel.exited !== true ? rawMainTel : null;
         const subAddrSet = new Set();
-        if (targetWorkerAddr) subAddrSet.add(targetWorkerAddr);
+        if (targetWorkerAddr && !isInprocWorker(this.worker)) subAddrSet.add(targetWorkerAddr);
         if (mainTel && Array.isArray(mainTel.workers)) {
           for (const w of mainTel.workers) {
-            if (typeof w?.address === "string" && w.address) {
+            if (typeof w?.address === "string" && w.address && !isInprocWorker(w)) {
               subAddrSet.add(w.address);
             }
           }
@@ -2149,7 +2167,7 @@ export default class PiDeck extends View {
   }
 
   killModalWorker(addr, cx) {
-    if (!addr) return;
+    if (!addr || String(addr).startsWith("inproc:")) return;
     if (!this.modalConfirmKill) {
       this.modalConfirmKill = true;
       this.modalConfirmKillTask?.cancel();
@@ -2501,6 +2519,11 @@ export default class PiDeck extends View {
     const workerParts = partitionWorkers(workers);
     const { live: liveWorkers, settled: settledWorkers } = workerParts;
     const resolvedWorkerCounts = workerCounts ?? workerParts.counts;
+    const currLiveCount = liveWorkers.length;
+    if (this._prevLiveWorkerCount > 0 && currLiveCount === 0 && settledWorkers.length > 0) {
+      this.folds = { ...this.folds, harnessSettled: true };
+    }
+    this._prevLiveWorkerCount = currLiveCount;
     const hasHarnessWing =
       Boolean(tel?.configuredRoles?.length) || (resolvedWorkerCounts?.total ?? 0) > 0;
     const harnessAutoActive =
@@ -2554,7 +2577,20 @@ export default class PiDeck extends View {
       Number.isFinite(tel.context.contextWindow)
         ? `${formatCompactTokens(Math.max(0, tel.context.contextWindow - tel.context.tokens))} left`
         : "";
-    const ctxToneKey = computeContextTone(pct);
+    const compactionCfg =
+      tel.context?.reserveTokens !== undefined
+        ? {
+            enabled: tel.context?.compactionEnabled !== false,
+            reserveTokens: tel.context.reserveTokens,
+          }
+        : resolveCompactionReserveFromSettings(this.piSettings, providerName, tel.model?.id || "");
+    const compactionBudget = resolveCompactionBudget({
+      tokens: tel.context?.tokens ?? null,
+      contextWindow: tel.context?.contextWindow ?? null,
+      reserveTokens: compactionCfg.reserveTokens,
+      compactionEnabled: compactionCfg.enabled,
+    });
+    const ctxToneKey = computeContextTone(pct, compactionBudget.compactAtPct);
     const barCol = t[ctxToneKey] ?? contextBarColor(pct, t);
     const arcSecondaryCol =
       ctxToneKey === "blocked" ? t.ansi1 : ctxToneKey === "working" ? t.ansi3 : t.ansi6 || t.accent;
@@ -2641,15 +2677,23 @@ export default class PiDeck extends View {
     const activeToolFrames = phaseFramesSpec(phaseMeta?.key || "tool");
 
     const isCompacting = Boolean(cockpit?.compaction?.active);
+    const isCompactionDisabled = compactionBudget.compactionEnabled === false;
+    const gatePct = compactionBudget.compactAtPct ?? 50;
     const contextStatusLabel = isCompacting
       ? "COMPACTING"
       : pct === null
         ? "STANDBY"
-        : pct >= 90
-          ? "CRITICAL"
-          : pct >= 75
-            ? "ELEVATED"
-            : "NOMINAL";
+        : isCompactionDisabled
+          ? pct >= 80
+            ? "CRITICAL"
+            : pct >= 60
+              ? "ELEVATED"
+              : "NOMINAL"
+          : compactionBudget.isOverGate || pct >= gatePct
+            ? "OVERDRIVE"
+            : pct >= gatePct * 0.78
+              ? "PRE-CMP"
+              : "NOMINAL";
     const freeShortText =
       typeof tel.context?.tokens === "number" &&
       Number.isFinite(tel.context.tokens) &&
@@ -2681,11 +2725,7 @@ export default class PiDeck extends View {
       ? Math.max(0, Math.min(100 - mainCostPct, (costRollup.subCost / costRollup.totalCost) * 100))
       : 0;
 
-    const deckVariant = resolveDeckThemeVariant(t);
-    const unitDecalPath =
-      deckVariant === "amethyst"
-        ? "mods/pi-deck/icons/mecha-unit-01.svg"
-        : "mods/pi-deck/icons/mecha-unit-02.svg";
+    const unitDecalPath = "mods/pi-deck/icons/mecha-unit-02.svg";
     const unitDecalColor =
       darkState.mode === "alert"
         ? t.blocked
@@ -2790,14 +2830,14 @@ export default class PiDeck extends View {
               .pl(12)
               .pr(10)
               .pt(11)
-              .pb(13)
+              .pb(15)
               .gap(9)
           // Row 1: Camera-Lens Model Identity + Subtle Anodized Thinking Badge
           .child(
             v_flex()
               .w_full()
               .min_w(0)
-              .gap(2.5)
+              .gap(3.5)
               .child(
                 h_flex()
                   .w_full()
@@ -2808,32 +2848,48 @@ export default class PiDeck extends View {
                     div()
                       .flex_1()
                       .min_w(0)
-                      .font_family(displayFont())
-                      .text_size(14.5)
-                      .line_height(1.15)
-                      .font_weight(700)
-                      .text_color(pal.ink)
-                      .truncate()
                       .tooltip(modelName)
-                      .child(modelName),
+                      .child(
+                        renderCrispText({
+                          text: modelName,
+                          font: displayFont(),
+                          size: 15,
+                          weight: 700,
+                          lineHeight: 1.15,
+                          color: pal.ink,
+                          truncate: true,
+                        }),
+                      ),
                   )
                   .when(Boolean(thinking), (e) =>
                     e.child(
-                      div()
+                      h_flex()
                         .flex_none()
-                        .px(5)
-                        .py(1)
-                        .bg(isThinkingActive ? withAlpha(t.accent, "1c") : "#00000000")
+                        .h(18)
+                        .items_center()
+                        .bg(isThinkingActive ? "#09090ce0" : "#070709b8")
                         .border_1()
                         .border_color(
-                          isThinkingActive ? withAlpha(t.accent, "68") : pal.hairlineSoft,
+                          isThinkingActive ? withAlpha(t.accent, "80") : pal.hairline,
                         )
-                        .font_family(monoFont())
-                        .text_size(8.5)
-                        .font_bold()
-                        .text_color(isThinkingActive ? pal.ink : t.dim)
+                        .overflow_hidden()
                         .tooltip(`Thinking level: ${thinking}`)
-                        .child(String(thinking).toUpperCase()),
+                        .child(
+                          div()
+                            .w(2)
+                            .h_full()
+                            .flex_none()
+                            .bg(isThinkingActive ? t.accent : t.dim),
+                        )
+                        .child(
+                          div()
+                            .px(5)
+                            .font_family(monoFont())
+                            .text_size(8.5)
+                            .font_bold()
+                            .text_color(isThinkingActive ? pal.ink : t.muted)
+                            .child(String(thinking).toUpperCase()),
+                        ),
                     ),
                   ),
               )
@@ -2841,8 +2897,13 @@ export default class PiDeck extends View {
                 h_flex()
                   .w_full()
                   .min_w(0)
+                  .px(5)
+                  .py(2)
                   .gap(4.5)
                   .items_center()
+                  .bg("#070709bc")
+                  .border_l(1.5)
+                  .border_color(withAlpha(pal.steel, "66"))
                   .font_family(monoFont())
                   .text_size(8.5)
                   .when(Boolean(providerName), (p) =>
@@ -2852,7 +2913,7 @@ export default class PiDeck extends View {
                         .max_w(96)
                         .truncate()
                         .font_semibold()
-                        .text_color(t.muted)
+                        .text_color("#b8bec8")
                         .child(String(providerName).toUpperCase()),
                     ),
                   )
@@ -2874,7 +2935,7 @@ export default class PiDeck extends View {
                         div()
                           .flex_1()
                           .min_w(0)
-                          .text_color(t.dim)
+                          .text_color("#9096a2")
                           .truncate()
                           .tooltip(tel.cwd || pathTail.fullPath)
                           .child(`◫ ${pathTail.name}`),
@@ -2963,33 +3024,37 @@ export default class PiDeck extends View {
                     ts,
                     mp,
                   },
-                  { compaction: cockpit?.compaction, now },
+                  { compaction: cockpit?.compaction, compactionBudget, now },
                 ),
               ),
           )
-          // Row 3: 2x2 Equal-Weight Telemetry Matrix (BURN | CACHE / THRPT | TTFT)
+          // Row 3: 4 Recessed Smoked Telemetry Pods (BURN | CACHE / THRPT | TTFT)
           .child(
             v_flex()
               .w_full()
-              .border_t(1)
-              .border_color(pal.hairlineSoft)
-              .pt(7)
-              .gap(6)
+              .gap(5)
               // Row A: BURN | CACHE
               .child(
                 h_flex()
                   .w_full()
+                  .gap(5)
                   .items_stretch()
-                  // Left: BURN clickable Cost Ledger + 24H cross-session rollup
+                  // Pod 1: BURN clickable Cost Ledger + 24H cross-session rollup
                   .child(
                     v_flex()
                       .id("deck-burn-ledger")
                       .flex_1()
                       .min_w(0)
-                      .pr(7)
-                      .gap(1.5)
+                      .relative()
+                      .px(7)
+                      .py(5.5)
+                      .gap(2.5)
+                      .bg("#07070ad4")
+                      .border_1()
+                      .border_color(withAlpha(t.border, "58"))
+                      .overflow_hidden()
                       .cursor_pointer()
-                      .hover((s) => s.bg(withAlpha(t.foreground, "0a")))
+                      .hover((s) => s.bg("#101016e6"))
                       .tooltip(
                         [
                           costTooltip || "Session cost",
@@ -3001,6 +3066,8 @@ export default class PiDeck extends View {
                       )
                       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                       .on_click(() => this.openLedgerModal())
+                      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000aa"))
+                      .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#ffffff0c"))
                       .child(
                         h_flex()
                           .w_full()
@@ -3009,13 +3076,12 @@ export default class PiDeck extends View {
                           .justify_between()
                           .gap(3)
                           .child(
-                            div()
-                              .flex_none()
-                              .font_family(monoFont())
-                              .text_size(8.5)
-                              .font_semibold()
-                              .text_color(t.muted)
-                              .child("BURN"),
+                            renderIndexTag({
+                              label: "BURN",
+                              pipCol: t.accent,
+                              textCol: "#c4bfb4",
+                              size: 8.5,
+                            }),
                           )
                           .when(Boolean(ledger24hText), (el) =>
                             el.child(
@@ -3024,104 +3090,133 @@ export default class PiDeck extends View {
                                 .truncate()
                                 .font_family(monoFont())
                                 .text_size(8)
-                                .text_color(t.dim)
+                                .text_color("#9096a2")
                                 .child(`24H ${ledger24hText}`),
                             ),
                           ),
                       )
                       .child(
-                        h_flex()
-                          .min_w(0)
-                          .items_baseline()
-                          .gap(1)
-                          .child(
-                            div()
-                              .font_family(displayFont())
-                              .text_size(14.5)
-                              .line_height(1.05)
-                              .font_weight(700)
-                              .text_color(totalCostText ? pal.ink : t.dim)
-                              .child(costInt),
-                          )
-                          .when(Boolean(costDec), (el) =>
-                            el.child(
-                              div()
-                                .font_family(monoFont())
-                                .text_size(10)
-                                .line_height(1.05)
-                                .text_color(t.muted)
-                                .child(costDec),
-                            ),
-                          )
-                          .when(Boolean(subCostText), (el) =>
-                            el.child(
-                              div()
-                                .ml(1.5)
-                                .font_family(monoFont())
-                                .text_size(8.5)
-                                .font_bold()
-                                .text_color(t.accent)
-                                .child("Σ"),
-                            ),
-                          ),
-                      )
-                      .when(hasSubCostBar, (el) =>
-                        el.child(
-                          h_flex()
-                            .w_full()
-                            .h(2)
-                            .mt(0.5)
-                            .bg(withAlpha(t.background, "cc"))
-                            .overflow_hidden()
-                            .gap(1)
-                            .tooltip(costTooltip)
-                            .when(mainCostPct > 0, (b) =>
-                              b.child(
+                        totalCostText
+                          ? h_flex()
+                              .min_w(0)
+                              .items_baseline()
+                              .gap(1)
+                              .child(
+                                renderCrispText({
+                                  text: costInt,
+                                  font: displayFont(),
+                                  size: 14.5,
+                                  weight: 700,
+                                  lineHeight: 1.05,
+                                  color: pal.ink,
+                                }),
+                              )
+                              .when(Boolean(costDec), (el) =>
+                                el.child(
+                                  div()
+                                    .font_family(monoFont())
+                                    .text_size(10)
+                                    .line_height(1.05)
+                                    .text_color("#949aa6")
+                                    .child(costDec),
+                                ),
+                              )
+                              .when(Boolean(subCostText), (el) =>
+                                el.child(
+                                  div()
+                                    .ml(1.5)
+                                    .font_family(monoFont())
+                                    .text_size(8.5)
+                                    .font_bold()
+                                    .text_color(t.accent)
+                                    .child("Σ"),
+                                ),
+                              )
+                          : h_flex()
+                              .min_w(0)
+                              .items_baseline()
+                              .gap(0.5)
+                              .child(
                                 div()
-                                  .id("deck-cost-bar-main")
-                                  .h_full()
-                                  .w(`${Math.max(2, mainCostPct).toFixed(1)}%`)
-                                  .bg(t.accent)
-                                  .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
-                                  .when(!mp.spring && mp.transitions, (s) =>
-                                    s.transition("width", { duration: 240, easing: "ease-out" }),
-                                  ),
-                              ),
-                            )
-                            .when(subCostPct > 0, (b) =>
-                              b.child(
+                                  .font_family(displayFont())
+                                  .text_size(14.5)
+                                  .line_height(1.05)
+                                  .font_weight(700)
+                                  .text_color("#6d737e")
+                                  .child("$0"),
+                              )
+                              .child(
                                 div()
-                                  .id("deck-cost-bar-sub")
-                                  .h_full()
-                                  .w(`${Math.max(2, subCostPct).toFixed(1)}%`)
-                                  .bg(pal.cool)
-                                  .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
-                                  .when(!mp.spring && mp.transitions, (s) =>
-                                    s.transition("width", { duration: 240, easing: "ease-out" }),
-                                  ),
+                                  .font_family(monoFont())
+                                  .text_size(10)
+                                  .line_height(1.05)
+                                  .text_color("#585d67")
+                                  .child(".00"),
                               ),
-                            ),
-                        ),
                       )
-                      .when(!hasSubCostBar && (costRollup.totalCost ?? 0) > 0, (el) =>
-                        el.child(
-                          div()
-                            .w_full()
-                            .h(2)
-                            .mt(0.5)
-                            .bg(withAlpha(t.accent, "44")),
-                        ),
+                      .child(
+                        hasSubCostBar
+                          ? h_flex()
+                              .w_full()
+                              .h(2)
+                              .mt(0.5)
+                              .bg("#171920")
+                              .overflow_hidden()
+                              .gap(1)
+                              .tooltip(costTooltip)
+                              .when(mainCostPct > 0, (b) =>
+                                b.child(
+                                  div()
+                                    .id("deck-cost-bar-main")
+                                    .h_full()
+                                    .w(`${Math.max(2, mainCostPct).toFixed(1)}%`)
+                                    .bg(t.accent)
+                                    .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
+                                    .when(!mp.spring && mp.transitions, (s) =>
+                                      s.transition("width", { duration: 240, easing: "ease-out" }),
+                                    ),
+                                ),
+                              )
+                              .when(subCostPct > 0, (b) =>
+                                b.child(
+                                  div()
+                                    .id("deck-cost-bar-sub")
+                                    .h_full()
+                                    .w(`${Math.max(2, subCostPct).toFixed(1)}%`)
+                                    .bg(pal.cool)
+                                    .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
+                                    .when(!mp.spring && mp.transitions, (s) =>
+                                      s.transition("width", { duration: 240, easing: "ease-out" }),
+                                    ),
+                                ),
+                              )
+                          : div()
+                              .w_full()
+                              .h(2)
+                              .mt(0.5)
+                              .bg("#171920")
+                              .overflow_hidden()
+                              .when((costRollup.totalCost ?? 0) > 0, (b) =>
+                                b.child(div().w_full().h_full().bg(withAlpha(t.accent, "66"))),
+                              ),
                       ),
                   )
-                  .child(div().w(1).flex_none().bg(pal.hairlineSoft))
-                  // Right: CACHE (% + AVG + cool laser bar)
+                  // Pod 2: CACHE (% + AVG + cool laser bar)
                   .child(
                     v_flex()
                       .flex_1()
                       .min_w(0)
-                      .pl(7)
-                      .gap(1.5)
+                      .relative()
+                      .px(7)
+                      .py(5.5)
+                      .gap(2.5)
+                      .bg("#07070ad4")
+                      .border_1()
+                      .border_color(withAlpha(t.border, "58"))
+                      .overflow_hidden()
                       .tooltip(cacheTooltip)
+                      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000aa"))
+                      .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#ffffff0c"))
                       .child(
                         h_flex()
                           .w_full()
@@ -3130,13 +3225,12 @@ export default class PiDeck extends View {
                           .justify_between()
                           .gap(3)
                           .child(
-                            div()
-                              .flex_none()
-                              .font_family(monoFont())
-                              .text_size(8.5)
-                              .font_semibold()
-                              .text_color(t.muted)
-                              .child("CACHE"),
+                            renderIndexTag({
+                              label: "CACHE",
+                              pipCol: pal.cool,
+                              textCol: "#c4bfb4",
+                              size: 8.5,
+                            }),
                           )
                           .when(Boolean(cacheSub), (el) =>
                             el.child(
@@ -3145,26 +3239,49 @@ export default class PiDeck extends View {
                                 .truncate()
                                 .font_family(monoFont())
                                 .text_size(8)
-                                .text_color(t.dim)
+                                .text_color("#9096a2")
                                 .child(`AVG ${cacheSub}`),
                             ),
                           ),
                       )
                       .child(
-                        div()
-                          .font_family(displayFont())
-                          .text_size(14.5)
-                          .line_height(1.05)
-                          .font_weight(700)
-                          .text_color(cachePct !== null ? pal.ink : t.dim)
-                          .child(`${cacheParts.num}${cacheParts.unit}`),
+                        cachePct !== null
+                          ? renderCrispText({
+                              text: `${cacheParts.num}${cacheParts.unit}`,
+                              font: displayFont(),
+                              size: 14.5,
+                              weight: 700,
+                              lineHeight: 1.05,
+                              color: pal.ink,
+                            })
+                          : h_flex()
+                              .min_w(0)
+                              .items_baseline()
+                              .gap(1)
+                              .child(
+                                div()
+                                  .font_family(displayFont())
+                                  .text_size(14.5)
+                                  .line_height(1.05)
+                                  .font_weight(700)
+                                  .text_color("#6d737e")
+                                  .child("--"),
+                              )
+                              .child(
+                                div()
+                                  .font_family(monoFont())
+                                  .text_size(9)
+                                  .line_height(1.05)
+                                  .text_color("#585d67")
+                                  .child("%"),
+                              ),
                       )
                       .child(
                         div()
                           .w_full()
                           .h(2)
                           .mt(0.5)
-                          .bg(withAlpha(t.border, "48"))
+                          .bg("#171920")
                           .overflow_hidden()
                           .when(cacheFill > 0, (b) =>
                             b.child(
@@ -3184,20 +3301,25 @@ export default class PiDeck extends View {
                       ),
                   ),
               )
-              // Middle Hairline
-              .child(div().w_full().h(1).bg(pal.hairlineSoft))
-              // Row B: THRPT (secondary peer) | TTFT
+              // Row B: THRPT | TTFT
               .child(
                 h_flex()
                   .w_full()
+                  .gap(5)
                   .items_stretch()
-                  // Left: THRPT
+                  // Pod 3: THRPT
                   .child(
                     v_flex()
                       .flex_1()
                       .min_w(0)
-                      .pr(7)
-                      .gap(1.5)
+                      .relative()
+                      .px(7)
+                      .py(5.5)
+                      .gap(2.5)
+                      .bg("#07070ad4")
+                      .border_1()
+                      .border_color(withAlpha(t.border, "58"))
+                      .overflow_hidden()
                       .tooltip(
                         speedLive
                           ? `Live output throughput: ${formatTokPerSec(speedVal)}${peakSpeedVal !== null ? ` · Peak ${formatTokPerSec(peakSpeedVal)}` : ""}`
@@ -3207,6 +3329,8 @@ export default class PiDeck extends View {
                               ? `Idle · Peak throughput ${formatTokPerSec(peakSpeedVal)}`
                               : "Output throughput (tok/s) · Calibrated standby",
                       )
+                      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000aa"))
+                      .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#ffffff0c"))
                       .child(
                         h_flex()
                           .w_full()
@@ -3220,12 +3344,12 @@ export default class PiDeck extends View {
                               .items_center()
                               .gap(3.5)
                               .child(
-                                div()
-                                  .font_family(monoFont())
-                                  .text_size(8.5)
-                                  .font_semibold()
-                                  .text_color(t.muted)
-                                  .child("THRPT"),
+                                renderIndexTag({
+                                  label: "THRPT",
+                                  pipCol: speedLive ? t.working : pal.steel,
+                                  textCol: "#c4bfb4",
+                                  size: 8.5,
+                                }),
                               )
                               .when(speedLive, (el) =>
                                 el.child(
@@ -3264,15 +3388,15 @@ export default class PiDeck extends View {
                               .items_baseline()
                               .gap(2.5)
                               .child(
-                                div()
-                                  .min_w(0)
-                                  .font_family(displayFont())
-                                  .text_size(13.5)
-                                  .line_height(1.05)
-                                  .font_weight(700)
-                                  .text_color(pal.ink)
-                                  .truncate()
-                                  .child(speedParts.num),
+                                renderCrispText({
+                                  text: speedParts.num,
+                                  font: displayFont(),
+                                  size: 14,
+                                  weight: 700,
+                                  lineHeight: 1.05,
+                                  color: pal.ink,
+                                  truncate: true,
+                                }),
                               )
                               .when(Boolean(speedParts.unit), (el) =>
                                 el.child(
@@ -3280,7 +3404,7 @@ export default class PiDeck extends View {
                                     .flex_none()
                                     .font_family(monoFont())
                                     .text_size(8.5)
-                                    .text_color(t.muted)
+                                    .text_color("#949aa6")
                                     .child(speedParts.unit),
                                 ),
                               )
@@ -3288,14 +3412,25 @@ export default class PiDeck extends View {
                               .min_w(0)
                               .items_baseline()
                               .gap(2.5)
+                              .when(idlePeakParts !== null, (el) =>
+                                el.child(
+                                  div()
+                                    .flex_none()
+                                    .font_family(monoFont())
+                                    .text_size(8)
+                                    .font_bold()
+                                    .text_color("#7d8490")
+                                    .child("PK"),
+                                ),
+                              )
                               .child(
                                 div()
                                   .min_w(0)
                                   .font_family(displayFont())
-                                  .text_size(13.5)
+                                  .text_size(14)
                                   .line_height(1.05)
                                   .font_weight(700)
-                                  .text_color(idlePeakParts !== null ? t.muted : t.dim)
+                                  .text_color(idlePeakParts !== null ? "#949aa6" : "#6d737e")
                                   .truncate()
                                   .child(idlePeakParts !== null ? idlePeakParts.num : "0.0"),
                               )
@@ -3304,19 +3439,49 @@ export default class PiDeck extends View {
                                   .flex_none()
                                   .font_family(monoFont())
                                   .text_size(8.5)
-                                  .text_color(t.dim)
+                                  .text_color("#6d737e")
                                   .child("tok/s"),
                               ),
+                      )
+                      .child(
+                        div()
+                          .w_full()
+                          .h(2)
+                          .mt(0.5)
+                          .bg("#171920")
+                          .overflow_hidden()
+                          .when(
+                            peakSpeedVal !== null && peakSpeedVal > 0,
+                            (b) => {
+                              const thrptPct = Math.min(
+                                100,
+                                ((speedActive ? speedVal : peakSpeedVal) /
+                                  Math.max(peakSpeedVal, 80)) *
+                                  100,
+                              );
+                              return b.child(
+                                div()
+                                  .h_full()
+                                  .w(`${Math.max(4, thrptPct).toFixed(0)}%`)
+                                  .bg(speedLive ? t.working : withAlpha(pal.steel, "66")),
+                              );
+                            },
+                          ),
                       ),
                   )
-                  .child(div().w(1).flex_none().bg(pal.hairlineSoft))
-                  // Right: TTFT (first-token latency + subtle tool count / error indicator)
+                  // Pod 4: TTFT (first-token latency + subtle tool count / error indicator)
                   .child(
                     v_flex()
                       .flex_1()
                       .min_w(0)
-                      .pl(7)
-                      .gap(1.5)
+                      .relative()
+                      .px(7)
+                      .py(5.5)
+                      .gap(2.5)
+                      .bg("#07070ad4")
+                      .border_1()
+                      .border_color(withAlpha(t.border, "58"))
+                      .overflow_hidden()
                       .tooltip(
                         [
                           ttftMs !== null
@@ -3328,6 +3493,8 @@ export default class PiDeck extends View {
                           .filter(Boolean)
                           .join(" · "),
                       )
+                      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000aa"))
+                      .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#ffffff0c"))
                       .child(
                         h_flex()
                           .w_full()
@@ -3336,13 +3503,12 @@ export default class PiDeck extends View {
                           .justify_between()
                           .gap(3)
                           .child(
-                            div()
-                              .flex_none()
-                              .font_family(monoFont())
-                              .text_size(8.5)
-                              .font_semibold()
-                              .text_color(t.muted)
-                              .child("TTFT"),
+                            renderIndexTag({
+                              label: "TTFT",
+                              pipCol: ttftMs !== null && ttftMs > 5000 ? t.working : pal.steel,
+                              textCol: "#c4bfb4",
+                              size: 8.5,
+                            }),
                           )
                           .when(toolCalls > 0, (el) =>
                             el.child(
@@ -3356,13 +3522,15 @@ export default class PiDeck extends View {
                                   div()
                                     .min_w(0)
                                     .truncate()
-                                    .text_color(t.dim)
+                                    .text_color("#9096a2")
                                     .child(`${toolCalls}T`),
                                 )
                                 .when(toolErrors > 0, (e) =>
                                   e.child(
                                     div()
                                       .flex_none()
+                                      .px(3)
+                                      .bg(withAlpha(t.blocked, "28"))
                                       .font_bold()
                                       .text_color(t.blocked)
                                       .child(`${toolErrors}E`),
@@ -3378,15 +3546,15 @@ export default class PiDeck extends View {
                               .items_baseline()
                               .gap(2)
                               .child(
-                                div()
-                                  .min_w(0)
-                                  .font_family(displayFont())
-                                  .text_size(13.5)
-                                  .line_height(1.05)
-                                  .font_weight(700)
-                                  .text_color(ttftMs > 5000 ? t.working : pal.ink)
-                                  .truncate()
-                                  .child(ttftParts.num),
+                                renderCrispText({
+                                  text: ttftParts.num,
+                                  font: displayFont(),
+                                  size: 14,
+                                  weight: 700,
+                                  lineHeight: 1.05,
+                                  color: ttftMs > 5000 ? t.working : pal.ink,
+                                  truncate: true,
+                                }),
                               )
                               .when(Boolean(ttftParts.unit), (el) =>
                                 el.child(
@@ -3394,17 +3562,56 @@ export default class PiDeck extends View {
                                     .flex_none()
                                     .font_family(monoFont())
                                     .text_size(8.5)
-                                    .text_color(ttftMs > 5000 ? t.working : t.muted)
+                                    .text_color(ttftMs > 5000 ? t.working : "#949aa6")
                                     .child(ttftParts.unit),
                                 ),
                               )
-                          : div()
-                              .font_family(displayFont())
-                              .text_size(13.5)
-                              .line_height(1.05)
-                              .font_weight(700)
-                              .text_color(t.dim)
-                              .child("—"),
+                          : h_flex()
+                              .min_w(0)
+                              .items_baseline()
+                              .gap(1.5)
+                              .child(
+                                div()
+                                  .font_family(displayFont())
+                                  .text_size(14)
+                                  .line_height(1.05)
+                                  .font_weight(700)
+                                  .text_color("#6d737e")
+                                  .child("---"),
+                              )
+                              .child(
+                                div()
+                                  .font_family(monoFont())
+                                  .text_size(8.5)
+                                  .text_color("#585d67")
+                                  .child("ms"),
+                              ),
+                      )
+                      .child(
+                        div()
+                          .w_full()
+                          .h(2)
+                          .mt(0.5)
+                          .bg("#171920")
+                          .overflow_hidden()
+                          .when(ttftMs !== null, (b) => {
+                            const ttftHealthPct = Math.max(
+                              12,
+                              Math.min(100, (1 - Math.min(ttftMs, 6000) / 6500) * 100),
+                            );
+                            return b.child(
+                              div()
+                                .h_full()
+                                .w(`${ttftHealthPct.toFixed(0)}%`)
+                                .bg(
+                                  ttftMs > 3500
+                                    ? t.working
+                                    : ttftMs >= 1200
+                                      ? pal.steel
+                                      : pal.cool,
+                                ),
+                            );
+                          }),
                       ),
                   ),
               ),
@@ -3657,12 +3864,12 @@ export default class PiDeck extends View {
           .child(
             div()
               .absolute()
-              .bottom(3)
+              .bottom(3.5)
               .left(12)
               .font_family(monoFont())
               .text_size(7)
               .line_height(1.0)
-              .text_color(withAlpha(pal.steel, "58"))
+              .text_color(withAlpha(pal.steel, "68"))
               .child("CF-2X2 // MK.III"),
           ),
           )
@@ -3721,6 +3928,7 @@ export default class PiDeck extends View {
                         (w) =>
                           w.isLive &&
                           !w.writable &&
+                          !isInprocWorker(w) &&
                           typeof w.address === "string" &&
                           w.address,
                       )
@@ -3902,6 +4110,11 @@ export default class PiDeck extends View {
                           )
                           .child(
                             div()
+                              .px(4.5)
+                              .py(0.5)
+                              .bg("#070709c8")
+                              .border_1()
+                              .border_color(withAlpha(wingStatusColor, "52"))
                               .font_family(monoFont())
                               .text_size(ts.micro)
                               .font_bold()
@@ -4190,7 +4403,7 @@ export default class PiDeck extends View {
                     .w_full()
                     .when(tierItems.length <= 4, (row) => row.h(24))
                     .when(tierItems.length > 4, (row) => row.flex_wrap())
-                    .bg(pal.wellBg)
+                    .bg("#060608e6")
                     .border_1()
                     .border_color(pal.hairline)
                     .overflow_hidden()
@@ -4232,7 +4445,16 @@ export default class PiDeck extends View {
                             btn
                               .bg(t.accent)
                               .text_color(pal.inkOnPlate)
-                              .font_weight(800),
+                              .font_weight(800)
+                              .child(
+                                div()
+                                  .absolute()
+                                  .top(0)
+                                  .left(0)
+                                  .right(0)
+                                  .h(1)
+                                  .bg("#ffffff48"),
+                              ),
                           )
                           .when(queued, (btn) =>
                             btn
@@ -4243,7 +4465,7 @@ export default class PiDeck extends View {
                           )
                           .when(!active && !queued, (btn) =>
                             btn
-                              .text_color(t.muted)
+                              .text_color("#9ea4b0")
                               .hover((s) =>
                                 s.text_color(pal.ink).bg(withAlpha(t.foreground, "0a")),
                               ),
@@ -4553,7 +4775,7 @@ export default class PiDeck extends View {
                 .font_family(displayFont())
                 .text_size(10)
                 .font_weight(700)
-                .text_color(isHovered || hasLive ? pal.ink : t.muted)
+                .text_color(isHovered || hasLive ? pal.ink : "#b4b0a6")
                 .truncate()
                 .child(callsign),
             )
@@ -4624,15 +4846,17 @@ export default class PiDeck extends View {
     };
 
     return v_flex()
+      .relative()
       .w_full()
       .flex_none()
-      .bg(withAlpha(t.surface, "66"))
+      .bg("#07070ad4")
       .border_1()
       .border_color(pal.hairline)
       .overflow_hidden()
+      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000aa"))
       .children(
         rows.map((rowItems, rowIdx) => {
-          const padCount = configuredRoles.length > cols ? Math.max(0, cols - rowItems.length) : 0;
+          const padCount = validRoles.length > cols ? Math.max(0, cols - rowItems.length) : 0;
           const row = h_flex()
             .w_full()
             .when(rowIdx > 0, (r) => r.border_t(1).border_color(pal.hairlineSoft))
@@ -4666,7 +4890,11 @@ export default class PiDeck extends View {
       .cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(() => {
-        if (w.address) run("agent.focus", { terminal: w.address });
+        if (isInprocWorker(w)) {
+          this.openWorkerDossier(w);
+        } else if (w.address) {
+          run("agent.focus", { terminal: w.address });
+        }
       })
       .child(
         renderChamferFrame({
@@ -5219,6 +5447,9 @@ export default class PiDeck extends View {
     const rv = roleVisual(w.role);
     const roleCol = t[rv.colorKey] ?? t.accent;
     const isBlocked = w.status === "blocked";
+    const isInproc = isInprocWorker(w);
+    const isQueued = w.dagState === "queued";
+    const isVerifying = w.dagState === "verifying";
     const elapsedMs =
       typeof w.durationMs === "number"
         ? w.durationMs
@@ -5318,22 +5549,30 @@ export default class PiDeck extends View {
                 (() => {
                   const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
                   const spec = phaseFramesSpec(isBlocked ? "blocked" : "streaming");
-                  return isBlocked
+                  return isQueued
                     ? div()
-                        .size(6)
-                        .flex_none()
-                        .bg(t.blocked)
-                        .when(mp.ambient, (d) =>
-                          d.loop("opacity", { from: 0.3, to: 1.0, period: 750, easing: "ease-in-out" }),
-                        )
-                    : div()
                         .flex_none()
                         .font_family(monoFont())
                         .text_size(9.5)
                         .font_bold()
-                        .text_color(t.working)
-                        .when(mp.frames, (f) => f.frames(spec.frames, spec.intervalMs))
-                        .child(spec.frames[0]);
+                        .text_color(pal.steel)
+                        .child("◇")
+                    : isBlocked
+                      ? div()
+                          .size(6)
+                          .flex_none()
+                          .bg(t.blocked)
+                          .when(mp.ambient, (d) =>
+                            d.loop("opacity", { from: 0.3, to: 1.0, period: 750, easing: "ease-in-out" }),
+                          )
+                      : div()
+                          .flex_none()
+                          .font_family(monoFont())
+                          .text_size(9.5)
+                          .font_bold()
+                          .text_color(t.working)
+                          .when(mp.frames, (f) => f.frames(spec.frames, spec.intervalMs))
+                          .child(spec.frames[0]);
                 })(),
               )
               .child(
@@ -5347,21 +5586,27 @@ export default class PiDeck extends View {
                   .truncate()
                   .child(w.title || String(w.termName || rv.short).toUpperCase()),
               )
-              .when(Boolean(w.address), (el) =>
-                el.child(
+              .when(isInproc || Boolean(w.address), (el) => {
+                const badgeCol = isInproc ? pal.cool : roleCol;
+                const badgeLabel = isInproc
+                  ? w.isolation === "overlay"
+                    ? "⚡ INPROC·OVL"
+                    : "⚡ INPROC"
+                  : w.address;
+                return el.child(
                   div()
                     .flex_none()
                     .px(4)
-                    .bg(withAlpha(roleCol, "24"))
+                    .bg(withAlpha(badgeCol, isInproc ? "1c" : "24"))
                     .border_l(1.5)
-                    .border_color(roleCol)
+                    .border_color(badgeCol)
                     .font_family(monoFont())
                     .text_size(9)
                     .font_bold()
-                    .text_color(roleCol)
-                    .child(w.address),
-                ),
-              )
+                    .text_color(badgeCol)
+                    .child(badgeLabel),
+                );
+              })
               .child(
                 div()
                   .flex_none()
@@ -5372,13 +5617,32 @@ export default class PiDeck extends View {
                   .child(w.writable ? "RW" : "RO"),
               )
               .child(
-                div()
-                  .flex_none()
-                  .font_family(monoFont())
-                  .text_size(9.5)
-                  .font_bold()
-                  .text_color(isBlocked ? t.blocked : t.working)
-                  .child(formatDuration(elapsedMs)),
+                isQueued
+                  ? div()
+                      .flex_none()
+                      .font_family(monoFont())
+                      .text_size(9)
+                      .font_bold()
+                      .text_color(pal.steel)
+                      .child("QUEUED")
+                  : isVerifying
+                    ? div()
+                        .flex_none()
+                        .font_family(monoFont())
+                        .text_size(9)
+                        .font_bold()
+                        .text_color(t.ansi3 ?? t.warning ?? t.blocked)
+                        .when(mp.ambient, (d) =>
+                          d.loop("opacity", { from: 0.45, to: 1.0, period: 700, easing: "ease-in-out" }),
+                        )
+                        .child("VERIFY")
+                    : div()
+                        .flex_none()
+                        .font_family(monoFont())
+                        .text_size(9.5)
+                        .font_bold()
+                        .text_color(isBlocked ? t.blocked : t.working)
+                        .child(formatDuration(elapsedMs)),
               ),
           )
           // Row 2: Task preview
@@ -5461,7 +5725,7 @@ export default class PiDeck extends View {
                     ),
                   ),
               )
-              .when(Boolean(w.isLive && w.address), (e) =>
+              .when(Boolean(w.isLive && w.address && !isInproc), (e) =>
                 e.child(
                   h_flex()
                     .flex_none()
@@ -5485,6 +5749,13 @@ export default class PiDeck extends View {
                         (cx) => this.killWorker(w.address, cx),
                       ),
                     ),
+                ),
+              )
+              .when(isInproc, (e) =>
+                e.child(
+                  cardBtn(`dw-i-${btnKey}`, "INSPECT ▸", false, () =>
+                    this.openWorkerDossier(w, allWorkers, mainTouched),
+                  ),
                 ),
               ),
           ),
@@ -5537,19 +5808,21 @@ export default class PiDeck extends View {
       Boolean(w.termName) &&
       w.termName.toLowerCase() !== rv.short.toLowerCase() &&
       w.termName.toLowerCase() !== String(w.role ?? "").toLowerCase();
+    const isInproc = isInprocWorker(w);
+    const displayAddr = isInproc ? "INPROC" : w.address;
     const rowSummary =
       (w.title && w.taskPreview && w.taskPreview !== w.role && w.taskPreview !== w.title
         ? `${w.title} · ${w.taskPreview}`
         : w.title) ||
       (w.taskPreview && w.taskPreview !== w.role ? w.taskPreview : "") ||
       (termDistinct ? w.termName : "") ||
-      w.address ||
+      displayAddr ||
       w.termName ||
       w.role ||
       "worker";
     const touchedCount = w.subTouchedTotals?.files ?? 0;
     const costText = formatCost(w.subCost);
-    const rowTip = [w.title, w.termName || w.role, w.address, costText, w.taskPreview].filter(Boolean).join(" · ");
+    const rowTip = [w.title, w.termName || w.role, displayAddr, costText, w.taskPreview].filter(Boolean).join(" · ");
 
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
     const ts = this._ts ?? computeResponsiveTypeScale(this.panelWidth);
@@ -5997,17 +6270,37 @@ export default class PiDeck extends View {
         Number.isFinite(agentTel.context.percent)
           ? Math.max(0, Math.min(100, agentTel.context.percent))
           : null;
+      const agentCompCfg =
+        agentTel?.context?.reserveTokens !== undefined
+          ? {
+              enabled: agentTel.context?.compactionEnabled !== false,
+              reserveTokens: agentTel.context.reserveTokens,
+            }
+          : resolveCompactionReserveFromSettings(
+              this.piSettings,
+              agentTel?.model?.provider || "",
+              agentTel?.model?.id || "",
+            );
+      const agentBudget = resolveCompactionBudget({
+        tokens: agentTel?.context?.tokens ?? null,
+        contextWindow: agentTel?.context?.contextWindow ?? null,
+        reserveTokens: agentCompCfg.reserveTokens,
+        compactionEnabled: agentCompCfg.enabled,
+      });
+      const agentCompactPct = agentBudget.compactAtPct;
+      const agentToneKey = computeContextTone(agentCtxPct, agentCompactPct);
+      const agentCtxBarColor = t[agentToneKey] ?? contextBarColor(agentCtxPct, t);
       const changedAt = this.agentChanged[a.address]?.at ?? now;
       const ageText = formatAgeShort(now - changedAt);
       const isHovered = this.hoveredAgent === a.address;
       const isAgentWorking = item.effectiveStatus === "working";
       const isAgentBlocked = item.effectiveStatus === "blocked";
-      const bladeTone = isAgentBlocked
+      const isAgentLive = isAgentWorking || isAgentBlocked;
+      const statusTone = isAgentBlocked
         ? t.blocked
         : isAgentWorking
           ? t.working
-          : t.accent;
-      const isHighlighted = isSelected || isAgentWorking || isAgentBlocked;
+          : null;
 
       const blockedSpec = phaseFramesSpec("blocked");
       const workingSpec = phaseFramesSpec("streaming");
@@ -6043,20 +6336,17 @@ export default class PiDeck extends View {
                 .flex_none()
                 .font_family(monoFont())
                 .text_size(8.5)
-                .text_color(isSelected ? t.accent : t.dim)
+                .text_color(isSelected ? pal.ink : t.dim)
                 .child(isSelected ? "◈" : "◇");
 
-      const phaseStr = isAgentBlocked
-        ? "BLOCKED"
-        : isAgentWorking
-          ? agentTel?.cockpit?.activeTool?.name
-            ? String(agentTel.cockpit.activeTool.name).toUpperCase().slice(0, 7)
-            : agentTel?.cockpit?.phase
-              ? String(agentTel.cockpit.phase).toUpperCase().slice(0, 7)
-              : "WORKING"
-          : subtitle
-            ? subtitle
-            : "IDLE";
+      const phaseStr = formatAgentPhaseCallsign({
+        phase: agentTel?.cockpit?.phase ?? null,
+        activeToolName: agentTel?.cockpit?.activeTool?.name ?? null,
+        isWorking: isAgentWorking,
+        isBlocked: isAgentBlocked,
+        isCompacting: Boolean(agentTel?.cockpit?.compaction?.active),
+        subtitle: subtitle || "",
+      });
 
       return v_flex()
         .id(`deck-agent-${a.address}`)
@@ -6072,16 +6362,22 @@ export default class PiDeck extends View {
         .cursor_pointer()
         .border_1()
         .border_color(
-          isAgentWorking || isAgentBlocked
-            ? withAlpha(bladeTone, "44")
-            : isSelected || isHovered
+          isSelected
+            ? withAlpha(pal.ink, "aa")
+            : isHovered
               ? pal.hairline
-              : pal.hairlineSoft,
+              : isAgentLive
+                ? withAlpha(statusTone, "38")
+                : pal.hairlineSoft,
         )
         .bg(
-          isSelected || isHighlighted
-            ? withAlpha(t.surface, "b8")
-            : withAlpha(t.surface, isHovered ? "99" : "50"),
+          isSelected
+            ? withAlpha(t.surface, "e6")
+            : isHovered
+              ? withAlpha(t.surface, "a8")
+              : isAgentLive
+                ? withAlpha(t.surface, "78")
+                : withAlpha(t.surface, "48"),
         )
         .tooltip([item.spaceName, item.detail, agentModel, item.machine, a.address].filter(Boolean).join(" · "))
         .on_hover((over, cx) => {
@@ -6098,7 +6394,7 @@ export default class PiDeck extends View {
           if (a.pane) run("pane.focus", { pane: a.pane });
           else run("agent.focus", { terminal: a.address });
         })
-        // Left vertical blade
+        // Left vertical blade: dedicated to live activity (working / blocked)
         .child(
           div()
             .id(`deck-agent-blade-${a.address}`)
@@ -6107,7 +6403,13 @@ export default class PiDeck extends View {
             .top(0)
             .bottom(0)
             .w(2)
-            .bg(isHighlighted ? bladeTone : isHovered ? withAlpha(pal.steel, "88") : "#00000000")
+            .bg(
+              isAgentLive
+                ? statusTone
+                : isHovered && !isSelected
+                  ? withAlpha(pal.steel, "66")
+                  : "#00000000",
+            )
             .when(isAgentWorking && mp.ambient, (b) =>
               b.loop("opacity", { from: 0.4, to: 1.0, period: 1100, easing: "ease-in-out" }),
             ),
@@ -6117,7 +6419,7 @@ export default class PiDeck extends View {
           el.child(
             div()
               .absolute()
-              .left(2)
+              .left(isAgentLive ? 2 : 0)
               .right(0)
               .bottom(0)
               .h(1.5)
@@ -6125,8 +6427,8 @@ export default class PiDeck extends View {
               .child(
                 div()
                   .h_full()
-                  .w(`${Math.max(4, agentCtxPct).toFixed(0)}%`)
-                  .bg(withAlpha(contextBarColor(agentCtxPct, t), isSelected ? "cc" : "88")),
+                  .w(`${Math.max(4, mapBilinearContextPct(agentCtxPct)).toFixed(0)}%`)
+                  .bg(withAlpha(agentCtxBarColor, isSelected ? "cc" : "88")),
               ),
           ),
         )
@@ -6142,11 +6444,21 @@ export default class PiDeck extends View {
               div()
                 .flex_none()
                 .px(3)
-                .bg(isSelected ? withAlpha(bladeTone, "22") : withAlpha(t.background, "77"))
+                .bg(
+                  isSelected
+                    ? pal.plateBg
+                    : withAlpha(t.background, "77"),
+                )
                 .font_family(monoFont())
                 .text_size(8.5)
                 .font_bold()
-                .text_color(isHighlighted ? bladeTone : t.muted)
+                .text_color(
+                  isSelected
+                    ? pal.inkOnPlate
+                    : isAgentLive
+                      ? statusTone
+                      : t.muted,
+                )
                 .child(a.address),
             )
             .child(
@@ -6158,7 +6470,13 @@ export default class PiDeck extends View {
                 .text_size(11)
                 .line_height(1.1)
                 .font_weight(isSelected ? 700 : 600)
-                .text_color(isHighlighted ? pal.ink : t.muted)
+                .text_color(
+                  isSelected
+                    ? pal.ink
+                    : isAgentLive
+                      ? withAlpha(pal.ink, "cc")
+                      : t.muted,
+                )
                 .child(title),
             )
             .when(isHovered, (el) =>
@@ -6240,7 +6558,16 @@ export default class PiDeck extends View {
       if (b) {
         row.child(renderPod(b));
       } else {
-        row.child(div().flex_1().min_w(0).h(38));
+        row.child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .h(38)
+            .pl(7)
+            .pr(6)
+            .border_1()
+            .border_color("#00000000"),
+        );
       }
       podRows.push(row);
     }
@@ -7164,7 +7491,6 @@ export default class PiDeck extends View {
     const soundMode = resolveSoundMode(shared("pi-deck.sound"));
     const soundGlyph = soundMode === "subtle" ? "♪" : "⊘";
     const soundTip = `Sound: ${soundMode.toUpperCase()} (click to toggle)`;
-    const themeVariant = resolveDeckThemeVariant(t);
     const pal = deckPalette(t);
     const stateToneCol =
       darkState.mode === "alert"
@@ -7354,39 +7680,6 @@ export default class PiDeck extends View {
               .on_mouse_down("left", stop)
               .on_click((_e, cx) => this.cycleSoundMode(cx))
               .child(soundGlyph),
-          )
-          .child(
-            div()
-              .id("deck-theme-toggle")
-              .size(20)
-              .flex()
-              .items_center()
-              .justify_center()
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
-              .tooltip(
-                themeVariant === "vermilion"
-                  ? "Theme: Vermilion (click for Amethyst)"
-                  : "Theme: Amethyst (click for Vermilion)",
-              )
-              .on_mouse_down("left", stop)
-              .on_click((_e, cx) => this.cycleTheme(cx))
-              .child(
-                div()
-                  .size(10)
-                  .rounded_full()
-                  .border_1()
-                  .border_color(withAlpha(t.muted, "cc"))
-                  .flex()
-                  .items_center()
-                  .justify_center()
-                  .child(
-                    div()
-                      .size(5)
-                      .rounded_full()
-                      .bg(themeVariant === "vermilion" ? "#df6848" : "#9967a6"),
-                  ),
-              ),
           )
           .child(
             div()

@@ -6,16 +6,24 @@ import {
   displayFont,
   deckPalette,
   buildStrokePath,
+  buildPolygonFill,
   getCachedLinearGradient,
   renderGradientOverlay,
   renderOpticalGlow,
   renderInvertedPlate,
   renderSlashOverlay,
+  renderCrispText,
+  renderIndexTag,
+  renderSmokedVisorWell,
+  renderRegistrationMark,
 } from "./chrome_primitives.js";
 import {
   sampleArcPoints,
   formatTokPerSec,
+  formatCompactTokens,
+  formatContextHeroPctParts,
   buildOscilloscopeWaveform,
+  buildMechaTachometerGeometry,
   DECK_TYPE_SCALE,
   motionPolicy,
   computeScannerRange,
@@ -174,65 +182,59 @@ function buildAvionicsValuePaths(w, h, cx, cy, arcR, startDeg, totalSweep, pctKe
   });
 }
 
-function buildHeroGaugeTrackPaths(w, h, cx, cy, arcR, innerR, startDeg, totalSweep) {
-  const key = `hg-track:${w}x${h}:${cx},${cy}:${arcR}:${innerR}:${startDeg}:${totalSweep}`;
+function buildMechaTachometerStaticPaths(compactAtPct = null) {
+  const gateKey =
+    typeof compactAtPct === "number" && Number.isFinite(compactAtPct)
+      ? Math.round(compactAtPct * 10)
+      : "none";
+  const key = `mecha-tach-static-v2:${gateKey}`;
   return getCachedArcEntry(key, () => {
-    const trackPts = toPctPoints(
-      sampleArcPoints({ cx, cy, radius: arcR, startDeg, sweepDeg: totalSweep, steps: 44 }),
-      w,
-      h,
-    );
-    const innerPts = toPctPoints(
-      sampleArcPoints({ cx, cy, radius: innerR, startDeg, sweepDeg: totalSweep, steps: 36 }),
-      w,
-      h,
-    );
-    const tickInR = arcR + 3.5;
-    const tickOutR = arcR + 8;
-    const ticks = [0, 0.25, 0.5, 0.75, 0.9, 1].map((frac) => {
-      const rad = ((startDeg + totalSweep * frac) * Math.PI) / 180;
-      const pts = toPctPoints(
-        [
-          [cx + Math.cos(rad) * tickInR, cy + Math.sin(rad) * tickInR],
-          [cx + Math.cos(rad) * tickOutR, cy + Math.sin(rad) * tickOutR],
-        ],
-        w,
-        h,
-      );
-      return {
-        frac,
-        path: pts.length >= 2 ? buildStrokePath(pts, frac === 0.75 || frac === 0.9 ? 1.5 : 1.2, false) : null,
-      };
-    });
+    const geo = buildMechaTachometerGeometry({ pct: null, compactAtPct });
+    const segmentPaths = geo.segments.map((seg) => ({
+      index: seg.index,
+      coarse: Boolean(seg.coarse),
+      zone: seg.zone,
+      p0: seg.p0,
+      p1: seg.p1,
+      s0: seg.s0,
+      s1: seg.s1,
+      fillPath: buildPolygonFill(seg.poly),
+      strokePath: buildStrokePath(seg.poly, 0.75, true),
+    }));
+    const splitGatePath = buildStrokePath(geo.splitGatePts, 1.35, false);
+    const subRailPath = buildStrokePath(geo.subRailPts, 1.1, false);
+    const overdriveRailPath = buildStrokePath(geo.overdriveRailPts, 1.1, false);
+    const tickPaths = geo.ticks.map((tk) => ({
+      pct: tk.pct,
+      frac: tk.frac,
+      label: tk.label,
+      xPct: tk.xPct,
+      topYPct: tk.topYPct,
+      path: buildStrokePath(
+        tk.pts,
+        tk.pct === 50 || tk.pct === 75 || tk.pct === 100 ? 1.45 : 1.1,
+        false,
+      ),
+    }));
+    const minorTickPaths = (geo.minorTicks ?? []).map((tk) => ({
+      pct: tk.pct,
+      frac: tk.frac,
+      xPct: tk.xPct,
+      topYPct: tk.topYPct,
+      path: buildStrokePath(tk.pts, 0.9, false),
+    }));
+    const compactionGatePath = geo.compactionGate
+      ? buildStrokePath(geo.compactionGate.pts, 1.5, false)
+      : null;
     return {
-      trackPath: trackPts.length >= 2 ? buildStrokePath(trackPts, 4.5, false) : null,
-      innerPath: innerPts.length >= 2 ? buildStrokePath(innerPts, 1.5, false) : null,
-      ticks,
-    };
-  });
-}
-
-function buildHeroGaugeValuePaths(w, h, cx, cy, arcR, innerR, startDeg, totalSweep, pctKey) {
-  const key = `hg-val:${w}x${h}:${cx},${cy}:${arcR}:${innerR}:${startDeg}:${totalSweep}:${pctKey}`;
-  return getCachedArcEntry(key, () => {
-    const clampedPct = pctKey / 100;
-    const valSweep = Math.max(2.5, (clampedPct / 100) * totalSweep);
-    const valPts = toPctPoints(
-      sampleArcPoints({ cx, cy, radius: arcR, startDeg, sweepDeg: valSweep, steps: 40 }),
-      w,
-      h,
-    );
-    const innerValPts = toPctPoints(
-      sampleArcPoints({ cx, cy, radius: innerR, startDeg, sweepDeg: valSweep, steps: 32 }),
-      w,
-      h,
-    );
-    const tipRad = ((startDeg + valSweep) * Math.PI) / 180;
-    return {
-      valPath: valPts.length >= 2 ? buildStrokePath(valPts, 4.5, false) : null,
-      innerValPath: innerValPts.length >= 2 ? buildStrokePath(innerValPts, 1.5, false) : null,
-      tipX: cx + Math.cos(tipRad) * arcR,
-      tipY: cy + Math.sin(tipRad) * arcR,
+      segmentPaths,
+      splitGatePath,
+      subRailPath,
+      overdriveRailPath,
+      tickPaths,
+      minorTickPaths,
+      compactionGatePath,
+      compactionGate: geo.compactionGate,
     };
   });
 }
@@ -256,22 +258,32 @@ export function renderContextHeroGauge(
   const canPaint = Boolean(globalThis.window?.paint_path);
   const pal = deckPalette(t);
   const motion = mp ?? motionPolicy("full");
-  const w = 192;
-  const h = 112;
-  const cx = 96;
-  const cy = 64;
-  const startDeg = 160;
-  const endDeg = 380;
-  const totalSweep = endDeg - startDeg;
-  const arcR = 56;
-  const innerR = 48;
+  const h = 108;
 
   const hasPct = typeof pct === "number" && Number.isFinite(pct);
   const clampedPct = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
   const hasValue = hasPct && clampedPct > 0;
-  const pctKey = hasValue ? Math.round(clampedPct * 100) : 0;
 
   const compaction = extras?.compaction ?? null;
+  const compactionBudget = extras?.compactionBudget ?? null;
+  const isCompactionDisabled = compactionBudget?.compactionEnabled === false;
+  const hasExplicitGate =
+    typeof extras?.compactAtPct === "number" && Number.isFinite(extras.compactAtPct);
+  const effectiveGatePct = hasExplicitGate
+    ? extras.compactAtPct
+    : compactionBudget?.hasCustomGate &&
+        typeof compactionBudget.compactAtPct === "number" &&
+        Number.isFinite(compactionBudget.compactAtPct)
+      ? compactionBudget.compactAtPct
+      : null;
+  const gatePct = effectiveGatePct !== null && effectiveGatePct > 0 ? effectiveGatePct : 50;
+  const gateTag =
+    extras?.gateLabel ||
+    (compactionBudget?.hasCustomGate && compactionBudget.compactAtPct !== null
+      ? `CMP ${Math.round(compactionBudget.compactAtPct)}%`
+      : null);
+  const isOverGate = Boolean(compactionBudget?.hasCustomGate && compactionBudget?.isOverGate);
+
   const nowTs =
     typeof extras?.now === "number" && Number.isFinite(extras.now) ? extras.now : Date.now();
   const isCompactActive = Boolean(compaction?.active);
@@ -289,64 +301,112 @@ export function renderContextHeroGauge(
     : statusLabel ||
       (!hasPct
         ? "STANDBY"
-        : clampedPct >= 90
-          ? "CRITICAL"
-          : clampedPct >= 75
-            ? "ELEVATED"
-            : "NOMINAL");
+        : isCompactionDisabled
+          ? clampedPct >= 80
+            ? "CRITICAL"
+            : clampedPct >= 60
+              ? "ELEVATED"
+              : "NOMINAL"
+          : isOverGate || clampedPct >= gatePct
+            ? "OVERDRIVE"
+            : clampedPct >= gatePct * 0.78
+              ? "PRE-CMP"
+              : "NOMINAL");
   const statusColor =
-    resolvedStatus === "CRITICAL"
+    resolvedStatus === "OVERDRIVE" || resolvedStatus === "CRITICAL"
       ? alertCol
-      : resolvedStatus === "ELEVATED"
+      : resolvedStatus === "PRE-CMP" || resolvedStatus === "ELEVATED"
         ? t.working
         : resolvedStatus === "STANDBY"
           ? t.dim
           : pal.cool;
 
   const activeColor = isCompactActive ? t.working : color || pal.cool;
-  const activeSecondary = isCompactActive
-    ? t.working
-    : secondaryColor || activeColor;
+  const isCritTone =
+    hasPct && (isCompactionDisabled ? clampedPct >= 80 : isOverGate || clampedPct >= gatePct);
+  const isElevTone =
+    hasPct &&
+    !isCritTone &&
+    (isCompactionDisabled ? clampedPct >= 60 : clampedPct >= gatePct * 0.78);
   const heroPctColor = !hasPct
     ? t.dim
-    : clampedPct >= 90
+    : isCritTone
       ? alertCol
-      : clampedPct >= 75
+      : isElevTone
         ? t.working
         : pal.ink;
   const headroomColor = !hasPct
     ? t.dim
-    : clampedPct >= 90
+    : isCritTone
       ? alertCol
-      : clampedPct >= 75
+      : isElevTone
         ? t.working
         : pal.cool;
 
-  const { trackPath, innerPath, ticks } = canPaint
-    ? buildHeroGaugeTrackPaths(w, h, cx, cy, arcR, innerR, startDeg, totalSweep)
-    : { trackPath: null, innerPath: null, ticks: [] };
-  const { valPath, innerValPath, tipX, tipY } =
-    canPaint && hasValue
-      ? buildHeroGaugeValuePaths(w, h, cx, cy, arcR, innerR, startDeg, totalSweep, pctKey)
-      : { valPath: null, innerValPath: null, tipX: null, tipY: null };
+  const tachGeo = buildMechaTachometerGeometry({
+    pct: hasPct ? clampedPct : null,
+    compactAtPct: effectiveGatePct,
+  });
+  const staticPaths = canPaint ? buildMechaTachometerStaticPaths(effectiveGatePct) : null;
 
-  const tickTint = (frac) => {
-    if (frac === 0.75) return withAlpha(t.working, "cc");
-    if (frac === 0.9) return withAlpha(alertCol, "dd");
+  let nominalBg = isCompactActive ? t.working : t.accent;
+  if (!isCompactActive && canPaint && Background?.linear_gradient) {
+    nominalBg = getCachedLinearGradient(90, t.accent, pal.cool, "oklab");
+  }
+
+  const needleGlowPath =
+    canPaint && hasValue && tachGeo.needle
+      ? buildStrokePath(tachGeo.needle.pts, 4.5, false)
+      : null;
+  const needleCorePath =
+    canPaint && hasValue && tachGeo.needle
+      ? buildStrokePath(tachGeo.needle.pts, 1.8, false)
+      : null;
+
+  const tickTint = (pctVal) => {
+    if (pctVal === 75 || pctVal === 100) return withAlpha(alertCol, "d8");
+    if (pctVal === 50) return withAlpha("#abb2bf", "cc");
     return withAlpha(t.muted, "77");
   };
 
-  let arcBg = activeColor;
-  if (canPaint && Background?.linear_gradient) {
-    arcBg = getCachedLinearGradient(135, activeColor, activeSecondary, "oklab");
-  }
+  const labelTicks = (staticPaths?.tickPaths ?? tachGeo.ticks).filter(
+    (tk) =>
+      tk.pct === 10 ||
+      tk.pct === 20 ||
+      tk.pct === 30 ||
+      tk.pct === 40 ||
+      tk.pct === 50 ||
+      tk.pct === 75,
+  );
+
+  const heroPctParts = formatContextHeroPctParts(hasPct ? clampedPct : null);
+  const cornerCol = withAlpha(activeColor, isWorking ? "aa" : "58");
+  const freeBadgeLabel = String(freeText ?? "")
+    .replace(/\s*FREE$/i, "")
+    .trim();
+
+  const hasCustomToCompact =
+    Boolean(compactionBudget?.hasCustomGate) &&
+    !isOverGate &&
+    compactionBudget.toCompactTokens !== null &&
+    compactionBudget.toCompactTokens !== undefined;
+  const bottomPlateLabel = hasCustomToCompact
+    ? "TO CMP"
+    : isOverGate
+      ? "OVER CMP"
+      : "FREE";
+  const bottomPlateValue = hasCustomToCompact
+    ? formatCompactTokens(compactionBudget.toCompactTokens)
+    : isOverGate
+      ? `+${formatCompactTokens(compactionBudget.spilloverTokens ?? 0)}`
+      : freeBadgeLabel || freeText;
+  const bottomPlateColor = isOverGate ? alertCol : headroomColor;
 
   return v_flex()
     .relative()
     .w_full()
-    .items_center()
     .pb(2)
-    // Top HUD Header Bar
+    // Top HUD Header Row
     .child(
       h_flex()
         .w_full()
@@ -355,15 +415,16 @@ export function renderContextHeroGauge(
         .gap(6)
         .child(
           h_flex()
+            .min_w(0)
             .items_center()
             .gap(4)
             .child(
-              div()
-                .font_family(monoFont())
-                .text_size(8.5)
-                .font_bold()
-                .text_color(t.muted)
-                .child("CONTEXT"),
+              renderIndexTag({
+                label: gateTag ? "CONTEXT" : "CONTEXT // LOAD",
+                pipCol: activeColor,
+                textCol: "#c8c3b8",
+                size: 8.5,
+              }),
             )
             .when(isWorking, (el) =>
               el.child(
@@ -378,248 +439,421 @@ export function renderContextHeroGauge(
             ),
         )
         .child(
-          isCompactActive
-            ? div()
-                .when(motion.ambient, (b) =>
-                  b.loop("opacity", { from: 0.45, to: 1.0, period: 760, easing: "ease-in-out" }),
-                )
-                .child(
-                  renderInvertedPlate({
-                    label: "COMPACTING",
-                    bg: t.working,
-                    fg: pal.inkOnPlate,
-                    size: 7.5,
-                    px: 4,
-                    py: 0.5,
-                  }),
-                )
-            : div()
-                .font_family(monoFont())
-                .text_size(8.5)
-                .font_bold()
-                .text_color(statusColor)
-                .child(resolvedStatus),
+          h_flex()
+            .flex_none()
+            .items_center()
+            .gap(4)
+            .when(!isCompactActive && Boolean(gateTag), (el) =>
+              el.child(
+                div()
+                  .flex_none()
+                  .px(4)
+                  .py(0.5)
+                  .bg("#090a0dc8")
+                  .border_1()
+                  .border_color("#ffffff18")
+                  .font_family(monoFont())
+                  .text_size(7.5)
+                  .font_semibold()
+                  .text_color("#98a0ad")
+                  .child(gateTag),
+              ),
+            )
+            .child(
+              isCompactActive
+                ? div()
+                    .when(motion.ambient, (b) =>
+                      b.loop("opacity", { from: 0.45, to: 1.0, period: 760, easing: "ease-in-out" }),
+                    )
+                    .child(
+                      renderInvertedPlate({
+                        label: "COMPACTING",
+                        bg: t.working,
+                        fg: pal.inkOnPlate,
+                        size: 7.5,
+                        px: 4.5,
+                        py: 1,
+                      }),
+                    )
+                : h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(3.5)
+                    .px(5)
+                    .py(1)
+                    .bg("#07070ad8")
+                    .border_1()
+                    .border_color(withAlpha(statusColor, "58"))
+                    .child(div().size(3.5).flex_none().bg(statusColor))
+                    .child(
+                      div()
+                        .font_family(monoFont())
+                        .text_size(8)
+                        .font_bold()
+                        .text_color(statusColor)
+                        .child(resolvedStatus),
+                    ),
+            ),
         ),
     )
-    // Optical Targeting Stage wrapping the centered 192×112 dial
+    // Dual-Scale GT-Mecha Wide Angular Tachometer Bay (24 fine + 6 coarse overdrive)
     .child(
       div()
         .relative()
         .w_full()
         .h(h)
-        .flex()
-        .items_center()
-        .justify_center()
-        // 4-Corner EVA/NERV Mecha Targeting Brackets (⌜ ⌝ ⌞ ⌟)
+        .mt(4)
+        .overflow_hidden()
+        // Smoked obsidian chamfered optical backing well
         .child(
-          div()
-            .absolute()
-            .top(2)
-            .left(0)
-            .size(8)
-            .border_t(1.2)
-            .border_l(1.2)
-            .border_color(withAlpha(activeColor, isWorking ? "aa" : "66")),
-        )
-        .child(
-          div()
-            .absolute()
-            .top(2)
-            .right(0)
-            .size(8)
-            .border_t(1.2)
-            .border_r(1.2)
-            .border_color(withAlpha(activeColor, isWorking ? "aa" : "66")),
-        )
-        .child(
-          div()
-            .absolute()
-            .bottom(2)
-            .left(0)
-            .size(8)
-            .border_b(1.2)
-            .border_l(1.2)
-            .border_color(withAlpha(activeColor, isWorking ? "aa" : "66")),
-        )
-        .child(
-          div()
-            .absolute()
-            .bottom(2)
-            .right(0)
-            .size(8)
-            .border_b(1.2)
-            .border_r(1.2)
-            .border_color(withAlpha(activeColor, isWorking ? "aa" : "66")),
-        )
-        // Left & Right Mid-Axis Vernier Reticle Pips
-        .child(
-          h_flex()
-            .absolute()
-            .top(55)
-            .left(0)
-            .items_center()
-            .gap(2)
-            .child(div().w(5).h(1).bg(withAlpha(t.muted, "77")))
-            .child(div().size(2).bg(activeColor)),
-        )
-        .child(
-          h_flex()
-            .absolute()
-            .top(55)
-            .right(0)
-            .items_center()
-            .gap(2)
-            .child(div().size(2).bg(activeColor))
-            .child(div().w(5).h(1).bg(withAlpha(t.muted, "77"))),
-        )
-        // Centered Precision Wide Arc Dial
-        .child(
-          div()
-            .relative()
-            .w(w)
-            .h(h)
-            .flex_none()
-        // Centered optical radial glow behind the dial
-        .child(
-          renderOpticalGlow(t, {
-            tone: isCompactState ? "cool" : clampedPct >= 90 ? "alert" : "accent",
-            opacity: isWorking ? 0.22 : 0.08,
-            size: 112,
-            left: cx - 56,
-            top: cy - 56,
-            pulse: (isWorking || isCompactState) && motion.ambient,
-            period: isCompactState ? 1100 : 2400,
+          renderSmokedVisorWell({
+            cutX: 3.2,
+            cutY: 8.5,
+            fillFrom: "#060608e2",
+            fillTo: "#0b0b0fd8",
+            borderCol: withAlpha(activeColor, isWorking ? "72" : "44"),
+            accentCol: withAlpha(activeColor, "aa"),
           }),
         )
-        // Outer recessed track
-        .when(Boolean(trackPath), (el) =>
-          el.child(
-            globalThis.window
-              .paint_path(trackPath, withAlpha(t.border, "55"))
-              .absolute()
-              .inset_0(),
-          ),
+        // Subtle vertical optical graticule lines
+        .child(div().absolute().top(6).bottom(6).left("34%").w(1).bg("#ffffff07"))
+        .child(div().absolute().top(6).bottom(6).left("67%").w(1).bg("#ffffff07"))
+        // 4-Corner compact mecha targeting brackets
+        .child(div().absolute().top(0).left(0).size(6).border_t(1.2).border_l(1.2).border_color(cornerCol))
+        .child(div().absolute().top(0).right(0).size(6).border_t(1.2).border_r(1.2).border_color(cornerCol))
+        .child(div().absolute().bottom(0).left(0).size(6).border_b(1.2).border_l(1.2).border_color(cornerCol))
+        .child(div().absolute().bottom(0).right(0).size(6).border_b(1.2).border_r(1.2).border_color(cornerCol))
+        // Optical glow following laser needle (or subtle left ambient glow when standby)
+        .child(
+          hasValue && tachGeo.needle
+            ? renderOpticalGlow(t, {
+                tone: isCompactState ? "cool" : isCritTone ? "alert" : "accent",
+                opacity: isWorking ? 0.30 : 0.16,
+                size: 96,
+                left: `${Math.max(-8, Math.min(72, tachGeo.needle.xPct - 18)).toFixed(1)}%`,
+                top: -16,
+                pulse: (isWorking || isCompactState) && motion.ambient,
+                period: isCompactState ? 1100 : 2200,
+              })
+            : renderOpticalGlow(t, {
+                tone: isCompactState ? "cool" : "accent",
+                opacity: isWorking ? 0.18 : 0.07,
+                size: 108,
+                left: -12,
+                top: 16,
+                pulse: (isWorking || isCompactState) && motion.ambient,
+                period: 2400,
+              }),
         )
-        // Inner concentric track
-        .when(Boolean(innerPath), (el) =>
-          el.child(
-            globalThis.window
-              .paint_path(innerPath, withAlpha(t.border, "35"))
-              .absolute()
-              .inset_0(),
-          ),
-        )
-        // Precision vector tick marks
-        .children(
-          ticks
-            .filter((tk) => Boolean(tk.path))
-            .map((tk) =>
-              globalThis.window
-                .paint_path(tk.path, tickTint(tk.frac))
-                .absolute()
-                .inset_0(),
+        // 30 dual-scale tachometer segment cells (24 fine left + 6 coarse overdrive right)
+        .when(Boolean(canPaint && staticPaths), (el) =>
+          el
+            .children(
+              staticPaths.segmentPaths
+                .map((sp) =>
+                  sp.fillPath
+                    ? globalThis.window
+                        .paint_path(sp.fillPath, sp.coarse ? "#181316cc" : "#14161bcc")
+                        .absolute()
+                        .inset_0()
+                    : null,
+                )
+                .filter(Boolean),
+            )
+            .children(
+              staticPaths.segmentPaths
+                .map((sp) =>
+                  sp.strokePath
+                    ? globalThis.window
+                        .paint_path(sp.strokePath, sp.coarse ? "#ffffff16" : "#ffffff18")
+                        .absolute()
+                        .inset_0()
+                    : null,
+                )
+                .filter(Boolean),
+            )
+            // 50% mechanical dual-rail split gate divider
+            .when(Boolean(staticPaths.splitGatePath), (sub) =>
+              sub.child(
+                globalThis.window
+                  .paint_path(staticPaths.splitGatePath, withAlpha(pal.steel, "66"))
+                  .absolute()
+                  .inset_0(),
+              ),
+            )
+            // Lit tachometer segments colored by zone
+            .children(
+              staticPaths.segmentPaths
+                .map((sp, i) => {
+                  const seg = tachGeo.segments[i];
+                  if (!sp.fillPath || !seg || !seg.lit || seg.fillRatio < 0.15) return null;
+                  const segBg = isCompactActive
+                    ? t.working
+                    : seg.zone === "critical"
+                      ? alertCol
+                      : seg.zone === "elevated"
+                        ? t.working
+                        : nominalBg;
+                  const segOpacity = seg.fillRatio >= 0.99 ? 1.0 : Math.max(0.38, seg.fillRatio);
+                  return globalThis.window
+                    .paint_path(sp.fillPath, segBg)
+                    .absolute()
+                    .inset_0()
+                    .when(segOpacity < 0.99, (p) => p.opacity(segOpacity));
+                })
+                .filter(Boolean),
+            )
+            // Continuous precision left sub-rail
+            .when(Boolean(staticPaths.subRailPath), (sub) =>
+              sub.child(
+                globalThis.window
+                  .paint_path(staticPaths.subRailPath, withAlpha(pal.steel, "48"))
+                  .absolute()
+                  .inset_0(),
+              ),
+            )
+            // Right overdrive rail with locking hook
+            .when(Boolean(staticPaths.overdriveRailPath), (sub) =>
+              sub.child(
+                globalThis.window
+                  .paint_path(staticPaths.overdriveRailPath, withAlpha(alertCol, "44"))
+                  .absolute()
+                  .inset_0(),
+              ),
+            )
+            // Minor precision sub-ticks (5, 15, 25, 35, 45)
+            .children(
+              staticPaths.minorTickPaths
+                .filter((tk) => Boolean(tk.path))
+                .map((tk) =>
+                  globalThis.window
+                    .paint_path(tk.path, withAlpha(t.muted, "48"))
+                    .absolute()
+                    .inset_0(),
+                ),
+            )
+            // Major vector scale ticks (10, 20, 30, 40, 50, 75, 100)
+            .children(
+              staticPaths.tickPaths
+                .filter((tk) => Boolean(tk.path))
+                .map((tk) =>
+                  globalThis.window
+                    .paint_path(tk.path, tickTint(tk.pct))
+                    .absolute()
+                    .inset_0(),
+                ),
+            )
+            // Dynamic compaction gate locking pin
+            .when(Boolean(staticPaths.compactionGatePath), (sub) =>
+              sub.child(
+                globalThis.window
+                  .paint_path(staticPaths.compactionGatePath, withAlpha(t.working, "e6"))
+                  .absolute()
+                  .inset_0(),
+              ),
             ),
         )
-        // Active outer fill arc
-        .when(Boolean(valPath), (el) =>
-          el.child(globalThis.window.paint_path(valPath, arcBg).absolute().inset_0()),
-        )
-        // Active inner harmonic arc
-        .when(Boolean(innerValPath), (el) =>
-          el.child(
-            globalThis.window
-              .paint_path(innerValPath, withAlpha(activeSecondary, "99"))
-              .absolute()
-              .inset_0()
-              .when(isCompactState && motion.ambient, (g) =>
-                g.loop("opacity", { from: 0.35, to: 1.0, period: 820, easing: "ease-in-out" }),
-              ),
-          ),
-        )
-        // Graceful fallback ring when paint_path is unavailable
+        // Graceful fallback bar when paint_path is unavailable
         .when(!canPaint, (el) =>
           el.child(
             div()
               .absolute()
-              .left(cx - arcR)
-              .top(cy - arcR)
-              .size(arcR * 2)
-              .rounded_full()
-              .border(4.5)
-              .border_color(hasValue ? activeColor : withAlpha(t.border, "55")),
+              .left(12)
+              .right(12)
+              .top(18)
+              .h(12)
+              .bg("#14161bcc")
+              .border_1()
+              .border_color("#ffffff18")
+              .overflow_hidden()
+              .when(hasValue, (b) =>
+                b.child(div().h_full().w(`${clampedPct.toFixed(1)}%`).bg(activeColor)),
+              ),
           ),
         )
-        // Glowing endpoint reticle dot at active fill tip
-        .when(hasValue && tipX !== null && tipY !== null, (el) =>
+        // Micro scale numbers positioned along the top flat section
+        .children(
+          labelTicks.map((tk) => {
+            const lblCol =
+              tk.pct === 75
+                ? withAlpha(alertCol, "d0")
+                : tk.pct === 50
+                  ? "#abb2bf"
+                  : "#7d8490";
+            return div()
+              .absolute()
+              .top(1)
+              .line_height(1.0)
+              .left(`${Math.max(0, tk.xPct - 2.2).toFixed(1)}%`)
+              .font_family(monoFont())
+              .text_size(7)
+              .font_semibold()
+              .text_color(lblCol)
+              .child(tk.label);
+          }),
+        )
+        // Amber compaction gate micro anchor marker below the sub-rail
+        .when(Boolean(tachGeo.compactionGate), (el) =>
           el.child(
             div()
               .absolute()
-              .left(tipX - 5)
-              .top(tipY - 5)
-              .size(10)
-              .flex()
-              .items_center()
-              .justify_center()
-              .child(
-                div()
-                  .absolute()
-                  .inset_0()
-                  .rounded_full()
-                  .bg(withAlpha(activeColor, "55"))
-                  .when(isWorking && motion.ambient, (h) =>
-                    h.loop("opacity", { from: 0.25, to: 1.0, period: 1000, easing: "ease-in-out" }),
-                  ),
-              )
-              .child(div().size(4.5).rounded_full().bg("#ffffff")),
+              .left(`${Math.max(0, tachGeo.compactionGate.xPct - 1.4).toFixed(2)}%`)
+              .top(`${tachGeo.compactionGate.yPct.toFixed(2)}%`)
+              .font_family(monoFont())
+              .text_size(6)
+              .line_height(1.0)
+              .font_bold()
+              .text_color(t.working)
+              .child("▲"),
           ),
         )
-        // Hero Percentage inside wide arc cavity
-        .child(
-          h_flex()
-            .absolute()
-            .top(26)
-            .left(0)
-            .right(0)
-            .justify_center()
-            .child(
-              div()
-                .font_family(displayFont())
-                .text_size(29)
-                .line_height(0.95)
-                .font_weight(800)
-                .text_color(heroPctColor)
-                .child(hasPct ? `${Math.round(clampedPct)}%` : "—"),
-            ),
+        // Dual-layer laser needle blade cutting across the active segment
+        .when(Boolean(needleGlowPath), (el) =>
+          el.child(
+            globalThis.window
+              .paint_path(needleGlowPath, withAlpha(activeColor, "55"))
+              .absolute()
+              .inset_0()
+              .when(isWorking && motion.ambient, (g) =>
+                g.loop("opacity", { from: 0.4, to: 1.0, period: 950, easing: "ease-in-out" }),
+              ),
+          ),
         )
-        // Used / Window readout
+        .when(Boolean(needleCorePath), (el) =>
+          el.child(
+            globalThis.window
+              .paint_path(needleCorePath, "#ffffff")
+              .absolute()
+              .inset_0(),
+          ),
+        )
+        // Lower-Left Primary Readout Bay (dual-weight decimal readout)
         .child(
-          h_flex()
+          v_flex()
             .absolute()
-            .top(59)
-            .left(0)
-            .right(0)
-            .justify_center()
+            .left(10)
+            .bottom(8)
+            .items_start()
             .child(
               h_flex()
-                .items_center()
-                .gap(2)
+                .items_baseline()
+                .gap(0.5)
+                .child(
+                  renderCrispText({
+                    text: heroPctParts.intText,
+                    font: displayFont(),
+                    size: heroPctParts.intText.length >= 3 ? 26 : 30,
+                    weight: 800,
+                    lineHeight: 0.94,
+                    color: heroPctColor,
+                  }),
+                )
+                .when(Boolean(heroPctParts.decText), (el) =>
+                  el.child(
+                    div()
+                      .font_family(monoFont())
+                      .text_size(14)
+                      .line_height(0.95)
+                      .font_bold()
+                      .text_color(withAlpha(heroPctColor, "bb"))
+                      .child(heroPctParts.decText),
+                  ),
+                )
+                .when(Boolean(heroPctParts.unitText), (el) =>
+                  el.child(
+                    div()
+                      .font_family(monoFont())
+                      .text_size(11)
+                      .line_height(0.95)
+                      .font_bold()
+                      .text_color("#8c93a0")
+                      .child(heroPctParts.unitText),
+                  ),
+                ),
+            )
+            .child(
+              div()
+                .mt(2)
                 .font_family(monoFont())
-                .text_size(10.5)
+                .text_size(7.5)
                 .font_semibold()
-                .child(div().text_color(pal.ink).child(tokensText))
-                .child(div().text_color(t.dim).child(`/ ${winText}`)),
+                .text_color("#7e8591")
+                .child(`CTX // ${winText !== "—" ? winText : "UTIL"}`),
             ),
         )
-        // Free Headroom / Compaction Readout
-        .when(isCompactActive, (el) =>
-          el.child(
-            h_flex()
-              .absolute()
-              .top(77)
-              .left(0)
-              .right(0)
-              .justify_center()
-              .child(
+        // Center optical vernier divider
+        .child(
+          div()
+            .absolute()
+            .left("40%")
+            .top(48)
+            .bottom(10)
+            .w(1)
+            .bg("#ffffff12")
+            .child(div().absolute().top(0).left(-0.5).size(2).bg(activeColor)),
+        )
+        // Lower-Right Secondary Telemetry Bay (Used / CMP + Headroom Plate)
+        .child(
+          v_flex()
+            .absolute()
+            .left("44%")
+            .right(10)
+            .top(47)
+            .bottom(8)
+            .justify_between()
+            .items_end()
+            .child(
+              h_flex()
+                .w_full()
+                .min_w(0)
+                .items_baseline()
+                .justify_between()
+                .gap(4)
+                .child(
+                  h_flex()
+                    .min_w(0)
+                    .items_baseline()
+                    .gap(2.5)
+                    .child(
+                      div()
+                        .flex_none()
+                        .font_family(monoFont())
+                        .text_size(7.5)
+                        .font_semibold()
+                        .text_color("#7e8591")
+                        .child("USED"),
+                    )
+                    .child(
+                      div()
+                        .min_w(0)
+                        .truncate()
+                        .font_family(monoFont())
+                        .text_size(10.5)
+                        .font_bold()
+                        .text_color(pal.ink)
+                        .child(tokensText),
+                    ),
+                )
+                .child(
+                  compactionBudget?.hasCustomGate && compactionBudget.compactAtTokens !== null
+                    ? div()
+                        .flex_none()
+                        .font_family(monoFont())
+                        .text_size(9)
+                        .font_bold()
+                        .text_color(withAlpha(t.working, "dd"))
+                        .child(`CMP ${formatCompactTokens(compactionBudget.compactAtTokens)}`)
+                    : div()
+                        .flex_none()
+                        .font_family(monoFont())
+                        .text_size(9.5)
+                        .font_semibold()
+                        .text_color("#939aa6")
+                        .child(`/ ${winText}`),
+                ),
+            )
+            .when(isCompactActive, (el) =>
+              el.child(
                 div()
                   .when(motion.ambient, (b) =>
                     b.loop("opacity", { from: 0.45, to: 1.0, period: 700, easing: "ease-in-out" }),
@@ -630,57 +864,49 @@ export function renderContextHeroGauge(
                       bg: t.working,
                       fg: pal.inkOnPlate,
                       size: 8,
-                      px: 5,
-                      py: 1,
+                      px: 6,
+                      py: 2,
                     }),
                   ),
               ),
-          ),
-        )
-        .when(!isCompactActive && Boolean(freeText), (el) =>
-          el.child(
-            h_flex()
-              .absolute()
-              .top(77)
-              .left(0)
-              .right(0)
-              .justify_center()
-              .child(
-                div()
-                  .px(5)
-                  .py(0.5)
-                  .bg(withAlpha(pal.wellBg, "bb"))
+            )
+            .when(!isCompactActive && Boolean(bottomPlateValue), (el) =>
+              el.child(
+                h_flex()
+                  .w_full()
+                  .h(21)
+                  .items_center()
+                  .justify_between()
+                  .bg("#040406dc")
                   .border_1()
-                  .border_color(withAlpha(headroomColor, "44"))
-                  .font_family(monoFont())
-                  .text_size(9.5)
-                  .font_bold()
-                  .text_color(headroomColor)
-                  .child(freeText),
+                  .border_color(withAlpha(bottomPlateColor, "62"))
+                  .overflow_hidden()
+                  .child(
+                    h_flex()
+                      .h_full()
+                      .items_center()
+                      .gap(4.5)
+                      .child(div().w(2.5).h_full().flex_none().bg(bottomPlateColor))
+                      .child(
+                        div()
+                          .font_family(monoFont())
+                          .text_size(7.5)
+                          .font_semibold()
+                          .text_color(isOverGate ? alertCol : "#8a919e")
+                          .child(bottomPlateLabel),
+                      ),
+                  )
+                  .child(
+                    div()
+                      .pr(6)
+                      .font_family(monoFont())
+                      .text_size(9.5)
+                      .font_bold()
+                      .text_color(bottomPlateColor)
+                      .child(bottomPlateValue),
+                  ),
               ),
-          ),
-        )
-        // Subtle arc-foot scale labels
-        .child(
-          div()
-            .absolute()
-            .bottom(2)
-            .left(20)
-            .font_family(monoFont())
-            .text_size(7.5)
-            .text_color(t.dim)
-            .child("0%"),
-        )
-        .child(
-          div()
-            .absolute()
-            .bottom(2)
-            .right(16)
-            .font_family(monoFont())
-            .text_size(7.5)
-            .text_color(t.dim)
-            .child("100%"),
-        ),
+            ),
         ),
     );
 }
@@ -1149,10 +1375,22 @@ export function renderOscilloscopeVisor({
     .w_full()
     .h(visorH)
     .overflow_hidden()
-    .bg(pal.wellBg)
+    .bg("#07070ad8")
     .border_1()
     .border_color(pal.hairline)
     .tooltip(tipTxt)
+    // Standby calibration crosshair reticle when oscilloscope has no live signal
+    .when(!hasWaveSignal, (el) =>
+      el.child(
+        div()
+          .absolute()
+          .inset_0()
+          .flex()
+          .items_center()
+          .justify_center()
+          .child(renderRegistrationMark(withAlpha(pal.steel, "38"), 7)),
+      ),
+    )
     // Recessed optical CRT glass rim: top inset shadow + bottom highlight
     .child(div().absolute().top(0).left(0).right(0).h(1).bg("#00000088"))
     .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#ffffff12"))

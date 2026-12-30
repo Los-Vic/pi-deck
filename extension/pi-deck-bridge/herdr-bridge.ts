@@ -45,6 +45,8 @@ export interface TelemetryContextInfo {
   percent: number | null;
   estimated: boolean;
   cost: number | null;
+  reserveTokens?: number | null;
+  compactionEnabled?: boolean;
 }
 
 export interface WorkerDetailPayload {
@@ -199,7 +201,6 @@ export type TelemetrySnapshot = MainTelemetrySnapshot | SubagentTelemetrySnapsho
 export type BridgeCommand =
   | { id: string; type: "select_tier"; cmdName: string }
   | { id: string; type: "sync_workers" }
-  | { id: string; type: "set_theme"; theme: string }
   | { id: string; type: "abort_turn" }
   | { id: string; type: "steer_turn"; text: string; deliverAs?: "steer" | "followUp" }
   | { id: string; type: "run_slash"; command: string; args?: string; mode?: "send" | "draft" }
@@ -272,6 +273,75 @@ export function extractBranchCost(entries: readonly SessionEntry[]): number | nu
   return seen ? total : null;
 }
 
+interface CompactionSettingsCache {
+  path: string;
+  mtimeMs: number;
+  raw: Record<string, unknown> | null;
+}
+
+let compactionSettingsCache: CompactionSettingsCache | null = null;
+
+function readCompactionSettings(
+  provider: string,
+  modelId: string,
+): { configured: boolean; enabled: boolean; reserveTokens: number | null } {
+  const settingsPath = path.join(resolveAgentDir(), "settings.json");
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(settingsPath);
+  } catch {
+    compactionSettingsCache = null;
+    return { configured: false, enabled: true, reserveTokens: null };
+  }
+
+  let parsed: Record<string, unknown> | null = null;
+  if (
+    compactionSettingsCache &&
+    compactionSettingsCache.path === settingsPath &&
+    compactionSettingsCache.mtimeMs === stat.mtimeMs
+  ) {
+    parsed = compactionSettingsCache.raw;
+  } else {
+    try {
+      const rawText = fs.readFileSync(settingsPath, "utf8");
+      const json = JSON.parse(rawText.replace(/^\uFEFF/, ""));
+      parsed = json && typeof json === "object" && !Array.isArray(json) ? (json as Record<string, unknown>) : null;
+    } catch {
+      parsed = null;
+    }
+    compactionSettingsCache = { path: settingsPath, mtimeMs: stat.mtimeMs, raw: parsed };
+  }
+
+  const compaction =
+    parsed?.compaction && typeof parsed.compaction === "object" && !Array.isArray(parsed.compaction)
+      ? (parsed.compaction as Record<string, unknown>)
+      : null;
+  if (!compaction) {
+    return { configured: false, enabled: true, reserveTokens: null };
+  }
+  if (compaction.enabled === false) {
+    return { configured: true, enabled: false, reserveTokens: null };
+  }
+
+  const overrides =
+    compaction.modelOverrides &&
+    typeof compaction.modelOverrides === "object" &&
+    !Array.isArray(compaction.modelOverrides)
+      ? (compaction.modelOverrides as Record<string, { reserveTokens?: unknown } | undefined>)
+      : null;
+  const candidates = [
+    provider && modelId ? overrides?.[`${provider}/${modelId}`]?.reserveTokens : undefined,
+    modelId ? overrides?.[modelId]?.reserveTokens : undefined,
+    compaction.reserveTokens,
+  ];
+  for (const val of candidates) {
+    if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+      return { configured: true, enabled: true, reserveTokens: val };
+    }
+  }
+  return { configured: true, enabled: true, reserveTokens: null };
+}
+
 export function buildContextInfo(ctx: ExtensionContext): TelemetryContextInfo {
   let cost: number | null = null;
   try {
@@ -293,6 +363,16 @@ export function buildContextInfo(ctx: ExtensionContext): TelemetryContextInfo {
     ctx.model.contextWindow > 0
       ? ctx.model.contextWindow
       : null;
+
+  const compactionExtras = (() => {
+    if (!ctx.model) return null;
+    const cfg = readCompactionSettings(ctx.model.provider || "", ctx.model.id || "");
+    if (!cfg.configured) return null;
+    return {
+      reserveTokens: cfg.reserveTokens,
+      compactionEnabled: cfg.enabled,
+    };
+  })();
 
   if (usage) {
     const contextWindow =
@@ -317,6 +397,7 @@ export function buildContextInfo(ctx: ExtensionContext): TelemetryContextInfo {
       percent,
       estimated: tokens === null && contextWindow !== null,
       cost,
+      ...(compactionExtras ?? {}),
     };
   }
 
@@ -326,6 +407,7 @@ export function buildContextInfo(ctx: ExtensionContext): TelemetryContextInfo {
     percent: null,
     estimated: modelWindow !== null,
     cost,
+    ...(compactionExtras ?? {}),
   };
 }
 
@@ -685,7 +767,6 @@ export function writeSubagentTouchedSpool(
   writeFileAtomic(filePath, json);
 }
 
-const THEME_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const PROMPT_NAME_PATTERN = /^[a-z0-9][a-z0-9_:-]{0,63}$/i;
 const ROLE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/i;
 const PROMPT_CACHE_TTL_MS = 3000;
@@ -815,12 +896,6 @@ export function parseBridgeCommand(raw: string): BridgeCommand | null {
   }
   if (obj.type === "sync_workers") {
     return { id, type: "sync_workers" };
-  }
-  if (obj.type === "set_theme" && typeof obj.theme === "string") {
-    if (/[\x00-\x1f\x7f]/.test(obj.theme)) return null;
-    const theme = obj.theme.trim();
-    if (!THEME_NAME_PATTERN.test(theme)) return null;
-    return { id, type: "set_theme", theme };
   }
   if (obj.type === "abort_turn") {
     return { id, type: "abort_turn" };
