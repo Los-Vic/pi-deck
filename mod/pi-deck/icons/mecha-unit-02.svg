@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="136" viewBox="0 0 200 136">
+  <!-- Exterior chamfered echo outline (+2.5, +2.5 offset, crisp 1.5px) -->
+  <path d="M 26.5 12.5 L 78.5 12.5 L 96.5 30.5 L 96.5 110.5 L 78.5 128.5 L 26.5 128.5 L 8.5 110.5 L 8.5 30.5 Z"
+        fill="none" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.9" stroke-linejoin="miter"/>
+  <path d="M 108.5 48.5 L 108.5 30.5 L 126.5 12.5 L 178.5 12.5 L 196.5 30.5 L 196.5 47.5 L 134.5 109.5 L 190.5 109.5 L 196.5 115.5 L 196.5 128.5 L 108.5 128.5 L 108.5 115.5 L 114.5 109.5 L 114.5 103.5 L 177.5 39.5 L 177.5 31.5 L 135.5 31.5 L 127.5 39.5 L 127.5 48.5 Z"
+        fill="none" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.9" stroke-linejoin="miter"/>
+
+  <!-- Left Digit 0: Heavy 45-deg chamfered octagonal armor stencil (two diagonal bridge cuts) -->
+  <polygon points="24,10 76,10 83,17 69,31 67,29 33,29 25,37 25,99 27,101 13,115 6,108 6,28"
+           fill="currentColor" fill-opacity="0.65"/>
+  <polygon points="87,21 94,28 94,108 76,126 24,126 17,119 31,105 33,107 67,107 75,99 75,37 73,35"
+           fill="currentColor" fill-opacity="0.65"/>
+
+  <!-- Right Digit 2: Chamfered top bar + 45-deg diagonal spine + chamfered base bar -->
+  <polygon points="106,46 106,28 124,10 176,10 182,16 169,29 133,29 125,37 125,46"
+           fill="currentColor" fill-opacity="0.65"/>
+  <polygon points="187,21 194,28 194,45 138,101 111,101 175,37 175,33"
+           fill="currentColor" fill-opacity="0.65"/>
+  <polygon points="112,107 188,107 194,113 194,126 106,126 106,113"
+           fill="currentColor" fill-opacity="0.65"/>
+
+  <!-- Tactical Decal Details: Top-right mini chevrons -->
+  <polygon points="154,1.5 158,1.5 161,4 158,6.5 154,6.5 157,4" fill="currentColor" fill-opacity="0.8"/>
+  <polygon points="163,1.5 167,1.5 170,4 167,6.5 163,6.5 166,4" fill="currentColor" fill-opacity="0.8"/>
+  <polygon points="172,1.5 176,1.5 179,4 176,6.5 172,6.5 175,4" fill="currentColor" fill-opacity="0.8"/>
+  <line x1="106" y1="4" x2="148" y2="4" stroke="currentColor" stroke-width="1" stroke-opacity="0.8"/>
+
+  <!-- Tactical Decal Details: Bottom-left horizontal precision barcode ticks -->
+  <rect x="6" y="130" width="8" height="4" fill="currentColor" fill-opacity="0.8"/>
+  <rect x="17" y="130" width="2" height="4" fill="currentColor" fill-opacity="0.8"/>
+  <rect x="21" y="130" width="4" height="4" fill="currentColor" fill-opacity="0.8"/>
+  <rect x="28" y="130" width="1.5" height="4" fill="currentColor" fill-opacity="0.8"/>
+  <rect x="32" y="130" width="6" height="4" fill="currentColor" fill-opacity="0.8"/>
+  <rect x="40" y="130" width="2" height="4" fill="currentColor" fill-opacity="0.8"/>
+  <rect x="45" y="130" width="9" height="4" fill="currentColor" fill-opacity="0.8"/>
+  <rect x="57" y="130" width="2" height="4" fill="currentColor" fill-opacity="0.8"/>
+  <line x1="63" y1="132" x2="94" y2="132" stroke="currentColor" stroke-width="1" stroke-opacity="0.8"/>
+</svg>

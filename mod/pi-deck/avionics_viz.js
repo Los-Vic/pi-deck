@@ -1,11 +1,12 @@
 import { div, svg, PathBuilder, Background } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import {
   withAlpha,
   monoFont,
   displayFont,
   deckPalette,
   buildStrokePath,
+  getCachedLinearGradient,
   renderGradientOverlay,
   renderOpticalGlow,
   renderInvertedPlate,
@@ -171,6 +172,517 @@ function buildAvionicsValuePaths(w, h, cx, cy, arcR, startDeg, totalSweep, pctKe
       tipPath: tipPts.length >= 2 ? buildStrokePath(tipPts, 1.75, false) : null,
     };
   });
+}
+
+function buildHeroGaugeTrackPaths(w, h, cx, cy, arcR, innerR, startDeg, totalSweep) {
+  const key = `hg-track:${w}x${h}:${cx},${cy}:${arcR}:${innerR}:${startDeg}:${totalSweep}`;
+  return getCachedArcEntry(key, () => {
+    const trackPts = toPctPoints(
+      sampleArcPoints({ cx, cy, radius: arcR, startDeg, sweepDeg: totalSweep, steps: 44 }),
+      w,
+      h,
+    );
+    const innerPts = toPctPoints(
+      sampleArcPoints({ cx, cy, radius: innerR, startDeg, sweepDeg: totalSweep, steps: 36 }),
+      w,
+      h,
+    );
+    const tickInR = arcR + 3.5;
+    const tickOutR = arcR + 8;
+    const ticks = [0, 0.25, 0.5, 0.75, 0.9, 1].map((frac) => {
+      const rad = ((startDeg + totalSweep * frac) * Math.PI) / 180;
+      const pts = toPctPoints(
+        [
+          [cx + Math.cos(rad) * tickInR, cy + Math.sin(rad) * tickInR],
+          [cx + Math.cos(rad) * tickOutR, cy + Math.sin(rad) * tickOutR],
+        ],
+        w,
+        h,
+      );
+      return {
+        frac,
+        path: pts.length >= 2 ? buildStrokePath(pts, frac === 0.75 || frac === 0.9 ? 1.5 : 1.2, false) : null,
+      };
+    });
+    return {
+      trackPath: trackPts.length >= 2 ? buildStrokePath(trackPts, 4.5, false) : null,
+      innerPath: innerPts.length >= 2 ? buildStrokePath(innerPts, 1.5, false) : null,
+      ticks,
+    };
+  });
+}
+
+function buildHeroGaugeValuePaths(w, h, cx, cy, arcR, innerR, startDeg, totalSweep, pctKey) {
+  const key = `hg-val:${w}x${h}:${cx},${cy}:${arcR}:${innerR}:${startDeg}:${totalSweep}:${pctKey}`;
+  return getCachedArcEntry(key, () => {
+    const clampedPct = pctKey / 100;
+    const valSweep = Math.max(2.5, (clampedPct / 100) * totalSweep);
+    const valPts = toPctPoints(
+      sampleArcPoints({ cx, cy, radius: arcR, startDeg, sweepDeg: valSweep, steps: 40 }),
+      w,
+      h,
+    );
+    const innerValPts = toPctPoints(
+      sampleArcPoints({ cx, cy, radius: innerR, startDeg, sweepDeg: valSweep, steps: 32 }),
+      w,
+      h,
+    );
+    const tipRad = ((startDeg + valSweep) * Math.PI) / 180;
+    return {
+      valPath: valPts.length >= 2 ? buildStrokePath(valPts, 4.5, false) : null,
+      innerValPath: innerValPts.length >= 2 ? buildStrokePath(innerValPts, 1.5, false) : null,
+      tipX: cx + Math.cos(tipRad) * arcR,
+      tipY: cy + Math.sin(tipRad) * arcR,
+    };
+  });
+}
+
+export function renderContextHeroGauge(
+  {
+    pct,
+    tokensText = "—",
+    winText = "—",
+    freeText = "",
+    statusLabel = null,
+    color,
+    secondaryColor,
+    isWorking = false,
+    t,
+    ts = DECK_TYPE_SCALE,
+    mp = null,
+  },
+  extras = {},
+) {
+  const canPaint = Boolean(globalThis.window?.paint_path);
+  const pal = deckPalette(t);
+  const motion = mp ?? motionPolicy("full");
+  const w = 192;
+  const h = 112;
+  const cx = 96;
+  const cy = 64;
+  const startDeg = 160;
+  const endDeg = 380;
+  const totalSweep = endDeg - startDeg;
+  const arcR = 56;
+  const innerR = 48;
+
+  const hasPct = typeof pct === "number" && Number.isFinite(pct);
+  const clampedPct = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
+  const hasValue = hasPct && clampedPct > 0;
+  const pctKey = hasValue ? Math.round(clampedPct * 100) : 0;
+
+  const compaction = extras?.compaction ?? null;
+  const nowTs =
+    typeof extras?.now === "number" && Number.isFinite(extras.now) ? extras.now : Date.now();
+  const isCompactActive = Boolean(compaction?.active);
+  const recentlyCompacted =
+    !isCompactActive &&
+    typeof compaction?.lastCompactedAt === "number" &&
+    Number.isFinite(compaction.lastCompactedAt) &&
+    nowTs >= compaction.lastCompactedAt &&
+    nowTs - compaction.lastCompactedAt <= 2800;
+  const isCompactState = isCompactActive || recentlyCompacted;
+
+  const alertCol = t.blocked || t.ansi1;
+  const resolvedStatus = isCompactActive
+    ? "COMPACTING"
+    : statusLabel ||
+      (!hasPct
+        ? "STANDBY"
+        : clampedPct >= 90
+          ? "CRITICAL"
+          : clampedPct >= 75
+            ? "ELEVATED"
+            : "NOMINAL");
+  const statusColor =
+    resolvedStatus === "CRITICAL"
+      ? alertCol
+      : resolvedStatus === "ELEVATED"
+        ? t.working
+        : resolvedStatus === "STANDBY"
+          ? t.dim
+          : pal.cool;
+
+  const activeColor = isCompactActive ? t.working : color || pal.cool;
+  const activeSecondary = isCompactActive
+    ? t.working
+    : secondaryColor || activeColor;
+  const heroPctColor = !hasPct
+    ? t.dim
+    : clampedPct >= 90
+      ? alertCol
+      : clampedPct >= 75
+        ? t.working
+        : pal.ink;
+  const headroomColor = !hasPct
+    ? t.dim
+    : clampedPct >= 90
+      ? alertCol
+      : clampedPct >= 75
+        ? t.working
+        : pal.cool;
+
+  const { trackPath, innerPath, ticks } = canPaint
+    ? buildHeroGaugeTrackPaths(w, h, cx, cy, arcR, innerR, startDeg, totalSweep)
+    : { trackPath: null, innerPath: null, ticks: [] };
+  const { valPath, innerValPath, tipX, tipY } =
+    canPaint && hasValue
+      ? buildHeroGaugeValuePaths(w, h, cx, cy, arcR, innerR, startDeg, totalSweep, pctKey)
+      : { valPath: null, innerValPath: null, tipX: null, tipY: null };
+
+  const tickTint = (frac) => {
+    if (frac === 0.75) return withAlpha(t.working, "cc");
+    if (frac === 0.9) return withAlpha(alertCol, "dd");
+    return withAlpha(t.muted, "77");
+  };
+
+  let arcBg = activeColor;
+  if (canPaint && Background?.linear_gradient) {
+    arcBg = getCachedLinearGradient(135, activeColor, activeSecondary, "oklab");
+  }
+
+  return v_flex()
+    .relative()
+    .w_full()
+    .items_center()
+    .pb(2)
+    // Top HUD Header Bar
+    .child(
+      h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(6)
+        .child(
+          h_flex()
+            .items_center()
+            .gap(4)
+            .child(
+              div()
+                .font_family(monoFont())
+                .text_size(8.5)
+                .font_bold()
+                .text_color(t.muted)
+                .child("CONTEXT"),
+            )
+            .when(isWorking, (el) =>
+              el.child(
+                div()
+                  .size(4)
+                  .rounded_full()
+                  .bg(t.working)
+                  .when(motion.ambient, (d) =>
+                    d.loop("opacity", { from: 0.25, to: 1.0, period: 900, easing: "ease-in-out" }),
+                  ),
+              ),
+            ),
+        )
+        .child(
+          isCompactActive
+            ? div()
+                .when(motion.ambient, (b) =>
+                  b.loop("opacity", { from: 0.45, to: 1.0, period: 760, easing: "ease-in-out" }),
+                )
+                .child(
+                  renderInvertedPlate({
+                    label: "COMPACTING",
+                    bg: t.working,
+                    fg: pal.inkOnPlate,
+                    size: 7.5,
+                    px: 4,
+                    py: 0.5,
+                  }),
+                )
+            : div()
+                .font_family(monoFont())
+                .text_size(8.5)
+                .font_bold()
+                .text_color(statusColor)
+                .child(resolvedStatus),
+        ),
+    )
+    // Optical Targeting Stage wrapping the centered 192×112 dial
+    .child(
+      div()
+        .relative()
+        .w_full()
+        .h(h)
+        .flex()
+        .items_center()
+        .justify_center()
+        // 4-Corner EVA/NERV Mecha Targeting Brackets (⌜ ⌝ ⌞ ⌟)
+        .child(
+          div()
+            .absolute()
+            .top(2)
+            .left(0)
+            .size(8)
+            .border_t(1.2)
+            .border_l(1.2)
+            .border_color(withAlpha(activeColor, isWorking ? "aa" : "66")),
+        )
+        .child(
+          div()
+            .absolute()
+            .top(2)
+            .right(0)
+            .size(8)
+            .border_t(1.2)
+            .border_r(1.2)
+            .border_color(withAlpha(activeColor, isWorking ? "aa" : "66")),
+        )
+        .child(
+          div()
+            .absolute()
+            .bottom(2)
+            .left(0)
+            .size(8)
+            .border_b(1.2)
+            .border_l(1.2)
+            .border_color(withAlpha(activeColor, isWorking ? "aa" : "66")),
+        )
+        .child(
+          div()
+            .absolute()
+            .bottom(2)
+            .right(0)
+            .size(8)
+            .border_b(1.2)
+            .border_r(1.2)
+            .border_color(withAlpha(activeColor, isWorking ? "aa" : "66")),
+        )
+        // Left & Right Mid-Axis Vernier Reticle Pips
+        .child(
+          h_flex()
+            .absolute()
+            .top(55)
+            .left(0)
+            .items_center()
+            .gap(2)
+            .child(div().w(5).h(1).bg(withAlpha(t.muted, "77")))
+            .child(div().size(2).bg(activeColor)),
+        )
+        .child(
+          h_flex()
+            .absolute()
+            .top(55)
+            .right(0)
+            .items_center()
+            .gap(2)
+            .child(div().size(2).bg(activeColor))
+            .child(div().w(5).h(1).bg(withAlpha(t.muted, "77"))),
+        )
+        // Centered Precision Wide Arc Dial
+        .child(
+          div()
+            .relative()
+            .w(w)
+            .h(h)
+            .flex_none()
+        // Centered optical radial glow behind the dial
+        .child(
+          renderOpticalGlow(t, {
+            tone: isCompactState ? "cool" : clampedPct >= 90 ? "alert" : "accent",
+            opacity: isWorking ? 0.22 : 0.08,
+            size: 112,
+            left: cx - 56,
+            top: cy - 56,
+            pulse: (isWorking || isCompactState) && motion.ambient,
+            period: isCompactState ? 1100 : 2400,
+          }),
+        )
+        // Outer recessed track
+        .when(Boolean(trackPath), (el) =>
+          el.child(
+            globalThis.window
+              .paint_path(trackPath, withAlpha(t.border, "55"))
+              .absolute()
+              .inset_0(),
+          ),
+        )
+        // Inner concentric track
+        .when(Boolean(innerPath), (el) =>
+          el.child(
+            globalThis.window
+              .paint_path(innerPath, withAlpha(t.border, "35"))
+              .absolute()
+              .inset_0(),
+          ),
+        )
+        // Precision vector tick marks
+        .children(
+          ticks
+            .filter((tk) => Boolean(tk.path))
+            .map((tk) =>
+              globalThis.window
+                .paint_path(tk.path, tickTint(tk.frac))
+                .absolute()
+                .inset_0(),
+            ),
+        )
+        // Active outer fill arc
+        .when(Boolean(valPath), (el) =>
+          el.child(globalThis.window.paint_path(valPath, arcBg).absolute().inset_0()),
+        )
+        // Active inner harmonic arc
+        .when(Boolean(innerValPath), (el) =>
+          el.child(
+            globalThis.window
+              .paint_path(innerValPath, withAlpha(activeSecondary, "99"))
+              .absolute()
+              .inset_0()
+              .when(isCompactState && motion.ambient, (g) =>
+                g.loop("opacity", { from: 0.35, to: 1.0, period: 820, easing: "ease-in-out" }),
+              ),
+          ),
+        )
+        // Graceful fallback ring when paint_path is unavailable
+        .when(!canPaint, (el) =>
+          el.child(
+            div()
+              .absolute()
+              .left(cx - arcR)
+              .top(cy - arcR)
+              .size(arcR * 2)
+              .rounded_full()
+              .border(4.5)
+              .border_color(hasValue ? activeColor : withAlpha(t.border, "55")),
+          ),
+        )
+        // Glowing endpoint reticle dot at active fill tip
+        .when(hasValue && tipX !== null && tipY !== null, (el) =>
+          el.child(
+            div()
+              .absolute()
+              .left(tipX - 5)
+              .top(tipY - 5)
+              .size(10)
+              .flex()
+              .items_center()
+              .justify_center()
+              .child(
+                div()
+                  .absolute()
+                  .inset_0()
+                  .rounded_full()
+                  .bg(withAlpha(activeColor, "55"))
+                  .when(isWorking && motion.ambient, (h) =>
+                    h.loop("opacity", { from: 0.25, to: 1.0, period: 1000, easing: "ease-in-out" }),
+                  ),
+              )
+              .child(div().size(4.5).rounded_full().bg("#ffffff")),
+          ),
+        )
+        // Hero Percentage inside wide arc cavity
+        .child(
+          h_flex()
+            .absolute()
+            .top(26)
+            .left(0)
+            .right(0)
+            .justify_center()
+            .child(
+              div()
+                .font_family(displayFont())
+                .text_size(29)
+                .line_height(0.95)
+                .font_weight(800)
+                .text_color(heroPctColor)
+                .child(hasPct ? `${Math.round(clampedPct)}%` : "—"),
+            ),
+        )
+        // Used / Window readout
+        .child(
+          h_flex()
+            .absolute()
+            .top(59)
+            .left(0)
+            .right(0)
+            .justify_center()
+            .child(
+              h_flex()
+                .items_center()
+                .gap(2)
+                .font_family(monoFont())
+                .text_size(10.5)
+                .font_semibold()
+                .child(div().text_color(pal.ink).child(tokensText))
+                .child(div().text_color(t.dim).child(`/ ${winText}`)),
+            ),
+        )
+        // Free Headroom / Compaction Readout
+        .when(isCompactActive, (el) =>
+          el.child(
+            h_flex()
+              .absolute()
+              .top(77)
+              .left(0)
+              .right(0)
+              .justify_center()
+              .child(
+                div()
+                  .when(motion.ambient, (b) =>
+                    b.loop("opacity", { from: 0.45, to: 1.0, period: 700, easing: "ease-in-out" }),
+                  )
+                  .child(
+                    renderInvertedPlate({
+                      label: "COMPACTING",
+                      bg: t.working,
+                      fg: pal.inkOnPlate,
+                      size: 8,
+                      px: 5,
+                      py: 1,
+                    }),
+                  ),
+              ),
+          ),
+        )
+        .when(!isCompactActive && Boolean(freeText), (el) =>
+          el.child(
+            h_flex()
+              .absolute()
+              .top(77)
+              .left(0)
+              .right(0)
+              .justify_center()
+              .child(
+                div()
+                  .px(5)
+                  .py(0.5)
+                  .bg(withAlpha(pal.wellBg, "bb"))
+                  .border_1()
+                  .border_color(withAlpha(headroomColor, "44"))
+                  .font_family(monoFont())
+                  .text_size(9.5)
+                  .font_bold()
+                  .text_color(headroomColor)
+                  .child(freeText),
+              ),
+          ),
+        )
+        // Subtle arc-foot scale labels
+        .child(
+          div()
+            .absolute()
+            .bottom(2)
+            .left(20)
+            .font_family(monoFont())
+            .text_size(7.5)
+            .text_color(t.dim)
+            .child("0%"),
+        )
+        .child(
+          div()
+            .absolute()
+            .bottom(2)
+            .right(16)
+            .font_family(monoFont())
+            .text_size(7.5)
+            .text_color(t.dim)
+            .child("100%"),
+        ),
+        ),
+    );
 }
 
 export function renderAvionicsGauge(
@@ -525,11 +1037,11 @@ export function renderOscilloscopeVisor({
   let lastCoord = null;
   const stemEls = [];
 
-  const visorH = 56;
+  const visorH = 42;
   if (canPaint && primaryPts.length >= 2) {
     const coords = primaryPts.map((v, i) => [
       (i / (primaryPts.length - 1)) * 100,
-      91 - v * 58,
+      92 - v * 52,
     ]);
     lastCoord = coords[coords.length - 1];
 
@@ -545,14 +1057,14 @@ export function renderOscilloscopeVisor({
     if (secondaryPts.length >= 2) {
       const secCoords = secondaryPts.map((v, i) => [
         (i / (secondaryPts.length - 1)) * 100,
-        91 - v * 52,
+        92 - v * 46,
       ]);
       harmonicStroke = appendBezierWave(PathBuilder.stroke(1.2), secCoords).build();
     }
 
     let gridPb = PathBuilder.stroke(1.0);
     if (typeof gridPb.dash_array === "function") gridPb = gridPb.dash_array([3, 4]);
-    midGridStroke = gridPb.move_to("0%", "62%").line_to("100%", "62%").build();
+    midGridStroke = gridPb.move_to("0%", "66%").line_to("100%", "66%").build();
 
     // Discrete vertical spectrum stems under the Bezier wave
     if (hasWaveSignal) {
@@ -615,8 +1127,8 @@ export function renderOscilloscopeVisor({
               : "Spectrum & throughput visor (standby)";
 
   const playheadTop = lastCoord
-    ? Math.max(6, Math.min(visorH - 9, Math.round((lastCoord[1] / 100) * visorH)))
-    : 34;
+    ? Math.max(12, Math.min(visorH - 7, Math.round((lastCoord[1] / 100) * visorH)))
+    : Math.round(visorH * 0.66);
 
   // Constrain scanner sweep inside recessed CRT glass well
   const innerTrackW = Math.max(40, safeVisorW - 2);

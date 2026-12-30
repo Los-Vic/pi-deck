@@ -38,12 +38,11 @@ import {
   toLayoutPx,
   renderGradientOverlay,
   renderGrainOverlay,
-  renderOpticalGlow,
   renderInvertedPlate,
-  renderRegistrationMark,
   renderSlashOverlay,
   renderChamferFrame,
-  renderGlassCockpitFrame,
+  renderCarbonCockpitFrame,
+  renderHazardChevronStrip,
   renderBottomChamferTrough,
   renderTopChamferTab,
   renderDashedBusLine,
@@ -138,7 +137,7 @@ import {
   statusBadgeColor,
   contextBarColor,
   renderScannerLaser,
-  renderAvionicsGauge,
+  renderContextHeroGauge,
   renderOscilloscopeVisor,
   renderTurnPhaseSpectrum,
   renderDiffStatBar,
@@ -2511,10 +2510,10 @@ export default class PiDeck extends View {
       : false;
     const cardCutY =
       hasHarnessWing && harnessWingOpen && liveWorkers.length > 0
-        ? 1.8
+        ? 1.6
         : hasHarnessWing && harnessWingOpen
-          ? 2.6
-          : 4.2;
+          ? 2.2
+          : 3.4;
     const modelName = tel.model?.id || "No model";
     const providerName = tel.model?.provider || "";
     const isCustomModel = Boolean(tel.tierBar?.isCustomModel);
@@ -2563,7 +2562,6 @@ export default class PiDeck extends View {
     const hasPromptBar = Array.isArray(tel.promptBar) && tel.promptBar.length > 0;
     const hasHardwareDeck = tierItems.length > 0 || hasPromptBar;
     const isWorking = tel.status === "working";
-    const primaryGlow = isWorking ? t.working : t.accent;
     const pathTail = formatPathTail(tel.cwd, 2);
     const freshness = computeTelemetryFreshness(tel.updatedAt, tel.status, now);
 
@@ -2640,21 +2638,18 @@ export default class PiDeck extends View {
       : 0;
     const phaseMeta = cockpitPhaseMeta(cockpit, isWorking, liveWorkingSubs);
     const ambientKind = computePhaseAmbientKind(phaseMeta?.key, isWorking, pct);
-    const ambientColor =
-      ambientKind === "danger"
-        ? t.ansi1
-        : ambientKind === "blocked"
-          ? t.blocked
-          : ambientKind === "tool"
-            ? t.working
-            : ambientKind === "streaming"
-              ? t.accent
-              : ambientKind === "thinking"
-                ? t.ansi6 || t.accent
-                : null;
     const activeToolFrames = phaseFramesSpec(phaseMeta?.key || "tool");
 
     const isCompacting = Boolean(cockpit?.compaction?.active);
+    const contextStatusLabel = isCompacting
+      ? "COMPACTING"
+      : pct === null
+        ? "STANDBY"
+        : pct >= 90
+          ? "CRITICAL"
+          : pct >= 75
+            ? "ELEVATED"
+            : "NOMINAL";
     const freeShortText =
       typeof tel.context?.tokens === "number" &&
       Number.isFinite(tel.context.tokens) &&
@@ -2686,6 +2681,18 @@ export default class PiDeck extends View {
       ? Math.max(0, Math.min(100 - mainCostPct, (costRollup.subCost / costRollup.totalCost) * 100))
       : 0;
 
+    const deckVariant = resolveDeckThemeVariant(t);
+    const unitDecalPath =
+      deckVariant === "amethyst"
+        ? "mods/pi-deck/icons/mecha-unit-01.svg"
+        : "mods/pi-deck/icons/mecha-unit-02.svg";
+    const unitDecalColor =
+      darkState.mode === "alert"
+        ? t.blocked
+        : isWorking
+          ? t.working
+          : t.accent;
+
     return div()
       .id("deck-cockpit-card")
       .on_size_change((sz, cx) => {
@@ -2701,11 +2708,11 @@ export default class PiDeck extends View {
       .overflow_hidden()
       .shadow_xl()
       .child(
-        renderGlassCockpitFrame({
+        renderCarbonCockpitFrame({
           cutX: 4.5,
           cutY: cardCutY,
-          fillFrom: isWorking ? withAlpha(t.raised, "f0") : pal.glassFrom,
-          fillTo: pal.glassTo,
+          fillFrom: pal.carbonFrom,
+          fillTo: pal.carbonTo,
           borderCol:
             darkState.mode === "alert"
               ? withAlpha(t.blocked, "99")
@@ -2729,48 +2736,46 @@ export default class PiDeck extends View {
             ambientKind === "danger" || ambientKind === "blocked" || pendingAsk
               ? withAlpha(t.ansi1, "14")
               : null,
-          topWashCol: ambientColor
-            ? withAlpha(ambientColor, ambientKind === "danger" ? "20" : "18")
-            : withAlpha(t.accent, "12"),
-          topWashStop: 0.30,
-          isWorking,
-          isAlert: darkState.mode === "alert",
+          topWashCol: null,
         }),
       )
-      .child(renderGrainOverlay(0.28))
+      // Giant edge-bleed stenciled mecha unit decal (cropped cleanly by #deck-cockpit-card overflow_hidden)
+      .child(
+        svg(unitDecalPath)
+          .absolute()
+          .right(-14)
+          .top(138)
+          .w(196)
+          .h(134)
+          .text_color(unitDecalColor)
+          .opacity(0.24),
+      )
+      // Upper-right NERV armor-lock hazard strip (tucked cleanly inside pt(11) top margin)
       .child(
         div()
           .absolute()
-          .top(5)
-          .left(5)
-          .child(renderRegistrationMark(withAlpha(pal.steel, "50"), 5)),
-      )
-      // Cropped edge-bleed reticle watermark (bottom-left only; no numeral behind header badges)
-      .child(
-        svg("mods/pi-deck/icons/reticle-watermark.svg")
-          .absolute()
-          .left(-28)
-          .bottom(-24)
-          .size(148)
-          .text_color(isWorking ? t.accent : pal.steel)
-          .opacity(isWorking ? 0.085 : 0.042),
-      )
-      .child(
-        renderOpticalGlow(t, {
-          tone: darkState.mode === "alert" ? "alert" : isCompacting ? "cool" : "accent",
-          opacity: isWorking ? 0.38 : 0.18,
-          size: 196,
-          left: -44,
-          top: 10,
-          pulse: isWorking && mp.ambient,
-          period: 2800,
-        }),
+          .top(2.5)
+          .right(22)
+          .child(
+            renderHazardChevronStrip({
+              width: 32,
+              height: 3,
+              col: withAlpha(
+                darkState.mode === "alert"
+                  ? t.blocked
+                  : isWorking
+                    ? t.working
+                    : t.accent,
+                "cc",
+              ),
+            }),
+          ),
       )
       // Top 30fps GPU sweeping laser scanner while working (clipped strictly to top straight edge)
       .when(isWorking && mp.ambient, (el) =>
         el.child(renderScannerLaser(t.working, this.cockpitWidth ?? 240, 68, 2100, 4.5, mp.ambient)),
       )
-      // Main cockpit payload: Upper Smoked Glass Viewport + Middle Embedded HARNESS Wing + Lower Matte Anodized Switch Deck
+      // Main cockpit payload: Upper Dry Carbon Viewport + Middle Embedded HARNESS Wing + Lower Matte Anodized Switch Deck
       .child(
         v_flex()
           .relative()
@@ -2785,7 +2790,7 @@ export default class PiDeck extends View {
               .pl(12)
               .pr(10)
               .pt(11)
-              .pb(10)
+              .pb(13)
               .gap(9)
           // Row 1: Camera-Lens Model Identity + Subtle Anodized Thinking Badge
           .child(
@@ -2934,56 +2939,270 @@ export default class PiDeck extends View {
                 ),
             ),
           )
-          // Row 2: Expanded 102x98 Orbital Reactor Core + Stratified 4-Metric Flight Telemetry
+          // Row 2: Full-Width Centered Primary Context HUD Dial
           .child(
-            h_flex()
+            div()
               .w_full()
-              .gap(9)
-              .items_center()
-              .child(
-                div()
-                  .w(102)
-                  .flex_none()
-                  .tooltip(
-                    `Context ${tel.context?.estimated ? "~" : ""}${tokensText} / ${winText}${
-                      remainingText ? ` (${remainingText})` : ""
-                    }`,
-                  )
-                  .child(
-                    renderAvionicsGauge(
-                      {
-                        pct,
-                        tokensText: `${tel.context?.estimated ? "~" : ""}${tokensText}`,
-                        winText,
-                        freeText: freeShortText,
-                        color: barCol,
-                        secondaryColor: arcSecondaryCol,
-                        isWorking,
-                        t,
-                        ts,
-                        mp,
-                      },
-                      { compaction: cockpit?.compaction, now },
-                    ),
-                  ),
+              .tooltip(
+                `Context ${tel.context?.estimated ? "~" : ""}${tokensText} / ${winText}${
+                  remainingText ? ` (${remainingText})` : ""
+                }`,
               )
               .child(
-                v_flex()
-                  .flex_1()
-                  .min_w(0)
-                  // Top Velocity Deck: Hero Throughput + Inline TTFT Latency
+                renderContextHeroGauge(
+                  {
+                    pct,
+                    tokensText: `${tel.context?.estimated ? "~" : ""}${tokensText}`,
+                    winText,
+                    freeText: freeShortText,
+                    statusLabel: contextStatusLabel,
+                    color: barCol,
+                    secondaryColor: arcSecondaryCol,
+                    isWorking,
+                    t,
+                    ts,
+                    mp,
+                  },
+                  { compaction: cockpit?.compaction, now },
+                ),
+              ),
+          )
+          // Row 3: 2x2 Equal-Weight Telemetry Matrix (BURN | CACHE / THRPT | TTFT)
+          .child(
+            v_flex()
+              .w_full()
+              .border_t(1)
+              .border_color(pal.hairlineSoft)
+              .pt(7)
+              .gap(6)
+              // Row A: BURN | CACHE
+              .child(
+                h_flex()
+                  .w_full()
+                  .items_stretch()
+                  // Left: BURN clickable Cost Ledger + 24H cross-session rollup
                   .child(
                     v_flex()
-                      .w_full()
-                      .pb(6)
-                      .gap(2)
-                      .border_b(1)
-                      .border_color(pal.hairlineSoft)
+                      .id("deck-burn-ledger")
+                      .flex_1()
+                      .min_w(0)
+                      .pr(7)
+                      .gap(1.5)
+                      .cursor_pointer()
+                      .hover((s) => s.bg(withAlpha(t.foreground, "0a")))
+                      .tooltip(
+                        [
+                          costTooltip || "Session cost",
+                          ledger24hText ? `24h total burn: ${ledger24hText}` : null,
+                          "Click to open Cost Ledger",
+                        ]
+                          .filter(Boolean)
+                          .join(" · "),
+                      )
+                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                      .on_click(() => this.openLedgerModal())
+                      .child(
+                        h_flex()
+                          .w_full()
+                          .min_w(0)
+                          .items_center()
+                          .justify_between()
+                          .gap(3)
+                          .child(
+                            div()
+                              .flex_none()
+                              .font_family(monoFont())
+                              .text_size(8.5)
+                              .font_semibold()
+                              .text_color(t.muted)
+                              .child("BURN"),
+                          )
+                          .when(Boolean(ledger24hText), (el) =>
+                            el.child(
+                              div()
+                                .min_w(0)
+                                .truncate()
+                                .font_family(monoFont())
+                                .text_size(8)
+                                .text_color(t.dim)
+                                .child(`24H ${ledger24hText}`),
+                            ),
+                          ),
+                      )
+                      .child(
+                        h_flex()
+                          .min_w(0)
+                          .items_baseline()
+                          .gap(1)
+                          .child(
+                            div()
+                              .font_family(displayFont())
+                              .text_size(14.5)
+                              .line_height(1.05)
+                              .font_weight(700)
+                              .text_color(totalCostText ? pal.ink : t.dim)
+                              .child(costInt),
+                          )
+                          .when(Boolean(costDec), (el) =>
+                            el.child(
+                              div()
+                                .font_family(monoFont())
+                                .text_size(10)
+                                .line_height(1.05)
+                                .text_color(t.muted)
+                                .child(costDec),
+                            ),
+                          )
+                          .when(Boolean(subCostText), (el) =>
+                            el.child(
+                              div()
+                                .ml(1.5)
+                                .font_family(monoFont())
+                                .text_size(8.5)
+                                .font_bold()
+                                .text_color(t.accent)
+                                .child("Σ"),
+                            ),
+                          ),
+                      )
+                      .when(hasSubCostBar, (el) =>
+                        el.child(
+                          h_flex()
+                            .w_full()
+                            .h(2)
+                            .mt(0.5)
+                            .bg(withAlpha(t.background, "cc"))
+                            .overflow_hidden()
+                            .gap(1)
+                            .tooltip(costTooltip)
+                            .when(mainCostPct > 0, (b) =>
+                              b.child(
+                                div()
+                                  .id("deck-cost-bar-main")
+                                  .h_full()
+                                  .w(`${Math.max(2, mainCostPct).toFixed(1)}%`)
+                                  .bg(t.accent)
+                                  .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
+                                  .when(!mp.spring && mp.transitions, (s) =>
+                                    s.transition("width", { duration: 240, easing: "ease-out" }),
+                                  ),
+                              ),
+                            )
+                            .when(subCostPct > 0, (b) =>
+                              b.child(
+                                div()
+                                  .id("deck-cost-bar-sub")
+                                  .h_full()
+                                  .w(`${Math.max(2, subCostPct).toFixed(1)}%`)
+                                  .bg(pal.cool)
+                                  .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
+                                  .when(!mp.spring && mp.transitions, (s) =>
+                                    s.transition("width", { duration: 240, easing: "ease-out" }),
+                                  ),
+                              ),
+                            ),
+                        ),
+                      )
+                      .when(!hasSubCostBar && (costRollup.totalCost ?? 0) > 0, (el) =>
+                        el.child(
+                          div()
+                            .w_full()
+                            .h(2)
+                            .mt(0.5)
+                            .bg(withAlpha(t.accent, "44")),
+                        ),
+                      ),
+                  )
+                  .child(div().w(1).flex_none().bg(pal.hairlineSoft))
+                  // Right: CACHE (% + AVG + cool laser bar)
+                  .child(
+                    v_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .pl(7)
+                      .gap(1.5)
+                      .tooltip(cacheTooltip)
+                      .child(
+                        h_flex()
+                          .w_full()
+                          .min_w(0)
+                          .items_center()
+                          .justify_between()
+                          .gap(3)
+                          .child(
+                            div()
+                              .flex_none()
+                              .font_family(monoFont())
+                              .text_size(8.5)
+                              .font_semibold()
+                              .text_color(t.muted)
+                              .child("CACHE"),
+                          )
+                          .when(Boolean(cacheSub), (el) =>
+                            el.child(
+                              div()
+                                .min_w(0)
+                                .truncate()
+                                .font_family(monoFont())
+                                .text_size(8)
+                                .text_color(t.dim)
+                                .child(`AVG ${cacheSub}`),
+                            ),
+                          ),
+                      )
+                      .child(
+                        div()
+                          .font_family(displayFont())
+                          .text_size(14.5)
+                          .line_height(1.05)
+                          .font_weight(700)
+                          .text_color(cachePct !== null ? pal.ink : t.dim)
+                          .child(`${cacheParts.num}${cacheParts.unit}`),
+                      )
+                      .child(
+                        div()
+                          .w_full()
+                          .h(2)
+                          .mt(0.5)
+                          .bg(withAlpha(t.border, "48"))
+                          .overflow_hidden()
+                          .when(cacheFill > 0, (b) =>
+                            b.child(
+                              div()
+                                .id("deck-hud-bar-CACHE")
+                                .h_full()
+                                .w(`${cacheFill.toFixed(0)}%`)
+                                .bg(cacheBarCol)
+                                .when(mp.spring, (el) =>
+                                  el.spring("width", { response: 320, damping: 0.85 }),
+                                )
+                                .when(!mp.spring && mp.transitions, (el) =>
+                                  el.transition("width", { duration: 240, easing: "ease-out" }),
+                                ),
+                            ),
+                          ),
+                      ),
+                  ),
+              )
+              // Middle Hairline
+              .child(div().w_full().h(1).bg(pal.hairlineSoft))
+              // Row B: THRPT (secondary peer) | TTFT
+              .child(
+                h_flex()
+                  .w_full()
+                  .items_stretch()
+                  // Left: THRPT
+                  .child(
+                    v_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .pr(7)
+                      .gap(1.5)
                       .tooltip(
                         speedLive
-                          ? `Live output throughput: ${formatTokPerSec(speedVal)}`
+                          ? `Live output throughput: ${formatTokPerSec(speedVal)}${peakSpeedVal !== null ? ` · Peak ${formatTokPerSec(peakSpeedVal)}` : ""}`
                           : speedActive
-                            ? `Latest turn throughput: ${formatTokPerSec(speedVal)}`
+                            ? `Latest turn throughput: ${formatTokPerSec(speedVal)}${peakSpeedVal !== null ? ` · Peak ${formatTokPerSec(peakSpeedVal)}` : ""}`
                             : peakSpeedVal !== null
                               ? `Idle · Peak throughput ${formatTokPerSec(peakSpeedVal)}`
                               : "Output throughput (tok/s) · Calibrated standby",
@@ -2991,13 +3210,15 @@ export default class PiDeck extends View {
                       .child(
                         h_flex()
                           .w_full()
+                          .min_w(0)
                           .items_center()
                           .justify_between()
-                          .gap(4)
+                          .gap(3)
                           .child(
                             h_flex()
-                              .gap(3.5)
+                              .flex_none()
                               .items_center()
+                              .gap(3.5)
                               .child(
                                 div()
                                   .font_family(monoFont())
@@ -3018,90 +3239,14 @@ export default class PiDeck extends View {
                                 ),
                               ),
                           )
-                          .when(ttftMs !== null, (el) =>
-                            el.child(
-                              h_flex()
-                                .flex_none()
-                                .gap(2)
-                                .items_baseline()
-                                .font_family(monoFont())
-                                .text_size(8.5)
-                                .tooltip("Time to first token (TTFT)")
-                                .child(div().text_color(t.dim).child("TTFT"))
-                                .child(
-                                  div()
-                                    .font_semibold()
-                                    .text_color(ttftMs > 5000 ? t.working : t.muted)
-                                    .child(`${ttftParts.num}${ttftParts.unit}`),
-                                ),
-                            ),
-                          ),
-                      )
-                      .child(
-                        h_flex()
-                          .w_full()
-                          .min_w(0)
-                          .items_baseline()
-                          .justify_between()
-                          .gap(4)
-                          .child(
-                            speedActive
-                              ? h_flex()
-                                  .min_w(0)
-                                  .items_baseline()
-                                  .gap(2.5)
-                                  .child(
-                                    div()
-                                      .min_w(0)
-                                      .font_family(displayFont())
-                                      .text_size(26)
-                                      .line_height(0.95)
-                                      .font_weight(800)
-                                      .text_color(pal.ink)
-                                      .truncate()
-                                      .child(speedParts.num),
-                                  )
-                                  .when(Boolean(speedParts.unit), (el) =>
-                                    el.child(
-                                      div()
-                                        .flex_none()
-                                        .font_family(monoFont())
-                                        .text_size(8.5)
-                                        .text_color(t.muted)
-                                        .child(speedParts.unit),
-                                    ),
-                                  )
-                              : h_flex()
-                                  .min_w(0)
-                                  .items_baseline()
-                                  .gap(2.5)
-                                  .child(
-                                    div()
-                                      .min_w(0)
-                                      .font_family(displayFont())
-                                      .text_size(20)
-                                      .line_height(0.95)
-                                      .font_weight(700)
-                                      .text_color(idlePeakParts !== null ? pal.ink : t.dim)
-                                      .truncate()
-                                      .child(idlePeakParts !== null ? idlePeakParts.num : "0.0"),
-                                  )
-                                  .child(
-                                    div()
-                                      .flex_none()
-                                      .font_family(monoFont())
-                                      .text_size(8.5)
-                                      .text_color(t.dim)
-                                      .child("tok/s"),
-                                  ),
-                          )
                           .when(
                             peakSpeedVal !== null &&
                               (this.cockpitWidth ?? this.panelWidth ?? 280) >= 275,
                             (el) =>
                               el.child(
                                 div()
-                                  .flex_none()
+                                  .min_w(0)
+                                  .truncate()
                                   .font_family(monoFont())
                                   .text_size(8)
                                   .font_semibold()
@@ -3111,213 +3256,155 @@ export default class PiDeck extends View {
                                   ),
                               ),
                           ),
-                      ),
-                  )
-                  // Bottom Dual Precision Strip: BURN (with 24H Ledger) | PROMPT CACHE
-                  .child(
-                    h_flex()
-                      .w_full()
-                      .pt(5)
-                      .items_stretch()
-                      // Left: BURN clickable Cost Ledger + 24H cross-session rollup
+                      )
                       .child(
-                        v_flex()
-                          .id("deck-burn-ledger")
-                          .flex_1()
-                          .min_w(0)
-                          .pr(6)
-                          .gap(1.5)
-                          .cursor_pointer()
-                          .hover((s) => s.bg(withAlpha(t.foreground, "0a")))
-                          .tooltip(
-                            [
-                              costTooltip || "Session cost",
-                              ledger24hText ? `24h total burn: ${ledger24hText}` : null,
-                              "Click to open Cost Ledger",
-                            ]
-                              .filter(Boolean)
-                              .join(" · "),
-                          )
-                          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                          .on_click(() => this.openLedgerModal())
-                          .child(
-                            h_flex()
-                              .w_full()
-                              .items_center()
-                              .justify_between()
-                              .gap(3)
-                              .child(
-                                div()
-                                  .font_family(monoFont())
-                                  .text_size(8.5)
-                                  .font_semibold()
-                                  .text_color(t.muted)
-                                  .child("BURN"),
-                              )
-                              .when(Boolean(ledger24hText), (el) =>
-                                el.child(
-                                  div()
-                                    .min_w(0)
-                                    .truncate()
-                                    .font_family(monoFont())
-                                    .text_size(8)
-                                    .text_color(t.dim)
-                                    .child(`24H ${ledger24hText}`),
-                                ),
-                              ),
-                          )
-                          .child(
-                            h_flex()
+                        speedActive
+                          ? h_flex()
+                              .min_w(0)
                               .items_baseline()
-                              .gap(1)
+                              .gap(2.5)
                               .child(
                                 div()
+                                  .min_w(0)
                                   .font_family(displayFont())
-                                  .text_size(14.5)
+                                  .text_size(13.5)
                                   .line_height(1.05)
                                   .font_weight(700)
-                                  .text_color(totalCostText ? pal.ink : t.dim)
-                                  .child(costInt),
+                                  .text_color(pal.ink)
+                                  .truncate()
+                                  .child(speedParts.num),
                               )
-                              .when(Boolean(costDec), (el) =>
+                              .when(Boolean(speedParts.unit), (el) =>
                                 el.child(
                                   div()
-                                    .font_family(monoFont())
-                                    .text_size(10)
-                                    .line_height(1.05)
-                                    .text_color(t.muted)
-                                    .child(costDec),
-                                ),
-                              )
-                              .when(Boolean(subCostText), (el) =>
-                                el.child(
-                                  div()
-                                    .ml(1.5)
+                                    .flex_none()
                                     .font_family(monoFont())
                                     .text_size(8.5)
-                                    .font_bold()
-                                    .text_color(t.accent)
-                                    .child("Σ"),
+                                    .text_color(t.muted)
+                                    .child(speedParts.unit),
                                 ),
+                              )
+                          : h_flex()
+                              .min_w(0)
+                              .items_baseline()
+                              .gap(2.5)
+                              .child(
+                                div()
+                                  .min_w(0)
+                                  .font_family(displayFont())
+                                  .text_size(13.5)
+                                  .line_height(1.05)
+                                  .font_weight(700)
+                                  .text_color(idlePeakParts !== null ? t.muted : t.dim)
+                                  .truncate()
+                                  .child(idlePeakParts !== null ? idlePeakParts.num : "0.0"),
+                              )
+                              .child(
+                                div()
+                                  .flex_none()
+                                  .font_family(monoFont())
+                                  .text_size(8.5)
+                                  .text_color(t.dim)
+                                  .child("tok/s"),
                               ),
-                          )
-                          .when(hasSubCostBar, (el) =>
-                            el.child(
-                              h_flex()
-                                .w_full()
-                                .h(2)
-                                .mt(0.5)
-                                .bg(withAlpha(t.background, "cc"))
-                                .overflow_hidden()
-                                .gap(1)
-                                .tooltip(costTooltip)
-                                .when(mainCostPct > 0, (b) =>
-                                  b.child(
-                                    div()
-                                      .id("deck-cost-bar-main")
-                                      .h_full()
-                                      .w(`${Math.max(2, mainCostPct).toFixed(1)}%`)
-                                      .bg(t.accent)
-                                      .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
-                                      .when(!mp.spring && mp.transitions, (s) =>
-                                        s.transition("width", { duration: 240, easing: "ease-out" }),
-                                      ),
-                                  ),
-                                )
-                                .when(subCostPct > 0, (b) =>
-                                  b.child(
-                                    div()
-                                      .id("deck-cost-bar-sub")
-                                      .h_full()
-                                      .w(`${Math.max(2, subCostPct).toFixed(1)}%`)
-                                      .bg(pal.cool)
-                                      .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
-                                      .when(!mp.spring && mp.transitions, (s) =>
-                                        s.transition("width", { duration: 240, easing: "ease-out" }),
-                                      ),
-                                  ),
-                                ),
-                            ),
-                          )
-                          .when(!hasSubCostBar && (costRollup.totalCost ?? 0) > 0, (el) =>
-                            el.child(
-                              div()
-                                .w_full()
-                                .h(2)
-                                .mt(0.5)
-                                .bg(withAlpha(t.accent, "44")),
-                            ),
-                          ),
+                      ),
+                  )
+                  .child(div().w(1).flex_none().bg(pal.hairlineSoft))
+                  // Right: TTFT (first-token latency + subtle tool count / error indicator)
+                  .child(
+                    v_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .pl(7)
+                      .gap(1.5)
+                      .tooltip(
+                        [
+                          ttftMs !== null
+                            ? `Time to first token (TTFT): ${formatTtft(ttftMs)}`
+                            : "Time to first token (TTFT)",
+                          toolCalls > 0 ? `${toolCalls} tool ${toolCalls === 1 ? "call" : "calls"}` : null,
+                          toolErrors > 0 ? `${toolErrors} ${toolErrors === 1 ? "error" : "errors"}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · "),
                       )
-                      .child(div().w(1).flex_none().bg(pal.hairlineSoft))
-                      // Right: CACHE (crisp ink numeral + avg baseline + cool laser bar, zero right-edge clipping)
                       .child(
-                        v_flex()
-                          .flex_1()
+                        h_flex()
+                          .w_full()
                           .min_w(0)
-                          .pl(6)
-                          .pr(2)
-                          .gap(1.5)
-                          .tooltip(cacheTooltip)
+                          .items_center()
+                          .justify_between()
+                          .gap(3)
                           .child(
                             div()
+                              .flex_none()
                               .font_family(monoFont())
                               .text_size(8.5)
                               .font_semibold()
                               .text_color(t.muted)
-                              .child("CACHE"),
+                              .child("TTFT"),
                           )
-                          .child(
-                            h_flex()
-                              .w_full()
-                              .min_w(0)
-                              .items_baseline()
-                              .justify_between()
-                              .gap(3)
-                              .child(
-                                div()
-                                  .font_family(displayFont())
-                                  .text_size(14.5)
-                                  .line_height(1.05)
-                                  .font_weight(700)
-                                  .text_color(cachePct !== null ? pal.ink : t.dim)
-                                  .child(`${cacheParts.num}${cacheParts.unit}`),
-                              )
-                              .when(Boolean(cacheSub), (el) =>
-                                el.child(
+                          .when(toolCalls > 0, (el) =>
+                            el.child(
+                              h_flex()
+                                .min_w(0)
+                                .items_center()
+                                .gap(2.5)
+                                .font_family(monoFont())
+                                .text_size(8)
+                                .child(
                                   div()
                                     .min_w(0)
                                     .truncate()
-                                    .font_family(monoFont())
-                                    .text_size(8)
                                     .text_color(t.dim)
-                                    .child(`AVG ${cacheSub}`),
+                                    .child(`${toolCalls}T`),
+                                )
+                                .when(toolErrors > 0, (e) =>
+                                  e.child(
+                                    div()
+                                      .flex_none()
+                                      .font_bold()
+                                      .text_color(t.blocked)
+                                      .child(`${toolErrors}E`),
+                                  ),
                                 ),
-                              ),
-                          )
-                          .child(
-                            div()
-                              .w_full()
-                              .h(2)
-                              .mt(0.5)
-                              .bg(withAlpha(t.border, "48"))
-                              .overflow_hidden()
-                              .when(cacheFill > 0, (b) =>
-                                b.child(
-                                  div()
-                                    .id("deck-hud-bar-CACHE")
-                                    .h_full()
-                                    .w(`${cacheFill.toFixed(0)}%`)
-                                    .bg(cacheBarCol)
-                                    .when(mp.spring, (el) =>
-                                      el.spring("width", { response: 320, damping: 0.85 }),
-                                    )
-                                    .when(!mp.spring && mp.transitions, (el) =>
-                                      el.transition("width", { duration: 240, easing: "ease-out" }),
-                                    ),
-                                ),
-                              ),
+                            ),
                           ),
+                      )
+                      .child(
+                        ttftMs !== null
+                          ? h_flex()
+                              .min_w(0)
+                              .items_baseline()
+                              .gap(2)
+                              .child(
+                                div()
+                                  .min_w(0)
+                                  .font_family(displayFont())
+                                  .text_size(13.5)
+                                  .line_height(1.05)
+                                  .font_weight(700)
+                                  .text_color(ttftMs > 5000 ? t.working : pal.ink)
+                                  .truncate()
+                                  .child(ttftParts.num),
+                              )
+                              .when(Boolean(ttftParts.unit), (el) =>
+                                el.child(
+                                  div()
+                                    .flex_none()
+                                    .font_family(monoFont())
+                                    .text_size(8.5)
+                                    .text_color(ttftMs > 5000 ? t.working : t.muted)
+                                    .child(ttftParts.unit),
+                                ),
+                              )
+                          : div()
+                              .font_family(displayFont())
+                              .text_size(13.5)
+                              .line_height(1.05)
+                              .font_weight(700)
+                              .text_color(t.dim)
+                              .child("—"),
                       ),
                   ),
               ),
@@ -3535,7 +3622,7 @@ export default class PiDeck extends View {
                 ),
             );
           })
-          // Row 4: Turn Phase Flight Spectrum + Expanded 56px Dual-Trace Oscilloscope Visor
+          // Row 4: Turn Phase Flight Spectrum + Streamlined 42px Dual-Trace Oscilloscope Visor
           .child(
             v_flex()
               .w_full()
@@ -3565,6 +3652,18 @@ export default class PiDeck extends View {
                   visorWidth: this.cockpitWidth ? this.cockpitWidth - 24 : 220,
                 }),
               ),
+          )
+          // RG stencil micro-stamp tucked cleanly in upper viewport bottom-left margin (clear of right hazard lock strip)
+          .child(
+            div()
+              .absolute()
+              .bottom(3)
+              .left(12)
+              .font_family(monoFont())
+              .text_size(7)
+              .line_height(1.0)
+              .text_color(withAlpha(pal.steel, "58"))
+              .child("CF-2X2 // MK.III"),
           ),
           )
           // Middle Embedded HARNESS Wing (inside smoked glass monolith, default-open)
@@ -3582,10 +3681,12 @@ export default class PiDeck extends View {
               if (norm === "reviewer" || norm === "review" || norm === "rev") return "REV";
               return String(rv.short || roleId).toUpperCase().slice(0, 3);
             };
+            const wingBlocked = resolvedWorkerCounts.blocked > 0;
+            const wingLive = resolvedWorkerCounts.live > 0;
             const wingStatusColor =
-              resolvedWorkerCounts.blocked > 0
+              wingBlocked
                 ? t.blocked
-                : resolvedWorkerCounts.live > 0
+                : wingLive
                   ? t.working
                   : resolvedWorkerCounts.settled > 0
                     ? t.muted
@@ -3640,10 +3741,31 @@ export default class PiDeck extends View {
                 .pt(9)
                 .pb(9)
                 .gap(6)
-                // Inset partition seam so it never paints across leftEmitterRail or right outer border
-                .child(div().absolute().top(0).left(2).right(2).h(1).bg(withAlpha(t.border, "55")))
-                // Subtle internal optical glass partition sheen
-                .child(div().absolute().top(1).left(8).right(8).h(1).bg("#ffffff0a"))
+                // Inset machined anodized seam so it never paints across leftEmitterRail or right outer border
+                .child(div().absolute().top(0).left(2).right(2).h(1).bg(withAlpha(t.border, "66")))
+                // Crisp machined groove below the seam on carbon fiber
+                .child(div().absolute().top(1).left(2).right(2).h(1).bg("#00000088"))
+                // NERV armor-lock hazard strip on right end of HARNESS partition seam
+                .child(
+                  div()
+                    .absolute()
+                    .top(-1.5)
+                    .right(10)
+                    .child(
+                      renderHazardChevronStrip({
+                        width: 28,
+                        height: 3,
+                        col: withAlpha(
+                          wingBlocked
+                            ? t.blocked
+                            : wingLive
+                              ? t.working
+                              : t.accent,
+                          "b8",
+                        ),
+                      }),
+                    ),
+                )
                 // Compact 20px embedded HARNESS Wing Header Row
                 .child(
                   h_flex()
@@ -3664,6 +3786,13 @@ export default class PiDeck extends View {
                         .tooltip(harnessWingOpen ? "Collapse Harness wing" : "Expand Harness wing")
                         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
                         .on_click((_e, cx) => this.toggleHarnessWing(harnessAutoActive, cx))
+                        .child(
+                          div()
+                            .w(3.5)
+                            .h(12)
+                            .flex_none()
+                            .bg(wingBlocked ? t.blocked : wingLive ? t.working : t.accent),
+                        )
                         .child(
                           div()
                             .flex_none()
@@ -7043,6 +7172,13 @@ export default class PiDeck extends View {
         : darkState.mode === "engaged"
           ? t.accent
           : pal.steel;
+    const earPaintCol =
+      !nonPiTarget && darkState.mode === "alert"
+        ? t.blocked
+        : (!nonPiTarget && mainWorking) || headerBadgeStatus === "working"
+          ? t.working
+          : t.accent;
+    const isPinnedTarget = !nonPiTarget && resolved.pinned;
 
     const agentsEl = this.renderAgentsSection(
       agentData,
@@ -7369,24 +7505,12 @@ export default class PiDeck extends View {
                               openBottom: true,
                               cutX: 10,
                               cutY: 32,
-                              fillFrom:
-                                (!nonPiTarget && mainWorking) || headerBadgeStatus === "working"
-                                  ? withAlpha(t.raised, "f0")
-                                  : pal.glassFrom,
-                              borderCol:
-                                !nonPiTarget && darkState.mode === "alert"
-                                  ? withAlpha(t.blocked, "99")
-                                  : (!nonPiTarget && mainWorking) ||
-                                      headerBadgeStatus === "working"
-                                    ? withAlpha(t.working, "88")
-                                    : withAlpha(t.accent, "5c"),
-                              topAccentCol:
-                                !nonPiTarget && darkState.mode === "alert"
-                                  ? t.blocked
-                                  : (!nonPiTarget && mainWorking) || headerBadgeStatus === "working"
-                                    ? t.working
-                                    : t.accent,
-                              bevelCol: withAlpha(t.accent, "88"),
+                              fillFrom: earPaintCol,
+                              fillTo: null,
+                              carbonWeave: false,
+                              borderCol: earPaintCol,
+                              topAccentCol: withAlpha("#ffffff", "44"),
+                              bevelCol: withAlpha("#ffffff", "33"),
                             }),
                           )
                           .child(
@@ -7396,7 +7520,8 @@ export default class PiDeck extends View {
                               .flex_none()
                               .font_family(monoFont())
                               .text_size(ts.micro)
-                              .text_color(stateToneCol)
+                              .font_bold()
+                              .text_color(pal.inkOnPlate)
                               .child("◈"),
                           )
                           .child(
@@ -7405,7 +7530,7 @@ export default class PiDeck extends View {
                               .font_family(displayFont())
                               .text_size(10.5)
                               .font_weight(800)
-                              .text_color(pal.ink)
+                              .text_color(pal.inkOnPlate)
                               .child("COCKPIT"),
                           )
                           .when(Boolean(headerBadgeAddr), (el) =>
@@ -7413,36 +7538,37 @@ export default class PiDeck extends View {
                               h_flex()
                                 .id("deck-target-badge")
                                 .relative()
-                                .h(15)
-                                .px(4.5)
+                                .h(14)
+                                .px(4)
                                 .gap(3.5)
                                 .items_center()
-                                .bg(withAlpha(t.background, "99"))
-                                .border_1()
-                                .border_color(
-                                  !nonPiTarget && resolved.pinned
-                                    ? withAlpha(t.accent, "99")
-                                    : pal.hairline,
+                                .bg(pal.inkOnPlate)
+                                .when(isPinnedTarget, (b) =>
+                                  b.border_1().border_color(withAlpha("#ffffff", "55")),
                                 )
                                 .font_family(monoFont())
                                 .text_size(8.5)
-                                .font_semibold()
+                                .font_bold()
                                 .text_color(pal.ink)
-                                .when(!nonPiTarget && resolved.pinned, (b) =>
+                                .when(isPinnedTarget, (b) =>
                                   b
                                     .cursor_pointer()
-                                    .hover((s) => s.bg(withAlpha(t.foreground, "0a"))),
+                                    .hover((s) =>
+                                      s
+                                        .bg(withAlpha(pal.inkOnPlate, "cc"))
+                                        .border_color(withAlpha("#ffffff", "aa")),
+                                    ),
                                 )
                                 .tooltip(
                                   nonPiTarget
                                     ? `Focused ${nonPiTarget.agent.program?.name || "agent"} (${headerBadgeAddr})`
-                                    : resolved.pinned
+                                    : isPinnedTarget
                                       ? "Pinned (click to unpin)"
                                       : "Auto-bound to orchestrator",
                                 )
                                 .on_mouse_down("left", stop)
                                 .on_click((_e, cx) => {
-                                  if (nonPiTarget || !resolved.pinned) return;
+                                  if (nonPiTarget || !isPinnedTarget) return;
                                   this.pinnedId = null;
                                   this.hoveredSettledKey = null;
                                   this.hoveredTouchedKey = null;
@@ -7460,8 +7586,12 @@ export default class PiDeck extends View {
                                     : div().size(3.5).rounded_full().bg(statusBadgeColor(headerBadgeStatus, t)),
                                 )
                                 .child(div().child(headerBadgeAddr))
-                                .when(!nonPiTarget && resolved.pinned, (e) =>
-                                  e.child(svg("mods/pi-deck/icons/pin.svg").size(8).text_color(t.accent)),
+                                .when(isPinnedTarget, (e) =>
+                                  e.child(
+                                    svg("mods/pi-deck/icons/pin.svg")
+                                      .size(8)
+                                      .text_color(pal.ink),
+                                  ),
                                 ),
                             ),
                           ),

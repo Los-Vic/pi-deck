@@ -40,7 +40,7 @@ function getUnitRectPath() {
   return _unitRectPath;
 }
 
-function getCachedLinearGradient(angle, fromColor, toColor, colorSpace = "oklab") {
+export function getCachedLinearGradient(angle, fromColor, toColor, colorSpace = "oklab") {
   const key = `lg|${angle}|${fromColor}|${toColor}|${colorSpace}`;
   const hit = lruGet(_bgCache, key);
   if (hit !== undefined) return hit;
@@ -116,6 +116,8 @@ export function deckPalette(t) {
     wellBg: isAmethyst ? "#0c0a0d" : "#0b0b0c",
     glassFrom: isAmethyst ? "#18141c" : "#17171a",
     glassTo: isAmethyst ? "#0b090e" : "#0b0b0d",
+    carbonFrom: isAmethyst ? "#161318" : "#151517",
+    carbonTo: isAmethyst ? "#0b090d" : "#0b0b0c",
   };
 }
 
@@ -456,12 +458,36 @@ export function renderChamferFrame({
     );
 }
 
+export function renderHazardChevronStrip({
+  width = 34,
+  height = 3,
+  col,
+  bg = "#09090b",
+} = {}) {
+  const canPaint = Boolean(globalThis.window?.paint_path && Background?.pattern_slash);
+  return div()
+    .relative()
+    .w(width)
+    .h(height)
+    .flex_none()
+    .overflow_hidden()
+    .bg(canPaint ? bg : withAlpha(col, "88"))
+    .when(canPaint, (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(getUnitRectPath(), getCachedPatternSlash(col, 2.5, 5))
+          .absolute()
+          .inset_0(),
+      ),
+    );
+}
+
 /**
- * Authentic 4-layer smoked optical glass / fighter MFD cockpit frame.
+ * Authentic 4-layer Matte Dry 2x2 Twill Carbon Fiber + CNC Machined Bezel cockpit frame.
  */
-export function renderGlassCockpitFrame({
+export function renderCarbonCockpitFrame({
   cutX = 4.5,
-  cutY = 4.8,
+  cutY = 2.6,
   fillFrom,
   fillTo = null,
   borderCol,
@@ -470,9 +496,7 @@ export function renderGlassCockpitFrame({
   leftRailPulse = false,
   slashCol = null,
   topWashCol = null,
-  topWashStop = 0.30,
-  isWorking = false,
-  isAlert = false,
+  topWashStop = 0.28,
 }) {
   if (!globalThis.window?.paint_path) {
     return div()
@@ -486,66 +510,91 @@ export function renderGlassCockpitFrame({
   const ix = 0.25;
   const iy = 0.35;
   const verts = buildChamferVertices(cutX, cutY, ix, iy);
-  const [x0, y0] = verts[0];
-  const [x1, y1] = verts[3];
 
-  // Layer 1: Smoked Crystal Cavity (165° deep smoked gradient, oklab)
+  // Layer 1: Graphite Composite Base (165° deep matte graphite gradient, oklab)
   const polyFill = buildPolygonFill(verts);
   let fillBg = fillFrom;
   if (fillTo && Background?.linear_gradient) {
     fillBg = getCachedLinearGradient(165, fillFrom, fillTo, "oklab");
   }
 
-  // Layer 2: Diagonal Optical Glass Reflection Plane / Glaze
-  // GPUI Background.linear_gradient takes 2 stops, so pair the full diagonal plane
-  // with an upper-left mid sheen sub-plane to achieve crisp #ffffff12/#ffffff18 -> #ffffff05 -> #ffffff00 falloff.
-  const glazeVerts = [
-    [x0, y0],
-    ["70.00%", y0],
-    [x0, "46.00%"],
-  ];
-  const glazePoly = buildPolygonFill(glazeVerts);
-  const glazeTopCol = isWorking ? "#ffffff18" : isAlert ? "#ffffff14" : "#ffffff12";
-  const glazeMidCol = "#ffffff05";
-  const glazeInnerVerts = [
-    [x0, y0],
-    ["48.00%", y0],
-    [x0, "30.00%"],
-  ];
-  const glazeInnerPoly = buildPolygonFill(glazeInnerVerts);
+  // Layer 2: 2x2 Diagonal Twill Carbon Fiber Weave Matrix (phase-locked, zero moiré)
+  const twillHighlightBg =
+    polyFill && Background?.pattern_slash
+      ? getCachedPatternSlash("#ffffff0f", 3, 6)
+      : null;
+  const weftInterlockBg =
+    polyFill && Background?.checkerboard
+      ? getCachedCheckerboard("#00000050", 3)
+      : null;
+  const interTowGrooveBg =
+    polyFill && Background?.pattern_slash
+      ? getCachedPatternSlash("#0000002c", 1.2, 6)
+      : null;
 
-  let glazeBg = glazeTopCol;
-  let glazeInnerBg = glazeMidCol;
-  if (Background?.linear_gradient) {
-    glazeBg = getCachedStopGradient(138, glazeTopCol, 0, "#ffffff00", 0.85, "oklab");
-    glazeInnerBg = getCachedStopGradient(138, glazeMidCol, 0, "#ffffff00", 0.92, "oklab");
-  }
+  // Layer 2.5: Large-Area 45° Cross-Chassis Two-Tone Racing / Mecha Vinyl Decal
+  const pctPt = (x, y) => [`${x.toFixed(2)}%`, `${y.toFixed(2)}%`];
+  const xLeft = ix;
+  const xRight = 100 - ix;
+  const yTop = iy;
+  const vinylSlope = 0.46;
+  const wideVinylBand = buildPolygonFill([
+    pctPt(58.0, yTop),
+    verts[1],
+    verts[2],
+    pctPt(xRight, 7.5),
+    pctPt(xLeft, 7.5 + vinylSlope * (xRight - xLeft)),
+    pctPt(xLeft, yTop + vinylSlope * (58.0 - xLeft)),
+  ]);
+  const wideVinylBg = accentCol ? withAlpha(accentCol, "20") : "#ffffff12";
+  const companionRacingStripe = buildPolygonFill([
+    pctPt(xRight, 9.5),
+    pctPt(xRight, 11.4),
+    pctPt(xLeft, 11.4 + vinylSlope * (xRight - xLeft)),
+    pctPt(xLeft, 9.5 + vinylSlope * (xRight - xLeft)),
+  ]);
+  const upperPinStripe = buildStrokePath(
+    [
+      pctPt(54.5, yTop),
+      pctPt(xLeft, yTop + vinylSlope * (54.5 - xLeft)),
+    ],
+    1.8,
+    false,
+  );
+  const upperPinStripeCol = accentCol ? withAlpha(accentCol, "72") : "#ffffff28";
+  const counterTopRight = pctPt(xRight, 62.0);
+  const counterTopLeft = pctPt(72.0, 62.0 + vinylSlope * (xRight - 72.0));
+  const counterDecalBlock = buildPolygonFill([
+    counterTopRight,
+    pctPt(xRight, 68.0),
+    pctPt(72.0, 68.0 + vinylSlope * (xRight - 72.0)),
+    counterTopLeft,
+  ]);
+  const counterDecalBg = accentCol ? withAlpha(accentCol, "16") : "#ffffff0e";
+  const counterDecalEdge = buildStrokePath([counterTopRight, counterTopLeft], 1.2, false);
+  const counterDecalEdgeCol = accentCol ? withAlpha(accentCol, "55") : "#ffffff20";
 
-  // Ultra-thin optical sheen crease along the diagonal reflection edge
-  const glazeCrease = buildStrokePath([["70.00%", y0], [x0, "46.00%"]], 0.75, false);
-
-  // Soft counter-reflection sheen in lower-right corner
-  const counterVerts = [
-    [x1, y1],
-    ["46.00%", y1],
-    [x1, "62.00%"],
-  ];
-  const counterPoly = buildPolygonFill(counterVerts);
-  let counterBg = "#ffffff07";
-  if (Background?.linear_gradient) {
-    counterBg = getCachedStopGradient(318, "#ffffff07", 0, "#ffffff00", 0.78, "oklab");
-  }
-
-  // Layer 3: Sub-surface Top Wash (never suppressed in cruise/idle) & Optional Alert Slash
+  // Layer 3: Alert Slash + Optional Explicit State Wash (no muddy clearcoat fog washes)
+  const alertSlashBg =
+    polyFill && slashCol && Background?.pattern_slash
+      ? getCachedPatternSlash(slashCol, 1.4, 8)
+      : null;
   let topWashBg = null;
   if (polyFill && topWashCol && Background?.linear_gradient) {
-    const stopPct = Math.max(0.05, Math.min(1, Number(topWashStop) || 0.30));
-    topWashBg = getCachedStopGradient(180, topWashCol, 0, withAlpha(topWashCol, "00"), stopPct, "oklab");
+    const stopPct = Math.max(0.05, Math.min(1, Number(topWashStop) || 0.28));
+    topWashBg = getCachedStopGradient(
+      180,
+      topWashCol,
+      0,
+      withAlpha(topWashCol, "00"),
+      stopPct,
+      "oklab",
+    );
   }
 
-  // Layer 4: Fresnel Specular Rim + Recessed Glass Thickness Bevel + Always-On Accent Chamfers
-  const polyStroke = buildStrokePath(verts, 1.1, true);
-  const topInnerShadow = buildStrokePath(
+  // Layer 4: CNC Machined Anodized Metal Bezel
+  const polyStroke = buildStrokePath(verts, 1.2, true);
+  const topInnerGroove = buildStrokePath(
     [
       [`${(ix + 0.35).toFixed(2)}%`, `${(iy + 0.55).toFixed(2)}%`],
       [`${Math.max(ix + 0.35, 100 - ix - cutX - 0.15).toFixed(2)}%`, `${(iy + 0.55).toFixed(2)}%`],
@@ -553,63 +602,139 @@ export function renderGlassCockpitFrame({
     1.0,
     false,
   );
-
-  const fresnelTop = buildStrokePath([verts[0], verts[1]], 1.2, false);
-  let fresnelTopBg = "#ffffff34";
-  if (Background?.linear_gradient) {
-    fresnelTopBg = getCachedLinearGradient(90, "#ffffff34", "#ffffff10", "oklab");
-  }
-
-  const fresnelBottom = buildStrokePath([verts[3], verts[4]], 0.85, false);
+  const topCatchBevel = buildStrokePath([verts[0], verts[1]], 0.9, false);
+  const topCatchBevelBg = Background?.linear_gradient
+    ? getCachedLinearGradient(90, "#ffffff16", "#ffffff04", "oklab")
+    : "#ffffff16";
+  const bottomRim = buildStrokePath([verts[3], verts[4]], 0.8, false);
   const bevelTopRight = accentCol ? buildStrokePath([verts[1], verts[2]], 1.5, false) : null;
+  // RG Gundam armor panel line along right inner margin (45° dogleg seam)
+  const panelTopY = Math.max(10, Math.min(20, iy + cutY + 7.5));
+  const panelGroove = buildStrokePath(
+    [
+      ["97.60%", `${panelTopY.toFixed(2)}%`],
+      ["97.60%", "50.00%"],
+      ["96.40%", "53.00%"],
+      ["96.40%", "84.00%"],
+    ],
+    1.2,
+    false,
+  );
+  const panelCatchlight = buildStrokePath(
+    [
+      ["97.95%", `${panelTopY.toFixed(2)}%`],
+      ["97.95%", "50.00%"],
+      ["96.75%", "53.00%"],
+      ["96.75%", "84.00%"],
+    ],
+    0.7,
+    false,
+  );
+  // Upper-right RG shoulder-armor companion decal stripe + micro inner accent tick
+  const chamferX1 = 100 - ix - cutX;
+  const chamferY1 = iy;
+  const chamferX2 = 100 - ix;
+  const chamferY2 = iy + cutY;
+  const chamferYScale = Math.max(0.4, Math.min(1.8, cutY / 2.6));
+  const companionDx = 1.2;
+  const companionDy = 0.7 * chamferYScale;
+  const companionStripe = buildStrokePath(
+    [
+      [`${Math.max(ix, chamferX1 - companionDx).toFixed(2)}%`, `${(chamferY1 + companionDy).toFixed(2)}%`],
+      [`${Math.max(ix, chamferX2 - companionDx).toFixed(2)}%`, `${(chamferY2 + companionDy).toFixed(2)}%`],
+    ],
+    1.1,
+    false,
+  );
+  const tickDx = 1.5;
+  const tickDy = 0.85 * chamferYScale;
+  const tickT0 = 0.06;
+  const tickT1 = 0.36;
+  const companionAccentTick = accentCol
+    ? buildStrokePath(
+        [
+          [
+            `${Math.max(ix, chamferX1 - tickDx + cutX * tickT0).toFixed(2)}%`,
+            `${(chamferY1 + tickDy + cutY * tickT0).toFixed(2)}%`,
+          ],
+          [
+            `${Math.max(ix, chamferX1 - tickDx + cutX * tickT1).toFixed(2)}%`,
+            `${(chamferY1 + tickDy + cutY * tickT1).toFixed(2)}%`,
+          ],
+        ],
+        1.4,
+        false,
+      )
+    : null;
   const leftEmitterRail = leftRailCol
     ? buildStrokePath([verts[4], verts[5], verts[0]], 1.6, false)
     : null;
+  const fastenerCol = withAlpha(borderCol, "66");
 
   return div()
     .absolute()
     .inset_0()
-    // Layer 1: Smoked Crystal Cavity
+    // Layer 1: Graphite Composite Base
     .when(Boolean(polyFill), (el) =>
       el.child(globalThis.window.paint_path(polyFill, fillBg).absolute().inset_0()),
     )
-    // Layer 2: Diagonal Optical Glass Reflection Plane + Crease + Counter-Reflection
-    .when(Boolean(glazePoly), (el) =>
-      el.child(globalThis.window.paint_path(glazePoly, glazeBg).absolute().inset_0()),
+    // Layer 2: 2x2 Twill Carbon Fiber Weave Matrix
+    .when(Boolean(twillHighlightBg), (el) =>
+      el.child(globalThis.window.paint_path(polyFill, twillHighlightBg).absolute().inset_0()),
     )
-    .when(Boolean(glazeInnerPoly), (el) =>
-      el.child(globalThis.window.paint_path(glazeInnerPoly, glazeInnerBg).absolute().inset_0()),
+    .when(Boolean(weftInterlockBg), (el) =>
+      el.child(globalThis.window.paint_path(polyFill, weftInterlockBg).absolute().inset_0()),
     )
-    .when(Boolean(glazeCrease), (el) =>
-      el.child(globalThis.window.paint_path(glazeCrease, "#ffffff0d").absolute().inset_0()),
+    .when(Boolean(interTowGrooveBg), (el) =>
+      el.child(globalThis.window.paint_path(polyFill, interTowGrooveBg).absolute().inset_0()),
     )
-    .when(Boolean(counterPoly), (el) =>
-      el.child(globalThis.window.paint_path(counterPoly, counterBg).absolute().inset_0()),
+    // Layer 2.5: Large-Area Cross-Chassis Racing Vinyl Decal
+    .when(Boolean(wideVinylBand), (el) =>
+      el.child(globalThis.window.paint_path(wideVinylBand, wideVinylBg).absolute().inset_0()),
     )
-    // Layer 3: Optional Alert Slash + Always-On Sub-surface Top Wash
-    .when(Boolean(polyFill && slashCol && Background?.pattern_slash), (el) =>
-      el.child(
-        globalThis.window
-          .paint_path(polyFill, getCachedPatternSlash(slashCol, 1.4, 8))
-          .absolute()
-          .inset_0(),
-      ),
+    .when(Boolean(companionRacingStripe), (el) =>
+      el.child(globalThis.window.paint_path(companionRacingStripe, "#ffffff1d").absolute().inset_0()),
     )
-    .when(Boolean(polyFill && topWashBg), (el) =>
+    .when(Boolean(upperPinStripe), (el) =>
+      el.child(globalThis.window.paint_path(upperPinStripe, upperPinStripeCol).absolute().inset_0()),
+    )
+    .when(Boolean(counterDecalBlock), (el) =>
+      el.child(globalThis.window.paint_path(counterDecalBlock, counterDecalBg).absolute().inset_0()),
+    )
+    .when(Boolean(counterDecalEdge), (el) =>
+      el.child(globalThis.window.paint_path(counterDecalEdge, counterDecalEdgeCol).absolute().inset_0()),
+    )
+    // Layer 3: Alert Slash + Optional State Wash
+    .when(Boolean(alertSlashBg), (el) =>
+      el.child(globalThis.window.paint_path(polyFill, alertSlashBg).absolute().inset_0()),
+    )
+    .when(Boolean(topWashBg), (el) =>
       el.child(globalThis.window.paint_path(polyFill, topWashBg).absolute().inset_0()),
     )
-    // Layer 4: Outer Border + Inner Thickness Bevel + Always-On Fresnel Rims + Accent Chamfers
+    // Layer 4: CNC Machined Anodized Metal Bezel
     .when(Boolean(polyStroke), (el) =>
       el.child(globalThis.window.paint_path(polyStroke, borderCol).absolute().inset_0()),
     )
-    .when(Boolean(topInnerShadow), (el) =>
-      el.child(globalThis.window.paint_path(topInnerShadow, "#000000b8").absolute().inset_0()),
+    .when(Boolean(topInnerGroove), (el) =>
+      el.child(globalThis.window.paint_path(topInnerGroove, "#000000cc").absolute().inset_0()),
     )
-    .when(Boolean(fresnelTop), (el) =>
-      el.child(globalThis.window.paint_path(fresnelTop, fresnelTopBg).absolute().inset_0()),
+    .when(Boolean(topCatchBevel), (el) =>
+      el.child(globalThis.window.paint_path(topCatchBevel, topCatchBevelBg).absolute().inset_0()),
     )
-    .when(Boolean(fresnelBottom), (el) =>
-      el.child(globalThis.window.paint_path(fresnelBottom, "#ffffff16").absolute().inset_0()),
+    .when(Boolean(bottomRim), (el) =>
+      el.child(globalThis.window.paint_path(bottomRim, "#ffffff0c").absolute().inset_0()),
+    )
+    .when(Boolean(panelGroove), (el) =>
+      el.child(globalThis.window.paint_path(panelGroove, "#000000cc").absolute().inset_0()),
+    )
+    .when(Boolean(panelCatchlight), (el) =>
+      el.child(globalThis.window.paint_path(panelCatchlight, "#ffffff12").absolute().inset_0()),
+    )
+    .when(Boolean(companionStripe), (el) =>
+      el.child(globalThis.window.paint_path(companionStripe, withAlpha("#ffffff", "2e")).absolute().inset_0()),
+    )
+    .when(Boolean(companionAccentTick), (el) =>
+      el.child(globalThis.window.paint_path(companionAccentTick, withAlpha(accentCol, "88")).absolute().inset_0()),
     )
     .when(Boolean(bevelTopRight), (el) =>
       el.child(globalThis.window.paint_path(bevelTopRight, accentCol).absolute().inset_0()),
@@ -624,8 +749,12 @@ export function renderGlassCockpitFrame({
             r.loop("opacity", { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }),
           ),
       ),
-    );
+    )
+    // Crisp top-left CNC corner micro-fastener dot
+    .child(div().absolute().top(5).left(5).size(2.5).rounded_full().bg(fastenerCol));
 }
+
+export const renderGlassCockpitFrame = renderCarbonCockpitFrame;
 
 /**
  * Recessed lower hardware trough clipped to match a bottom-left chamfered cockpit card,
@@ -704,6 +833,7 @@ export function renderTopChamferTab({
   bevelCol = null,
   checkerCol = null,
   checkerSize = DECK_TEXTURE.PANEL_SIZE,
+  carbonWeave = false,
   openBottom = false,
 }) {
   if (!globalThis.window?.paint_path) {
@@ -731,8 +861,7 @@ export function renderTopChamferTab({
 
   let fillBg = fillFrom;
   if (fillTo && Background?.linear_gradient) {
-    fillBg = Background.linear_gradient(180, fillFrom, fillTo);
-    if (typeof fillBg.color_space === "function") fillBg = fillBg.color_space("oklab");
+    fillBg = getCachedLinearGradient(180, fillFrom, fillTo, "oklab");
   }
 
   return div()
@@ -741,10 +870,34 @@ export function renderTopChamferTab({
     .when(Boolean(polyFill), (el) =>
       el.child(globalThis.window.paint_path(polyFill, fillBg).absolute().inset_0()),
     )
+    .when(Boolean(polyFill && carbonWeave && Background?.pattern_slash), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(polyFill, getCachedPatternSlash("#ffffff10", 3, 6))
+          .absolute()
+          .inset_0(),
+      ),
+    )
+    .when(Boolean(polyFill && carbonWeave && Background?.checkerboard), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(polyFill, getCachedCheckerboard("#00000046", 3))
+          .absolute()
+          .inset_0(),
+      ),
+    )
+    .when(Boolean(polyFill && carbonWeave && Background?.pattern_slash), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(polyFill, getCachedPatternSlash("#00000028", 1.2, 6))
+          .absolute()
+          .inset_0(),
+      ),
+    )
     .when(Boolean(polyFill && checkerCol && Background?.checkerboard), (el) =>
       el.child(
         globalThis.window
-          .paint_path(polyFill, Background.checkerboard(checkerCol, checkerSize))
+          .paint_path(polyFill, getCachedCheckerboard(checkerCol, checkerSize))
           .absolute()
           .inset_0(),
       ),
