@@ -92,6 +92,11 @@ const {
   formatEditorBottomBorder,
   formatFooterLine,
   formatToolCallHeader,
+  formatReactorBar,
+  formatHarnessWidgetLine,
+  renderInvertedPlate,
+  loadCockpitUiConfig,
+  getCockpitUiConfigPath,
 } = await import(pathToFileURL(path.join(extDir, "cockpit-ui.ts")).href);
 const { default: piDeckBridgeExtension } = await import(pathToFileURL(path.join(extDir, "index.ts")).href);
 const { visibleWidth: tuiVisibleWidth, Text: TuiText } = await import("@earendil-works/pi-tui");
@@ -852,9 +857,9 @@ try {
         width,
         plainTheme,
       );
-      assert.equal(mainHeader.length, 3);
+      assert.equal(mainHeader.length, 2);
       for (const line of mainHeader) {
-        assert.ok(tuiVisibleWidth(line) <= width, `mainHeader width ${tuiVisibleWidth(line)} > ${width}: ${line}`);
+        assert.equal(tuiVisibleWidth(line), width, `mainHeader width ${tuiVisibleWidth(line)} !== ${width}: ${line}`);
       }
       if (width >= 70) {
         assert.ok(mainHeader[0].includes("GRAY'S CONTROL CENTER"));
@@ -876,9 +881,9 @@ try {
         width,
         plainTheme,
       );
-      assert.equal(subHeader.length, 3);
+      assert.equal(subHeader.length, 2);
       for (const line of subHeader) {
-        assert.ok(tuiVisibleWidth(line) <= width, `subHeader width ${tuiVisibleWidth(line)} > ${width}: ${line}`);
+        assert.equal(tuiVisibleWidth(line), width, `subHeader width ${tuiVisibleWidth(line)} !== ${width}: ${line}`);
       }
       if (width >= 70) {
         assert.ok(subHeader[0].includes("SUBAGENT POD"));
@@ -915,7 +920,7 @@ try {
         plainTheme,
       );
       assert.equal(tuiVisibleWidth(topBorderBash), width, `topBorderBash width mismatch at ${width}`);
-      assert.ok(topBorderBash.includes("[! BASH]"));
+      assert.ok(topBorderBash.includes("! BASH"));
 
       const botBorder = formatEditorBottomBorder(width, 3, true, borderColor, plainTheme);
       assert.equal(tuiVisibleWidth(botBorder), width, `botBorder width mismatch at ${width}`);
@@ -950,7 +955,7 @@ try {
       cjkCwd,
       plainTheme,
     );
-    assert.ok(bashLine.startsWith("◢ BASH // echo hello world [30s]"));
+    assert.ok(bashLine.startsWith("▎ ◢ BASH // echo hello world [30s]"));
 
     const readLine = formatToolCallHeader(
       "read",
@@ -959,7 +964,7 @@ try {
       cjkCwd,
       plainTheme,
     );
-    assert.ok(readLine.includes("▸ READ // src/index.ts [L20..+50] · 42ms"));
+    assert.ok(readLine.includes("▎ ▸ READ // src/index.ts [L20..+50] · 42ms"));
 
     const editLine = formatToolCallHeader(
       "edit",
@@ -968,7 +973,7 @@ try {
       cjkCwd,
       plainTheme,
     );
-    assert.ok(editLine.includes("✕ EDIT // a.ts [×2] · 1.3s"));
+    assert.ok(editLine.includes("▍  ERR  EDIT // a.ts [×2] · 1.3s"));
 
     const dispatchLine = formatToolCallHeader(
       "herdr_dispatch",
@@ -977,7 +982,7 @@ try {
       cjkCwd,
       plainTheme,
     );
-    assert.ok(dispatchLine.includes("▸ DISPATCH // 2 WORKERS [ASYNC] · 300ms"));
+    assert.ok(dispatchLine.includes("▍ ▸  DISPATCH  // 2 WORKERS (SCOUT+IMPLEMENTER) [ASYNC] · 300ms"));
 
     // file_path alias support
     const readAliasLine = formatToolCallHeader(
@@ -987,7 +992,7 @@ try {
       cjkCwd,
       plainTheme,
     );
-    assert.ok(readAliasLine.includes("▸ READ // src/alias.ts · 12ms"));
+    assert.ok(readAliasLine.includes("▎ ▸ READ // src/alias.ts · 12ms"));
   });
 
   // Narrow widths (1..35), emoji, newline, and ANSI injection safety tests
@@ -2622,6 +2627,301 @@ try {
     assert.ok(startedRec);
     assert.equal(startedRec.status, "error");
     assert.equal(startedRec.address, "t99");
+  });
+
+  // 2.0 Aesthetic Upgrade tests
+  await test("renderInvertedPlate uses truecolor theme.style/colors (string & Color object) and falls back cleanly", () => {
+    // 1. Mock stub with hex string colors
+    const hexCalls = [];
+    const hexTheme = {
+      fg: (c, s) => `[fg:${c}:${s}]`,
+      bold: (s) => `[B:${s}]`,
+      colors: { accent: "#df6848", toolSuccessBg: "#171719" },
+      style: (text, opts) => {
+        hexCalls.push({ text, opts });
+        return `[S:${opts.fg}@${opts.bg}:${opts.bold}:${text}]`;
+      },
+    };
+    const hexPlate = renderInvertedPlate(hexTheme, " MAIN ", "accent", "accent");
+    assert.equal(hexPlate, "[S:#171719@#df6848:true: MAIN ]");
+    assert.equal(hexCalls[0].opts.bold, true);
+
+    // 2. Mock stub matching real Pi Color objects (no toolSuccessBg -> falls back to RGB object, never hex string!)
+    const objAccent = { kind: "rgb", r: 223, g: 104, b: 72 };
+    const objCalls = [];
+    const realShapeTheme = {
+      fg: (c, s) => s,
+      bold: (s) => s,
+      colors: { accent: objAccent },
+      style: (text, opts) => {
+        objCalls.push({ text, opts });
+        return `OBJ:${text}`;
+      },
+    };
+    assert.equal(renderInvertedPlate(realShapeTheme, " /PLAN ", "accent", "accent"), "OBJ: /PLAN ");
+    assert.deepEqual(objCalls[0].opts.fg, { kind: "rgb", r: 18, g: 18, b: 19 });
+    assert.equal(objCalls[0].opts.bg, objAccent);
+
+    // 3. Fallback without theme.style
+    const fallbackTheme = {
+      fg: (c, s) => `<${c}:${s}>`,
+      bold: (s) => `*${s}*`,
+    };
+    assert.equal(renderInvertedPlate(fallbackTheme, " ! BASH ", "mdCode", "success"), "*<success: ! BASH >*");
+
+    // 4. Fallback without theme.style or theme.bold
+    const minimalTheme = { fg: (c, s) => `<${c}:${s}>` };
+    assert.equal(renderInvertedPlate(minimalTheme, " ERR ", "error"), "<error: ERR >");
+  });
+
+  await test("formatToolCallHeader renders cold/warm dual-spectrum channels, dispatch title, ask plate, and ERR plate", () => {
+    const taggedTheme = {
+      fg: (c, s) => `<${c}:${s}>`,
+      bold: (s) => `**${s}**`,
+      colors: { accent: "#df6848", warning: "#e68a56", error: "#d65d5a", toolSuccessBg: "#171719" },
+      style: (text, opts) => `[PLATE:${opts.bg}:${text}]`,
+    };
+
+    const readHdr = formatToolCallHeader(
+      "read",
+      { path: path.join(parentCwd, "src/app.ts") },
+      { isRunning: false, isError: false, durationMs: 18 },
+      parentCwd,
+      taggedTheme,
+    );
+    assert.ok(readHdr.startsWith("<mdCode:▎> <mdCode:▸> <mdCode:READ>"));
+    assert.ok(readHdr.includes("<muted:src/app.ts>"));
+
+    const editHdr = formatToolCallHeader(
+      "edit",
+      { path: path.join(parentCwd, "src/app.ts") },
+      { isRunning: false, isError: false, durationMs: 32 },
+      parentCwd,
+      taggedTheme,
+    );
+    assert.ok(editHdr.startsWith("<accent:▍> <success:▸> **<accent:EDIT>**"));
+    assert.ok(editHdr.includes("<toolTitle:src/app.ts>"));
+
+    const dispatchSingle = formatToolCallHeader(
+      "herdr_dispatch",
+      { role: "implementer", title: "cockpit-tui-2.0", wait: true },
+      { isRunning: true, isError: false, durationMs: undefined },
+      parentCwd,
+      taggedTheme,
+    );
+    assert.ok(dispatchSingle.includes("[PLATE:#df6848: DISPATCH ]"));
+    assert.ok(dispatchSingle.includes("IMPLEMENTER · cockpit-tui-2.0 [WAIT]"));
+
+    const askHdr = formatToolCallHeader(
+      "ask_user",
+      { title: "Select mode" },
+      { isRunning: true, isError: false, durationMs: undefined },
+      parentCwd,
+      taggedTheme,
+    );
+    assert.ok(askHdr.includes("[PLATE:#e68a56: ASK ]"));
+    assert.ok(askHdr.includes("<toolTitle:Select mode>"));
+
+    const errHdr = formatToolCallHeader(
+      "bash",
+      { command: "false" },
+      { isRunning: false, isError: true, durationMs: 90 },
+      parentCwd,
+      taggedTheme,
+    );
+    assert.ok(errHdr.startsWith("<error:▍> [PLATE:#d65d5a: ERR ] <error:BASH>"));
+  });
+
+  await test("formatHarnessWidgetLine formats live workers with width clamping and CockpitUiController mounts/clears widget", () => {
+    const plainTheme = { fg: (_c, s) => s };
+    const now = 100_000;
+    const workers = [
+      { role: "implementer", termName: "impl-1", title: "cockpit-crt-2.0", status: "working", startedAt: now - 24_000 },
+      { role: "scout", termName: "scout-1", title: "audit", status: "working", startedAt: now - 11_000 },
+      { role: "reviewer", termName: "rev-1", title: "gate", status: "blocked", startedAt: now - 65_000 },
+    ];
+    const line = formatHarnessWidgetLine(workers, now, 120, plainTheme);
+    assert.ok(line.startsWith("  ▍ HARNESS LIVE"));
+    assert.ok(line.includes("● IMPL cockpit-crt-2.0 (0:24)"));
+    assert.ok(line.includes("◇ SCOUT audit (0:11)"));
+    assert.ok(line.includes("▲ REVIEWER gate (1:05)"));
+    assert.ok(tuiVisibleWidth(line) <= 120);
+
+    const clamped = formatHarnessWidgetLine(workers, now, 32, plainTheme);
+    assert.ok(tuiVisibleWidth(clamped) <= 32);
+
+    assert.equal(formatHarnessWidgetLine([], now, 80, plainTheme), "");
+
+    // Controller mount/clear lifecycle via setWidget
+    let liveList = [];
+    const widgetCalls = [];
+    const controller = new CockpitUiController({
+      isSubagent: false,
+      terminalId: "t_w",
+      isWorking: () => false,
+      getPhase: () => "idle",
+      getTokPerSec: () => null,
+      getCacheHitPct: () => null,
+      getActiveTool: () => null,
+      getRoleId: () => null,
+      isRoleWritable: () => false,
+      getParentAddress: () => null,
+      getActiveTier: () => null,
+      getLiveWorkerCount: () => liveList.length,
+      getLiveWorkers: () => liveList,
+    });
+    const tuiCtx = {
+      mode: "tui",
+      cwd: parentCwd,
+      model: { id: "m" },
+      thinkingLevel: "off",
+      isIdle: () => true,
+      sessionManager: { getBranch: () => [] },
+      getContextUsage: () => null,
+      ui: {
+        theme: plainTheme,
+        setHeader() {},
+        setFooter() {},
+        getEditorComponent: () => undefined,
+        setEditorComponent() {},
+        setWorkingIndicator() {},
+        setWorkingMessage() {},
+        setHiddenThinkingLabel() {},
+        setWidget: (key, factory, opts) => {
+          widgetCalls.push({ key, factory, opts });
+        },
+        notify() {},
+      },
+    };
+    if (!controller.isEnabled()) controller.handleToggleCommand("on", tuiCtx);
+
+    // Idle with 0 live workers -> widget NOT mounted
+    controller.apply(tuiCtx);
+    assert.equal(widgetCalls.length, 0);
+
+    // Live worker appears -> mounted aboveEditor
+    liveList = [workers[0]];
+    controller.syncHarnessWidget(tuiCtx);
+    assert.equal(widgetCalls.length, 1);
+    assert.equal(widgetCalls[0].key, "pi-deck-harness");
+    assert.deepEqual(widgetCalls[0].opts, { placement: "aboveEditor" });
+    const renderedWidget = widgetCalls[0].factory({}, plainTheme).render(100);
+    assert.equal(renderedWidget.length, 1);
+    assert.ok(renderedWidget[0].includes("HARNESS LIVE"));
+
+    // All workers finish -> cleared immediately
+    liveList = [];
+    controller.syncHarnessWidget(tuiCtx);
+    assert.equal(widgetCalls.length, 2);
+    assert.equal(widgetCalls[1].factory, undefined);
+
+    // Mounted again then restore() clears it
+    liveList = [workers[1]];
+    controller.syncHarnessWidget(tuiCtx);
+    assert.equal(widgetCalls.length, 3);
+    controller.restore(tuiCtx);
+    assert.equal(widgetCalls.length, 4);
+    assert.equal(widgetCalls[3].key, "pi-deck-harness");
+    assert.equal(widgetCalls[3].factory, undefined);
+  });
+
+  await test("/cockpit-ui minimal mode persists cleanly, stays backwards-compatible, and renders minimal footer", () => {
+    const cfgPath = getCockpitUiConfigPath();
+    // Legacy config without mode defaults to full
+    fs.writeFileSync(cfgPath, JSON.stringify({ enabled: true }), "utf8");
+    assert.deepEqual(loadCockpitUiConfig(), { enabled: true, mode: "full" });
+
+    // Format reactor bar uses crisp hairline glyphs
+    assert.equal(formatReactorBar(50, 8), "━━━━────");
+
+    const plainTheme = { fg: (_c, s) => s };
+    let capturedFooter = null;
+    const notices = [];
+    const tuiCtx = {
+      mode: "tui",
+      cwd: parentCwd,
+      model: { id: "gemini-helium" },
+      thinkingLevel: "high",
+      isIdle: () => true,
+      sessionManager: { getBranch: () => [] },
+      getContextUsage: () => ({ percent: 25, tokens: 250000, contextWindow: 1000000 }),
+      ui: {
+        theme: plainTheme,
+        setHeader() {},
+        setFooter: (fn) => {
+          capturedFooter = fn(
+            { requestRender() {} },
+            plainTheme,
+            { onBranchChange: () => () => {}, getGitBranch: () => "main" },
+          );
+        },
+        getEditorComponent: () => undefined,
+        setEditorComponent() {},
+        setWorkingIndicator() {},
+        setWorkingMessage() {},
+        setHiddenThinkingLabel() {},
+        notify: (msg) => notices.push(msg),
+      },
+    };
+    const controller = new CockpitUiController({
+      isSubagent: false,
+      terminalId: "t_min",
+      isWorking: () => false,
+      getPhase: () => "idle",
+      getTokPerSec: () => 58,
+      getCacheHitPct: () => 92,
+      getActiveTool: () => null,
+      getRoleId: () => null,
+      isRoleWritable: () => false,
+      getParentAddress: () => null,
+      getActiveTier: () => null,
+      getLiveWorkerCount: () => 1,
+    });
+
+    controller.handleToggleCommand("minimal", tuiCtx);
+    assert.equal(controller.isEnabled(), true);
+    assert.equal(controller.getMode(), "minimal");
+    assert.deepEqual(loadCockpitUiConfig(), { enabled: true, mode: "minimal" });
+    const minLine = capturedFooter.render(100)[0];
+    assert.equal(minLine.indexOf("◈"), 2);
+    assert.ok(minLine.includes("main"));
+    assert.ok(minLine.includes("CTX 25%"));
+    assert.ok(!minLine.includes("CH 92%"), "minimal footer must omit CH");
+    assert.ok(!minLine.includes("tok/s"), "minimal footer must omit tok/s");
+    assert.ok(!minLine.includes("gemini-helium"), "minimal footer must omit modelId");
+
+    // Switching back to "on" restores full mode
+    controller.handleToggleCommand("on", tuiCtx);
+    assert.equal(controller.getMode(), "full");
+    assert.deepEqual(loadCockpitUiConfig(), { enabled: true, mode: "full" });
+    const fullLine = capturedFooter.render(140)[0];
+    assert.ok(fullLine.includes("CH 92%"));
+    assert.ok(fullLine.includes("58 tok/s"));
+    assert.ok(fullLine.includes("gemini-helium"));
+
+    // Split integer/decimal luminance in cost
+    const taggedTheme = { fg: (c, s) => `<${c}:${s}>` };
+    const costLine = formatFooterLine(
+      {
+        cwd: parentCwd,
+        gitBranch: "main",
+        terminalId: "t_min",
+        liveWorkers: 0,
+        contextPercent: 25,
+        contextTokens: 250000,
+        contextWindow: 1000000,
+        cacheHitPct: 92,
+        tokPerSec: 58,
+        totalCost: 16.58,
+        modelId: "gemini-helium",
+        thinkingLevel: "high",
+        minimal: true,
+      },
+      90,
+      taggedTheme,
+    );
+    assert.ok(costLine.includes("<toolTitle:$16><muted:.58>"), `expected split cost luminance, got: ${costLine}`);
+    assert.ok(notices.some((n) => n.includes("minimal")));
   });
 
   console.log(results.join("\n"));

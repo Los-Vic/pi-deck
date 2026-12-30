@@ -31,10 +31,10 @@ import {
   deckIcon,
   luminanceHex,
   formatShortcut,
+  renderOpticalGlow,
 } from "./chrome_primitives.js";
 
 const RAIL_CELL = 32;
-const SIDE_MIN = 48;
 const FALLBACK = 60000;
 const AT_ONCE = 6;
 
@@ -545,66 +545,98 @@ export class DeckSpaceList {
     return out.filter((r) => this.shown.has(r.w.id));
   }
 
-  gitTail(g, tree, name, t, active) {
-    const raw = g.branch ?? "detached";
-    const fullName = name.toLowerCase();
-    const emoji = EMOJI.exec(name)?.[0];
-    const label = emoji
-      ? name.slice(emoji.length).trim().toLowerCase()
-      : fullName;
-    const same = (a) => {
-      const text = a.toLowerCase();
-      return text === fullName || text === label;
-    };
-    const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
-    const repo = tree || same(g.name) ? "" : g.name;
-    const where = [repo, branch].filter(Boolean).join(" · ");
-    return h_flex()
-      .flex_auto()
-      .min_w(where ? SIDE_MIN : 0)
-      .gap(4)
-      .justify_end()
-      .items_center()
-      .font_family(monoFont())
-      .text_size(9.5)
-      .text_color(active ? t.muted : t.dim)
-      .when(Boolean(where), (el) =>
-        el.child(
-          div()
-            .min_w(0)
-            .max_w(104)
-            .truncate()
-            .tooltip(where)
-            .child(where),
-        ),
-      )
-      .when(g.ahead > 0, (el) =>
-        el.child(div().flex_none().text_color(t.ansi2).child(`↑${g.ahead}`)),
-      )
-      .when(g.behind > 0, (el) =>
-        el.child(div().flex_none().text_color(t.ansi3).child(`↓${g.behind}`)),
-      );
-  }
-
-  row({ w, i, g, tree }, t, fill, fromIndex, sp) {
+  tile({ w, i, g, tree }, t, fill, fromIndex, sp, slotNum = i + 1) {
     const pal = deckPalette(t);
     const on = w.active;
     const hovered = this.hoveredId === w.id;
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
     const tabCount = Array.isArray(w.tabs) ? w.tabs.length : 0;
+    const displayName =
+      emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name;
+    const rawPath = (place(w, panes()) || w.folder || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const pathSegs = rawPath ? rawPath.split("/").filter(Boolean) : [];
+    const pathLast = pathSegs[pathSegs.length - 1] || "";
+    const pathParent = pathSegs.length >= 2 ? pathSegs[pathSegs.length - 2] : "";
+    const folderSub = !rawPath
+      ? w.machine
+        ? w.machine.toUpperCase()
+        : "LOCAL"
+      : displayName === "~"
+        ? "HOME"
+        : pathLast.toLowerCase() === displayName.toLowerCase() && pathParent
+          ? `${pathParent}/${pathLast}`
+          : pathLast || rawPath;
+    const subLabel = g ? g.branch || g.name || "git" : folderSub;
+    const statusDotColor =
+      w.status === "blocked"
+        ? t.blocked
+        : w.status === "working"
+          ? t.working
+          : w.status === "done"
+            ? t.ansi2
+            : on
+              ? t.accent
+              : withAlpha(pal.steel, "55");
+    const statusDotSize =
+      w.status === "blocked" ||
+      w.status === "working" ||
+      w.status === "done" ||
+      on
+        ? 5
+        : 4;
+    const statusLabel =
+      w.status === "blocked" ||
+      w.status === "working" ||
+      w.status === "done"
+        ? w.status
+        : on
+          ? "active"
+          : "idle";
+    const gitSummary = g
+      ? [
+          g.name && g.branch
+            ? `${g.name} (${g.branch})`
+            : g.branch || g.name || "git",
+          g.ahead > 0 ? `↑${g.ahead}` : null,
+          g.behind > 0 ? `↓${g.behind}` : null,
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : null;
+    const tooltipText = [
+      w.name,
+      rawPath || w.folder || null,
+      gitSummary,
+      tabCount > 0 ? `${tabCount} ${tabCount === 1 ? "tab" : "tabs"}` : null,
+      statusLabel,
+    ]
+      .filter(Boolean)
+      .join(" · ");
 
     return v_flex()
       .relative()
       .id(`deck-space-${w.id}`)
-      .h(tree ? 25 : 28)
-      .px(8)
-      .flex_none()
-      .justify_center()
+      .h(46)
+      .flex_1()
+      .min_w(0)
+      .px(7)
+      .py(5)
+      .justify_between()
       .overflow_hidden()
-      .when(on, (el) => el.bg(withAlpha(t.surface, "d0")))
-      .when(!on && hovered, (el) => el.bg(withAlpha(t.surface, "66")))
+      .border_1()
+      .when(on, (el) =>
+        el
+          .bg(withAlpha(t.surface, "e8"))
+          .border_color(withAlpha(t.accent, "66")),
+      )
+      .when(!on, (el) =>
+        el
+          .bg(withAlpha(t.surface, hovered ? "a8" : "48"))
+          .border_color(hovered ? pal.hairline : pal.hairlineSoft),
+      )
       .cursor_pointer()
+      .tooltip(tooltipText)
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
       .on_hover((over, cx) => {
         const next = over ? w.id : this.hoveredId === w.id ? null : this.hoveredId;
@@ -646,9 +678,18 @@ export class DeckSpaceList {
         cx.stop_propagation();
         this.menu(w);
       })
-      // Architectural active highlight: crisp 2px solid left vertical bar
       .when(on, (el) =>
-        el.child(div().absolute().top(0).bottom(0).left(0).w(2).bg(t.accent)),
+        el
+          .child(
+            renderOpticalGlow(t, {
+              tone: w.status === "blocked" ? "alert" : "accent",
+              opacity: 0.16,
+              size: 78,
+              right: -22,
+              top: -22,
+            }),
+          )
+          .child(div().absolute().top(0).bottom(0).left(0).w(2).bg(t.accent)),
       )
       .when(
         this.pressed !== null && this.over === w.id && this.pressed !== w.id,
@@ -656,74 +697,125 @@ export class DeckSpaceList {
           el.child(
             div()
               .absolute()
-              .left(0)
-              .right(0)
-              .h(2)
+              .top(0)
+              .bottom(0)
+              .w(2)
               .bg(t.accent)
-              .when(fromIndex < i, (line) => line.bottom(0))
-              .when(fromIndex > i, (line) => line.top(0)),
+              .when(fromIndex > i, (line) => line.left(0))
+              .when(fromIndex < i, (line) => line.right(0)),
           ),
       )
       .child(
         h_flex()
           .relative()
-          .gap(7)
+          .w_full()
           .items_center()
-          .when(Boolean(tree), (el) =>
-            el
-              .pl(16)
-              .child(deckIcon("branch", 12).text_color(on ? t.accent : t.dim)),
-          )
-          .when(!tree && letters, (el) =>
-            el.child(letterMark(w.name, fill, 17, 9.5)),
-          )
-          .when(!tree && !letters, (el) =>
-            el.child(
-              h_flex()
-                .w(14)
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .child(
-                  emoji
-                    ? div().text_size(12.5).child(emoji)
-                    : div().size(7).bg(fill),
+          .justify_between()
+          .gap(4)
+          .child(
+            h_flex()
+              .items_center()
+              .gap(4.5)
+              .min_w(0)
+              .when(Boolean(tree), (el) =>
+                el.child(
+                  deckIcon("branch", 11).text_color(on ? pal.cool : t.dim),
                 ),
-            ),
+              )
+              .when(!tree && letters, (el) =>
+                el.child(letterMark(w.name, fill, 15, 8.5)),
+              )
+              .when(!tree && !letters, (el) =>
+                el.child(
+                  emoji
+                    ? div().text_size(10).line_height(1).flex_none().child(emoji)
+                    : div().size(10).flex_none().bg(fill),
+                ),
+              )
+              .child(
+                div()
+                  .flex_none()
+                  .font_family(monoFont())
+                  .text_size(8.5)
+                  .line_height(1)
+                  .text_color(on ? pal.steel : t.dim)
+                  .child(String(slotNum).padStart(2, "0")),
+              ),
           )
           .child(
-            div()
-              .flex_initial()
-              .min_w(SIDE_MIN)
-              .truncate()
-              .font_family(monoFont())
-              .text_size(11)
-              .when(on, (d) => d.font_bold())
-              .text_color(on ? pal.ink : hovered ? pal.ink : t.muted)
+            h_flex()
+              .items_center()
+              .gap(4)
+              .flex_none()
+              .when(tabCount > 0, (el) =>
+                el.child(
+                  div()
+                    .flex_none()
+                    .font_family(monoFont())
+                    .text_size(8.5)
+                    .line_height(1)
+                    .text_color(on ? pal.cool : t.dim)
+                    .child(`${tabCount}T`),
+                ),
+              )
               .child(
-                emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name,
-              ),
-          )
-          .child(g ? this.gitTail(g, tree, w.name, t, on) : div().flex_1())
-          .when(
-            w.status === "blocked" || w.status === "done",
-            (el) =>
-              el.child(
                 div()
-                  .size(5.5)
+                  .size(statusDotSize)
                   .flex_none()
-                  .bg(statusTone(t, w.status)),
+                  .bg(statusDotColor),
               ),
+          ),
+      )
+      .child(
+        v_flex()
+          .relative()
+          .w_full()
+          .min_w(0)
+          .gap(1)
+          .child(
+            div()
+              .w_full()
+              .min_w(0)
+              .truncate()
+              .font_family(displayFont())
+              .text_size(11.5)
+              .line_height(1.1)
+              .font_weight(on ? 700 : 600)
+              .text_color(on || hovered ? pal.ink : t.foreground)
+              .child(displayName),
           )
-          .when(tabCount > 1 && !g, (el) =>
-            el.child(
-              div()
-                .flex_none()
-                .font_family(monoFont())
-                .text_size(9.5)
-                .text_color(on ? t.muted : t.dim)
-                .child(String(tabCount)),
-            ),
+          .child(
+            h_flex()
+              .w_full()
+              .min_w(0)
+              .items_center()
+              .gap(3.5)
+              .font_family(monoFont())
+              .text_size(8.5)
+              .line_height(1.1)
+              .child(
+                div()
+                  .min_w(0)
+                  .truncate()
+                  .text_color(
+                    g
+                      ? on
+                        ? pal.cool
+                        : withAlpha(pal.cool, "aa")
+                      : t.dim,
+                  )
+                  .child(subLabel),
+              )
+              .when(Boolean(g && g.ahead > 0), (el) =>
+                el.child(
+                  div().flex_none().text_color(t.ansi2).child(`↑${g.ahead}`),
+                ),
+              )
+              .when(Boolean(g && g.behind > 0), (el) =>
+                el.child(
+                  div().flex_none().text_color(t.ansi3).child(`↓${g.behind}`),
+                ),
+              ),
           ),
       );
   }
@@ -779,14 +871,66 @@ export class DeckSpaceList {
   }
 
   grouped(t, collapsed, sp, ms, colors) {
+    const pal = deckPalette(t);
     const rows = this.ordered(sp, ms);
     const fromIndex =
       this.pressed === null ? -1 : sp.findIndex((s) => s.id === this.pressed);
-    const draw = (r) => {
-      const fill = markFill(t, colors[r.w.id]);
-      return collapsed
-        ? this.compact(r, t, fill)
-        : this.row(r, t, fill, fromIndex, sp);
+    const drawCompact = (r) => this.compact(r, t, markFill(t, colors[r.w.id]));
+    const newSlot = (machineName, passMachine) => {
+      const slotKey = machineName ?? "local";
+      return h_flex()
+        .id(`deck-space-new-slot-${slotKey}`)
+        .h(46)
+        .flex_1()
+        .min_w(0)
+        .items_center()
+        .justify_center()
+        .gap(4)
+        .border_1()
+        .border_color(pal.hairlineSoft)
+        .font_family(monoFont())
+        .text_size(9.5)
+        .font_semibold()
+        .text_color(t.dim)
+        .hover((s) =>
+          s
+            .bg(withAlpha(t.surface, "66"))
+            .border_color(pal.hairline)
+            .text_color(pal.ink),
+        )
+        .cursor_pointer()
+        .tooltip(machineName ? `New space on ${machineName}` : "New space")
+        .on_click(() =>
+          passMachine
+            ? run("space.new", { machine: machineName ?? "" })
+            : run("space.new"),
+        )
+        .child(deckIcon("plus", 10))
+        .child("NEW");
+    };
+    const renderItems = (list, machineName, passMachine) => {
+      if (collapsed) return list.map(drawCompact);
+      const paired = [];
+      for (let idx = 0; idx < list.length; idx += 2) {
+        const a = list[idx];
+        const b = list[idx + 1];
+        const pair = h_flex()
+          .w_full()
+          .gap(5)
+          .flex_none()
+          .child(
+            this.tile(a, t, markFill(t, colors[a.w.id]), fromIndex, sp, idx + 1),
+          );
+        if (b) {
+          pair.child(
+            this.tile(b, t, markFill(t, colors[b.w.id]), fromIndex, sp, idx + 2),
+          );
+        } else {
+          pair.child(newSlot(machineName, passMachine));
+        }
+        paired.push(pair);
+      }
+      return paired;
     };
     this.activeAt = -1;
     let before = 0;
@@ -823,8 +967,10 @@ export class DeckSpaceList {
 
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex((r) => r.w.active);
-      return rows.map(draw);
+      const activeIdx = rows.findIndex((r) => r.w.active);
+      this.activeAt =
+        activeIdx < 0 ? -1 : collapsed ? activeIdx : Math.floor(activeIdx / 2);
+      return renderItems(rows, null, false);
     }
 
     const machineNames = [null, ...remote];
@@ -1067,11 +1213,13 @@ export class DeckSpaceList {
         ...(folded
           ? []
           : mine.length
-            ? mine.map(draw)
+            ? renderItems(mine, m, true)
             : [loading(m) ? loadingRow(m) : cell(empty)]),
       ];
       const first = folded ? -1 : mine.findIndex((r) => r.w.active);
-      if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
+      const firstRow =
+        first < 0 ? -1 : collapsed ? first : Math.floor(first / 2);
+      if (firstRow >= 0) this.activeAt = before + 1 + guidance.length + firstRow;
       before += items.length;
       return items;
     });
@@ -1154,7 +1302,7 @@ export function renderSpacesSectionHeader({ count, narrow, t }) {
     .relative()
     .h(26)
     .flex_none()
-    .px(9)
+    .px(8)
     .gap(6)
     .items_center()
     .child(

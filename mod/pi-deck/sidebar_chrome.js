@@ -140,8 +140,7 @@ export function renderSidebarTop(t, narrow, mac, width) {
 
   return shell
     .pt(10)
-    .pl(9)
-    .pr(8)
+    .px(8)
     .gap(5)
     .items_center()
     .child(renderSidebarSearch(t, mac, width))

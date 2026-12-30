@@ -17,7 +17,7 @@
     "sage": "#7fa882",
     "slateSage": "#7d9c91",
     "crimson": "#d65d5a",
-    "silkSilver": "#c7c4bc",
+    "silkSilver": "#dcd6ca",
     "textPrimary": "#b5b2ab",
     "textMuted": "#82807c",
     "textDim": "#565451",
@@ -54,7 +54,7 @@
     "mdHeading": "vermilionBright",
     "mdLink": "ember",
     "mdLinkUrl": "textDim",
-    "mdCode": "sage",
+    "mdCode": "slateSage",
     "mdCodeBlock": "textPrimary",
     "mdCodeBlockBorder": "borderLine",
     "mdQuote": "textMuted",
@@ -80,7 +80,7 @@
     "thinkingHigh": "vermilion",
     "thinkingXhigh": "ember",
     "thinkingMax": "ochre",
-    "bashMode": "sage"
+    "bashMode": "slateSage"
   },
   "export": {
     "pageBg": "#121213",

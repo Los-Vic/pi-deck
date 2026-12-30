@@ -18,7 +18,7 @@
     "mistTeal": "#69aeb9",
     "champagne": "#d1a567",
     "rose": "#d46878",
-    "silkLavender": "#c4bcd6",
+    "silkLavender": "#dcd6ec",
     "textPrimary": "#b2a9c4",
     "textMuted": "#827896",
     "textDim": "#58506c",
@@ -55,7 +55,7 @@
     "mdHeading": "amethystBright",
     "mdLink": "iris",
     "mdLinkUrl": "textDim",
-    "mdCode": "jade",
+    "mdCode": "mistTeal",
     "mdCodeBlock": "textPrimary",
     "mdCodeBlockBorder": "borderLine",
     "mdQuote": "textMuted",
@@ -81,7 +81,7 @@
     "thinkingHigh": "amethyst",
     "thinkingXhigh": "amethystBright",
     "thinkingMax": "champagne",
-    "bashMode": "jade"
+    "bashMode": "mistTeal"
   },
   "export": {
     "pageBg": "#120f18",

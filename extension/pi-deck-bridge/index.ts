@@ -489,6 +489,19 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       if (isSubagent) return 0;
       return harnessStore.snapshot().filter((w) => w.status === "working" || w.status === "blocked").length;
     },
+    getLiveWorkers: () => {
+      if (isSubagent) return [];
+      return harnessStore
+        .snapshot()
+        .filter((w) => w.status === "working" || w.status === "blocked")
+        .map((w) => ({
+          role: w.role,
+          termName: w.termName,
+          title: w.title,
+          status: w.status as "working" | "blocked",
+          startedAt: w.startedAt,
+        }));
+    },
     getEditorPaddingX: () => {
       const rawPad = (pi as { getSettings?: () => { editorPaddingX?: unknown } }).getSettings?.()?.editorPaddingX;
       return typeof rawPad === "number" && Number.isFinite(rawPad) && rawPad >= 2 ? Math.floor(rawPad) : 2;
@@ -557,7 +570,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   };
 
   pi.registerCommand("cockpit-ui", {
-    description: "Toggle Pi Deck tactical Cockpit TUI chrome (on|off|toggle)",
+    description: "Toggle Pi Deck tactical Cockpit TUI chrome (on|off|minimal|toggle)",
     handler: async (args, ctx) => {
       cockpitUi.handleToggleCommand(args ?? "", ctx);
     },
@@ -901,6 +914,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         if (newlySettledWorkers.length > 0) {
           consumeWritableSnapshots(newlySettledWorkers, sessionEpoch);
         }
+        cockpitUi.syncHarnessWidget(ctx);
         setCmdAck(cmd, "ok", "Workers synced");
         return;
       }
@@ -989,7 +1003,10 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         .then(({ changed, newlySettledWorkers }) => {
           if (epoch !== sessionEpoch) return;
           if (newlySettledWorkers.length > 0) consumeWritableSnapshots(newlySettledWorkers, epoch);
-          if (changed) publish();
+          if (changed) {
+            cockpitUi.syncHarnessWidget(ctx);
+            publish();
+          }
         })
         .catch(() => {});
     }, HC_POLL_INTERVAL_MS);
@@ -1089,7 +1106,10 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
           .then(({ changed, newlySettledWorkers }) => {
             if (epoch !== sessionEpoch) return;
             if (newlySettledWorkers.length > 0) consumeWritableSnapshots(newlySettledWorkers, epoch);
-            if (changed) publish(true);
+            if (changed) {
+              cockpitUi.syncHarnessWidget(ctx);
+              publish(true);
+            }
           })
           .catch(() => {});
       }
@@ -1340,6 +1360,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     if (event.toolName === "herdr_dispatch") {
       const trusted = isTrusted(ctx);
       harnessStore.onDispatchStart(event.toolCallId, event.args, ctx.cwd, trusted);
+      cockpitUi.syncHarnessWidget(ctx);
       if (harnessStore.isWritableDispatch(event.args, ctx.cwd, trusted)) {
         preDispatchSnapshots.set(
           event.toolCallId,
@@ -1357,6 +1378,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     if (isSubagent) return;
     if (event.toolName === "herdr_dispatch") {
       if (harnessStore.onDispatchUpdate(event.toolCallId, event.partialResult)) {
+        cockpitUi.syncHarnessWidget(ctx);
         publish();
       }
     }
@@ -1416,6 +1438,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         ctx.cwd,
         trusted,
       );
+      cockpitUi.syncHarnessWidget(ctx);
       if (changed) publish(true);
 
       const prePromise = preDispatchSnapshots.get(event.toolCallId);

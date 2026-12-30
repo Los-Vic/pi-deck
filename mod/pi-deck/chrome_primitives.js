@@ -313,8 +313,8 @@ export function renderChamferFrame({
       .border_1()
       .border_color(borderCol);
   }
-  const ix = Math.max(0.28, Math.min(1.2, cutX * 0.065));
-  const iy = Math.max(0.28, Math.min(1.8, cutY * 0.065));
+  const ix = 0.25;
+  const iy = 0.35;
   const verts = buildChamferVertices(cutX, cutY, ix, iy);
   const [x0, y0] = verts[0];
   const polyFill = buildPolygonFill(verts);
@@ -359,25 +359,25 @@ export function renderChamferFrame({
   const tlX = Math.min(20, Math.max(6, cutX * 2.2));
 
   if (leftRailCol) {
-    // Continuous mitered vector rail: bottom-left bevel -> left edge -> 90° top-left corner
+    // Clean mitered vector rail: bottom-left bevel up the left edge to the 90° top-left corner
     leftEmitterRail = buildStrokePath(
-      [verts[4], verts[5], verts[0], [`${tlX.toFixed(2)}%`, y0]],
-      2.0,
+      [verts[4], verts[5], verts[0]],
+      1.3,
       false,
     );
   }
 
   if (accentCol && !quiet) {
-    bevelTopRight = buildStrokePath([verts[1], verts[2]], 1.7, false);
+    bevelTopRight = buildStrokePath([verts[1], verts[2]], 1.25, false);
     if (!leftRailCol) {
-      bevelBottomLeft = buildStrokePath([verts[4], verts[5]], 1.7, false);
+      bevelBottomLeft = buildStrokePath([verts[4], verts[5]], 1.25, false);
       cornerTopLeft = buildStrokePath(
         [
           [x0, `${tlY.toFixed(2)}%`],
           [x0, y0],
           [`${tlX.toFixed(2)}%`, y0],
         ],
-        1.6,
+        1.25,
         false,
       );
     }

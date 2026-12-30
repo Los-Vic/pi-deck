@@ -348,7 +348,7 @@ export function renderAvionicsGauge(
             .child(
               div()
                 .font_family(displayFont())
-                .text_size(Math.max(19, ts.hero + 4))
+                .text_size(Math.max(21, ts.hero + 5))
                 .line_height(1.0)
                 .font_weight(800)
                 .text_color(pct !== null && pct !== undefined ? pal.ink : t.dim)
@@ -649,10 +649,10 @@ export function renderOscilloscopeVisor({
     .when(isAlertWave, (el) =>
       el.child(renderSlashOverlay(withAlpha(waveCol, "10"), 1.2, 9)),
     )
-    // Graticule time-base divisions
-    .child(div().absolute().top(0).bottom(0).left("25%").w(1).bg(withAlpha(t.border, "22")))
-    .child(div().absolute().top(0).bottom(0).left("50%").w(1).bg(withAlpha(t.border, "30")))
-    .child(div().absolute().top(0).bottom(0).left("75%").w(1).bg(withAlpha(t.border, "22")))
+    // Tektronix vertical graticule time-base division hairlines
+    .child(div().absolute().top(0).bottom(0).left("25%").w(1).bg(withAlpha(pal.steel, "1a")))
+    .child(div().absolute().top(0).bottom(0).left("50%").w(1).bg(withAlpha(pal.steel, "1a")))
+    .child(div().absolute().top(0).bottom(0).left("75%").w(1).bg(withAlpha(pal.steel, "1a")))
     .when(Boolean(midGridStroke), (el) =>
       el.child(
         globalThis.window
@@ -711,6 +711,18 @@ export function renderOscilloscopeVisor({
     )
     .when(Boolean(crestStroke), (el) =>
       el.child(globalThis.window.paint_path(crestStroke, lineBg).absolute().inset_0()),
+    )
+    // Soft phosphor sweep wake trailing behind the right-side active playhead
+    .when(isWorking && canPaint && Boolean(Background?.linear_gradient), (el) =>
+      el.child(
+        div()
+          .absolute()
+          .top(1)
+          .bottom(1)
+          .right(7)
+          .w(36)
+          .child(renderGradientOverlay(90, withAlpha(waveCol, "00"), withAlpha(waveCol, "1c"))),
+      ),
     )
     // Playhead phosphor bloom
     .when(isWorking || isAlertWave, (el) =>
@@ -944,24 +956,40 @@ export function renderContextRing(pct, size, strokeW, color, trackColor, labelTe
     );
 }
 
-export function renderDiffStatBar(added, removed, t) {
+export function renderDiffStatBar(added, removed, t, maxChurn = 0) {
   const a = Math.max(0, Number(added) || 0);
   const r = Math.max(0, Number(removed) || 0);
   const tot = a + r;
+  const barW = 28;
   if (tot <= 0) {
-    return div().w(20).h(3.5).flex_none().bg(withAlpha(t.raised, "aa"));
+    return div().w(barW).h(3.5).flex_none().bg(withAlpha(t.background, "cc"));
   }
-  const addPct = Math.max(a > 0 ? 15 : 0, Math.min(100, (a / tot) * 100));
-  const remPct = Math.max(0, 100 - addPct);
+  const safeMax = Number(maxChurn) > 0 ? Number(maxChurn) : 0;
+  const fillRatio = safeMax > 0 ? Math.max(0.18, Math.min(1, Math.sqrt(tot / safeMax))) : 1;
+  const fillPx = safeMax > 0 ? Math.max(5, Math.min(barW, Math.round(barW * fillRatio))) : barW;
+
+  if (a > 0 && r > 0) {
+    const usable = Math.max(2, fillPx - 1);
+    const addPx = Math.max(1, Math.min(usable - 1, Math.round((a / tot) * usable)));
+    const remPx = Math.max(1, usable - addPx);
+    return h_flex()
+      .w(barW)
+      .h(3.5)
+      .flex_none()
+      .overflow_hidden()
+      .bg(withAlpha(t.background, "cc"))
+      .child(div().w(addPx).h_full().flex_none().bg(t.ansi2))
+      .child(div().w(1).h_full().flex_none().bg(withAlpha(t.background, "f2")))
+      .child(div().w(remPx).h_full().flex_none().bg(t.ansi1));
+  }
+
   return h_flex()
-    .w(22)
+    .w(barW)
     .h(3.5)
     .flex_none()
     .overflow_hidden()
     .bg(withAlpha(t.background, "cc"))
-    .gap(1)
-    .when(addPct > 0, (el) => el.child(div().h_full().w(`${addPct.toFixed(0)}%`).bg(t.ansi2)))
-    .when(remPct > 0, (el) => el.child(div().h_full().w(`${remPct.toFixed(0)}%`).bg(t.ansi1)));
+    .child(div().w(fillPx).h_full().flex_none().bg(a > 0 ? t.ansi2 : t.ansi1));
 }
 
 export function renderTurnPips(turn, maxTurnsHint, color, t) {

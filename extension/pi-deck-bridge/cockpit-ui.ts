@@ -20,7 +20,7 @@ export const COCKPIT_TOOL_NAMES = new Set<string>([
   "web_search",
   "fetch_content",
 ]);
-const RADAR_FRAMES = ["◢", "◣", "◤", "◥"] as const;
+const RADAR_FRAMES = ["▁▄", "▄▆", "▆▄", "▄▁"] as const;
 const RADAR_INTERVAL_MS = 130;
 const WORKING_MSG_THROTTLE_MS = 350;
 const GIT_BRANCH_CACHE_TTL_MS = 3000;
@@ -39,9 +39,56 @@ function hasSetText(value: unknown): value is { setText: (s: string) => void } {
   return Boolean(value && typeof (value as { setText?: unknown }).setText === "function");
 }
 
+export type ThemeColorValue = string | { readonly kind: string; [key: string]: unknown };
+
+export type CockpitUiMode = "full" | "minimal";
+
 export interface ThemeLike {
   fg(color: string, text: string): string;
   bold?(text: string): string;
+  style?(
+    text: string,
+    options: {
+      fg?: ThemeColorValue;
+      bg?: ThemeColorValue;
+      bold?: boolean;
+      italic?: boolean;
+      dim?: boolean;
+    },
+  ): string;
+  colors?: Readonly<Record<string, ThemeColorValue>>;
+}
+
+function boldText(theme: ThemeLike, text: string): string {
+  return typeof theme.bold === "function" ? theme.bold(text) : text;
+}
+
+const FALLBACK_DARK_RGB = Object.freeze({ kind: "rgb", r: 18, g: 18, b: 19 });
+
+export function renderInvertedPlate(
+  theme: ThemeLike,
+  text: string,
+  bgToken: string,
+  fallbackFgToken = bgToken,
+): string {
+  const bgColor = theme.colors ? theme.colors[bgToken] : undefined;
+  if (typeof theme.style === "function" && theme.colors && bgColor !== undefined) {
+    const darkInk =
+      theme.colors.toolSuccessBg ||
+      theme.colors.customMessageBg ||
+      (typeof bgColor === "string" ? "#121213" : FALLBACK_DARK_RGB);
+    return theme.style(text, { fg: darkInk, bg: bgColor, bold: true });
+  }
+  const s = theme.fg(fallbackFgToken, text);
+  return typeof theme.bold === "function" ? theme.bold(s) : s;
+}
+
+export interface CockpitLiveWorker {
+  role: string;
+  termName: string;
+  title?: string;
+  status: "working" | "blocked";
+  startedAt: number;
 }
 
 export interface CockpitHeaderInput {
@@ -71,6 +118,7 @@ export interface CockpitFooterInput {
   totalCost: number;
   modelId: string;
   thinkingLevel: string;
+  minimal?: boolean;
 }
 
 export interface CockpitEditorBorderInput {
@@ -102,7 +150,30 @@ export interface CockpitUiTelemetrySource {
   getParentAddress(): string | null;
   getActiveTier(ctx: ExtensionContext): string | null;
   getLiveWorkerCount(): number;
+  getLiveWorkers?: () => ReadonlyArray<CockpitLiveWorker>;
   getEditorPaddingX?: () => number | undefined;
+}
+
+export function loadCockpitUiConfig(): { enabled: boolean; mode: CockpitUiMode } {
+  try {
+    const raw = fs.readFileSync(getCockpitUiConfigPath(), "utf8");
+    const parsed = JSON.parse(raw) as { enabled?: unknown; mode?: unknown };
+    const enabled = typeof parsed.enabled === "boolean" ? parsed.enabled : true;
+    const mode: CockpitUiMode = parsed.mode === "minimal" ? "minimal" : "full";
+    return { enabled, mode };
+  } catch {
+    return { enabled: true, mode: "full" };
+  }
+}
+
+export function saveCockpitUiConfig(enabled: boolean, mode: CockpitUiMode): void {
+  const cfgPath = getCockpitUiConfigPath();
+  try {
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    fs.writeFileSync(cfgPath, JSON.stringify({ enabled, mode }, null, 2) + "\n", "utf8");
+  } catch {
+    // Non-fatal: keep runtime state even if filesystem is read-only
+  }
 }
 
 function resolveAgentDir(): string {
@@ -114,23 +185,11 @@ export function getCockpitUiConfigPath(): string {
 }
 
 export function loadCockpitUiEnabled(): boolean {
-  try {
-    const raw = fs.readFileSync(getCockpitUiConfigPath(), "utf8");
-    const parsed = JSON.parse(raw) as { enabled?: unknown };
-    return typeof parsed.enabled === "boolean" ? parsed.enabled : true;
-  } catch {
-    return true;
-  }
+  return loadCockpitUiConfig().enabled;
 }
 
 export function saveCockpitUiEnabled(enabled: boolean): void {
-  const cfgPath = getCockpitUiConfigPath();
-  try {
-    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
-    fs.writeFileSync(cfgPath, JSON.stringify({ enabled }, null, 2) + "\n", "utf8");
-  } catch {
-    // Non-fatal: keep runtime state even if filesystem is read-only
-  }
+  saveCockpitUiConfig(enabled, loadCockpitUiConfig().mode);
 }
 
 export function readDeckTitle(): string {
@@ -168,10 +227,10 @@ export function formatDurationCompact(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-export function formatReactorBar(percent: number, slots = 6): string {
+export function formatReactorBar(percent: number, slots = 8): string {
   const clamped = Math.max(0, Math.min(100, percent));
   const filled = Math.max(0, Math.min(slots, Math.round((clamped / 100) * slots)));
-  return "▰".repeat(filled) + "▱".repeat(Math.max(0, slots - filled));
+  return "━".repeat(filled) + "─".repeat(Math.max(0, slots - filled));
 }
 
 export function formatToolPath(rawPath: string, cwd: string): string {
@@ -234,16 +293,6 @@ function buildFramedLine(
   return fittedLeft + (gap > 0 ? borderStyle("─".repeat(gap)) : "") + fittedRight;
 }
 
-function padMiddleLine(inner: string, width: number, borderColor: (s: string) => string): string {
-  if (width <= 2) {
-    return truncateToWidth(inner, Math.max(0, width), "");
-  }
-  const innerMax = width - 2;
-  const fitted = truncateToWidth(inner, innerMax, "…");
-  const pad = Math.max(0, innerMax - visibleWidth(fitted));
-  return borderColor("│") + fitted + " ".repeat(pad) + borderColor("│");
-}
-
 function ensureWidthExact(line: string, width: number, fillChar = "─", borderStyle?: (s: string) => string): string {
   if (width <= 0) return "";
   const w = visibleWidth(line);
@@ -264,46 +313,56 @@ export function formatHeaderLines(
   const warn = (s: string) => theme.fg("warning", s);
   const dim = (s: string) => theme.fg("dim", s);
   const muted = (s: string) => theme.fg("muted", s);
-  const text = (s: string) => theme.fg("text", s);
+  const toolTitle = (s: string) => theme.fg("toolTitle", s);
+  const code = (s: string) => theme.fg("mdCode", s);
 
   const thinkingUpper = sanitizeSingleLine(input.thinkingLevel || "off").toUpperCase() || "OFF";
   const modelLabel = sanitizeSingleLine(input.modelId || "unknown") || "unknown";
   const wsName = cwdBaseName(input.cwd);
   const cleanBranch = sanitizeSingleLine(input.gitBranch);
-  const branchSeg = cleanBranch ? ` (${cleanBranch})` : "";
+  const branchSeg = cleanBranch ? " " + code(`(${cleanBranch})`) : "";
   const cleanTermId = sanitizeSingleLine(input.terminalId);
   const cleanDeckTitle = sanitizeSingleLine(input.deckTitle) || DEFAULT_DECK_TITLE;
 
   let topLeft: string;
   let topRight: string;
-  let midInner: string;
+  let coordLeft: string;
 
   if (input.isSubagent) {
     const roleUpper = sanitizeSingleLine(input.roleId || "WORKER").toUpperCase() || "WORKER";
     const modeTag = input.writable ? "RW" : "RO";
-    const idSeg = cleanTermId ? ` [${cleanTermId} · ${modeTag}]` : ` [${modeTag}]`;
-    topLeft = border("╭─ ") + warn("◆ SUBAGENT POD // ") + text(roleUpper) + muted(idSeg) + " ";
-    topRight = " " + warn("UPLINK") + border(" ─╮");
+    const idSeg = cleanTermId ? ` [${cleanTermId}]` : "";
+    topLeft = warn("◆ SUBAGENT POD // ") + boldText(theme, toolTitle(roleUpper)) + muted(idSeg) + " ";
+    topRight = " " + renderInvertedPlate(theme, ` ${modeTag} `, input.writable ? "warning" : "mdCode", "warning");
     const cleanParent = sanitizeSingleLine(input.parentAddress);
     const parentSeg = cleanParent ? `${dim("PARENT // ")}${muted(cleanParent)}   ` : "";
-    midInner = `  ${parentSeg}${dim("WORKSPACE // ")}${text(wsName)}${muted(branchSeg)}   ${dim("ENGINE // ")}${accent(modelLabel)} ${dim("·")} ${muted(thinkingUpper)}`;
+    coordLeft = `  ${parentSeg}${dim("WORKSPACE // ")}${toolTitle(wsName)}${branchSeg}   ${dim("ENGINE // ")}${accent(modelLabel)}${dim(" · ")}${muted(thinkingUpper)}`;
   } else {
     const idSeg = cleanTermId ? ` [${cleanTermId}]` : "";
     const cleanTier = sanitizeSingleLine(input.activeTier);
-    const tierSeg = cleanTier ? ` · /${cleanTier.toUpperCase()}` : "";
-    topLeft = border("╭─ ") + accent("◈ ") + text(cleanDeckTitle) + dim(" // TUI UPLINK") + muted(idSeg) + " ";
-    topRight = " " + accent("MAIN") + muted(tierSeg) + border(" ─╮");
-    midInner = `  ${dim("WORKSPACE // ")}${text(wsName)}${muted(branchSeg)}   ${dim("ENGINE // ")}${accent(modelLabel)} ${dim("·")} ${muted(thinkingUpper)}`;
+    const tierPlate = cleanTier
+      ? " " + renderInvertedPlate(theme, ` /${cleanTier.toUpperCase()} `, "accent", "accent")
+      : "";
+    topLeft = accent("◈ ") + boldText(theme, toolTitle(cleanDeckTitle)) + dim(" // TUI UPLINK") + muted(idSeg) + " ";
+    topRight = " " + renderInvertedPlate(theme, " MAIN ", "toolTitle", "accent") + tierPlate;
+    coordLeft = `  ${dim("WORKSPACE // ")}${toolTitle(wsName)}${branchSeg}   ${dim("ENGINE // ")}${accent(modelLabel)}${dim(" · ")}${muted(thinkingUpper)}`;
   }
 
-  const botLeft = border("╰─");
-  const botHint = width >= 44 ? " " + dim("[/cockpit-ui · ctrl+o expand]") + border(" ─╯") : border("─╯");
+  const line1 = ensureWidthExact(buildFramedLine(topLeft, topRight, width, border, false), width, "─", border);
 
-  const line1 = ensureWidthExact(buildFramedLine(topLeft, topRight, width, border, true), width, "─", border);
-  const line2 = padMiddleLine(midInner, width, border);
-  const line3 = ensureWidthExact(buildFramedLine(botLeft, botHint, width, border, false), width, "─", border);
+  const hintRight = width >= 44 ? dim("[/cockpit-ui · ctrl+o]") + "  " : "";
+  let line2: string;
+  if (hintRight && visibleWidth(coordLeft) + 2 + visibleWidth(hintRight) <= width) {
+    const gap = width - visibleWidth(coordLeft) - visibleWidth(hintRight);
+    line2 = coordLeft + " ".repeat(gap) + hintRight;
+  } else {
+    const fittedLeft = truncateToWidth(coordLeft, width, "");
+    const pad = Math.max(0, width - visibleWidth(fittedLeft));
+    line2 = fittedLeft + " ".repeat(pad);
+  }
+  line2 = ensureWidthExact(line2, width, " ");
 
-  return [line1, line2, line3];
+  return [line1, line2];
 }
 
 export function formatEditorTopBorder(
@@ -318,7 +377,6 @@ export function formatEditorTopBorder(
   const accent = (s: string) => theme.fg("accent", s);
   const warn = (s: string) => theme.fg("warning", s);
   const dim = (s: string) => theme.fg("dim", s);
-  const success = (s: string) => theme.fg("success", s);
 
   const hiddenSeg = hiddenLineCount > 0 ? dim(` [↑${hiddenLineCount}]`) : "";
   const cleanTermId = sanitizeSingleLine(input.terminalId);
@@ -336,8 +394,9 @@ export function formatEditorTopBorder(
   const thinkingUpper = sanitizeSingleLine(input.thinkingLevel || "off").toUpperCase() || "OFF";
   const cleanTier = sanitizeSingleLine(input.activeTier);
   const rightBadge = input.isBashMode
-    ? success("[! BASH]")
-    : accent(`[◈ ${thinkingUpper}${cleanTier ? ` · /${cleanTier.toUpperCase()}` : ""}]`);
+    ? renderInvertedPlate(theme, " ! BASH ", "mdCode", "success")
+    : renderInvertedPlate(theme, ` ${thinkingUpper} `, "toolTitle", "accent") +
+      (cleanTier ? " " + renderInvertedPlate(theme, ` /${cleanTier.toUpperCase()} `, "accent", "accent") : "");
   const right = width >= 30 ? " " + rightBadge + borderColor(" ─") : borderColor(" ─");
 
   // Keep minimal right badge even on narrow widths
@@ -363,9 +422,10 @@ export function formatEditorBottomBorder(
     return ensureWidthExact(border("─".repeat(width)), width, "─", border);
   }
 
-  const statusSeg = isWorking ? theme.fg("warning", "◆ ENGAGED") : theme.fg("dim", "◇ READY");
   const hiddenSeg = hiddenLineCount > 0 ? theme.fg("dim", ` [↓${hiddenLineCount}]`) : "";
-  const left = borderColor("─ ") + statusSeg + hiddenSeg + " ";
+  const left = isWorking
+    ? borderColor("─") + renderInvertedPlate(theme, " ◆ ENGAGED ", "warning", "warning") + hiddenSeg + " "
+    : borderColor("─ ") + theme.fg("dim", "◇ READY") + hiddenSeg + " ";
   const right = width >= 36 ? " " + theme.fg("dim", "↵ TRANSMIT · ESC") + borderColor(" ─") : borderColor(" ─");
 
   return ensureWidthExact(buildFramedLine(left, right, width, border, false), width, "─", border);
@@ -390,6 +450,13 @@ export function sumBranchCost(branch: readonly unknown[]): number {
   return total;
 }
 
+function formatSplitCost(cost: number, theme: ThemeLike): string {
+  const fixed = cost.toFixed(2);
+  const dot = fixed.indexOf(".");
+  if (dot === -1) return theme.fg("toolTitle", `$${fixed}`);
+  return theme.fg("toolTitle", `$${fixed.slice(0, dot)}`) + theme.fg("muted", fixed.slice(dot));
+}
+
 export function formatFooterLine(
   input: CockpitFooterInput,
   width: number,
@@ -401,12 +468,13 @@ export function formatFooterLine(
   const muted = (s: string) => theme.fg("muted", s);
   const warn = (s: string) => theme.fg("warning", s);
   const err = (s: string) => theme.fg("error", s);
+  const code = (s: string) => theme.fg("mdCode", s);
+  const toolTitle = (s: string) => theme.fg("toolTitle", s);
 
   const wsName = cwdBaseName(input.cwd);
   const cleanBranch = sanitizeSingleLine(input.gitBranch);
   const cleanTermId = sanitizeSingleLine(input.terminalId);
   const cleanModelId = sanitizeSingleLine(input.modelId || "unknown") || "unknown";
-  const costStr = `$${input.totalCost.toFixed(2)}`;
 
   const ctxPct = typeof input.contextPercent === "number" && Number.isFinite(input.contextPercent)
     ? Math.max(0, Math.min(100, Math.round(input.contextPercent)))
@@ -417,32 +485,39 @@ export function formatFooterLine(
 
   // Build candidate segments in priority order
   const wsSeg = accent("◈ ") + muted(wsName);
-  const branchSeg = cleanBranch ? dim(` // ${cleanBranch}`) : "";
+  const branchSeg = cleanBranch ? dim(" // ") + code(cleanBranch) : "";
   const termSeg = cleanTermId ? dim(` [${cleanTermId}]`) : "";
   const workersSeg = input.liveWorkers > 0 ? " " + warn(`◆ ${input.liveWorkers} LIVE`) : "";
 
-  const reactorFull =
+  const ctxBarFull =
     ctxPct !== null
       ? (() => {
-          const bar = formatReactorBar(ctxPct, 6);
+          const bar = formatReactorBar(ctxPct, 8);
           const tokPart =
             input.contextTokens !== null && input.contextWindow !== null
               ? ` · ${formatTokensCompact(input.contextTokens)}/${formatTokensCompact(input.contextWindow)}`
               : "";
-          return dim("REACTOR [") + ctxColor(`${bar} ${ctxPct}%`) + muted(tokPart) + dim("]");
+          return dim("CTX ") + ctxColor(`${ctxPct}% ${bar}`) + muted(tokPart);
         })()
       : "";
-  const reactorCompact =
+  const ctxBarMinimal =
     ctxPct !== null
-      ? dim("[") + ctxColor(`${ctxPct}%`) + dim("]")
+      ? dim("CTX ") + ctxColor(`${ctxPct}% ${formatReactorBar(ctxPct, 6)}`)
+      : "";
+  const ctxCompact =
+    ctxPct !== null
+      ? dim("CTX ") + ctxColor(`${ctxPct}%`)
       : "";
   const cacheSeg =
     typeof input.cacheHitPct === "number" && Number.isFinite(input.cacheHitPct) && input.cacheHitPct > 0
-      ? dim(`CH ${Math.round(input.cacheHitPct)}%`)
+      ? code(`CH ${Math.round(input.cacheHitPct)}%`)
       : "";
-  const speedSeg = input.tokPerSec !== null && input.tokPerSec > 0 ? muted(`${Math.round(input.tokPerSec)} tok/s`) : "";
+  const speedSeg =
+    input.tokPerSec !== null && input.tokPerSec > 0
+      ? boldText(theme, toolTitle(`${Math.round(input.tokPerSec)} tok/s`))
+      : "";
 
-  const costSeg = input.totalCost > 0 ? muted(costStr) : "";
+  const costSeg = input.totalCost > 0 ? formatSplitCost(input.totalCost, theme) : "";
   const modelSeg = muted(cleanModelId);
 
   // Assemble tiered variants from richest to tightest
@@ -450,12 +525,13 @@ export function formatFooterLine(
   const midGlue = ` ${dim("·")} `;
 
   const leftFull = wsSeg + branchSeg + termSeg + workersSeg;
+  const leftMinimal = wsSeg + branchSeg + workersSeg;
   const leftNoBranch = wsSeg + termSeg + workersSeg;
   const leftMin = wsSeg + workersSeg;
 
-  const midFull = joinPresent([reactorFull, cacheSeg, speedSeg], midGlue);
-  const midNoCache = joinPresent([reactorFull, speedSeg], midGlue);
-  const midCompact = joinPresent([reactorCompact, speedSeg], midGlue);
+  const midFull = joinPresent([ctxBarFull, cacheSeg, speedSeg], midGlue);
+  const midNoCache = joinPresent([ctxBarFull, speedSeg], midGlue);
+  const midCompact = joinPresent([ctxCompact, speedSeg], midGlue);
 
   const rightFull = joinPresent([costSeg, modelSeg], midGlue);
   const rightCompact = joinPresent([costSeg, muted(cleanModelId)], midGlue);
@@ -463,17 +539,23 @@ export function formatFooterLine(
   const padOuter = width >= 44;
   const innerWidth = padOuter ? width - 4 : width;
 
-  const variants: Array<{ left: string; mid: string; right: string }> =
-    innerWidth >= 72
+  const variants: Array<{ left: string; mid: string; right: string }> = input.minimal
+    ? [
+        { left: leftMinimal, mid: ctxBarMinimal, right: costSeg },
+        { left: leftMinimal, mid: ctxCompact, right: costSeg },
+        { left: leftMin, mid: ctxCompact, right: costSeg },
+        { left: wsSeg, mid: "", right: costSeg },
+      ]
+    : innerWidth >= 72
       ? [
           { left: leftFull, mid: midFull, right: rightFull },
           { left: leftFull, mid: midNoCache, right: rightFull },
           { left: leftNoBranch, mid: midNoCache, right: rightFull },
           { left: leftNoBranch, mid: midCompact, right: rightCompact },
-          { left: leftMin, mid: reactorCompact, right: costSeg },
+          { left: leftMin, mid: ctxCompact, right: costSeg },
         ]
       : [
-          { left: leftMin, mid: reactorCompact, right: costSeg },
+          { left: leftMin, mid: ctxCompact, right: costSeg },
           { left: wsSeg, mid: "", right: costSeg },
         ];
 
@@ -501,7 +583,7 @@ export function formatFooterLine(
   }
 
   // Absolute fallback: truncate tightest variant
-  const tight = joinPresent([wsSeg, reactorCompact, costSeg], sep);
+  const tight = joinPresent([wsSeg, ctxCompact, costSeg], sep);
   return wrapOuter(truncateToWidth(tight, innerWidth, "…"));
 }
 
@@ -542,11 +624,26 @@ export function summarizeToolTarget(toolName: string, args: unknown, cwd: string
     case "herdr_dispatch": {
       let target = "";
       if (Array.isArray(a.workers) && a.workers.length > 0) {
-        target = `${a.workers.length} WORKERS`;
-      } else if (typeof a.role === "string" && sanitizeSingleLine(a.role)) {
-        target = sanitizeSingleLine(a.role).toUpperCase();
+        const roleCounts = new Map<string, number>();
+        for (const w of a.workers) {
+          if (!w || typeof w !== "object") continue;
+          const rawRole = (w as Record<string, unknown>).role;
+          const roleName = typeof rawRole === "string" && sanitizeSingleLine(rawRole)
+            ? sanitizeSingleLine(rawRole).toUpperCase()
+            : "";
+          if (roleName) roleCounts.set(roleName, (roleCounts.get(roleName) ?? 0) + 1);
+        }
+        const roleSummary = [...roleCounts.entries()]
+          .slice(0, 3)
+          .map(([r, c]) => (c > 1 ? `${r}×${c}` : r))
+          .join("+");
+        target = `${a.workers.length} WORKERS${roleSummary ? ` (${roleSummary})` : ""}`;
       } else {
-        target = "WORKER";
+        const role = typeof a.role === "string" && sanitizeSingleLine(a.role)
+          ? sanitizeSingleLine(a.role).toUpperCase()
+          : "WORKER";
+        const title = truncateTextSingleLine(a.title, 36);
+        target = title ? `${role} · ${title}` : role;
       }
       const mode = a.wait === false ? " [ASYNC]" : " [WAIT]";
       return { label: "DISPATCH", detail: target + mode };
@@ -604,6 +701,9 @@ export function summarizeToolTarget(toolName: string, args: unknown, cwd: string
   }
 }
 
+const COLD_READ_TOOLS = new Set<string>(["read", "grep", "find", "ls", "web_search", "fetch_content"]);
+const WARM_WRITE_TOOLS = new Set<string>(["edit", "write"]);
+
 export function formatToolCallHeader(
   toolName: string,
   args: unknown,
@@ -611,20 +711,103 @@ export function formatToolCallHeader(
   cwd: string,
   theme: ThemeLike,
 ): string {
-  const icon = state.isRunning
-    ? theme.fg("warning", "◢")
-    : state.isError
-      ? theme.fg("error", "✕")
-      : theme.fg("success", "▸");
   const { label, detail } = summarizeToolTarget(toolName, args, cwd);
-  const labelText = theme.fg("toolTitle", label);
   const sep = detail ? theme.fg("dim", " // ") : "";
-  const detailText = detail ? theme.fg("muted", detail) : "";
   const durationText =
     typeof state.durationMs === "number" && Number.isFinite(state.durationMs)
       ? theme.fg("dim", ` · ${formatDurationCompact(state.durationMs)}`)
       : "";
-  return `${icon} ${labelText}${sep}${detailText}${durationText}`;
+
+  if (state.isError) {
+    const rail = theme.fg("error", "▍");
+    const errPlate = renderInvertedPlate(theme, " ERR ", "error", "error");
+    const labelText = theme.fg("error", label);
+    const detailText = detail ? theme.fg("muted", detail) : "";
+    return `${rail} ${errPlate} ${labelText}${sep}${detailText}${durationText}`;
+  }
+
+  const isCold = COLD_READ_TOOLS.has(toolName);
+  const isWarm = WARM_WRITE_TOOLS.has(toolName);
+  const glyph = state.isRunning
+    ? theme.fg("warning", "◢")
+    : isCold
+      ? theme.fg("mdCode", "▸")
+      : theme.fg("success", "▸");
+
+  let rail: string;
+  let labelText: string;
+  let detailText: string;
+
+  if (toolName === "herdr_dispatch") {
+    rail = theme.fg("accent", "▍");
+    labelText = renderInvertedPlate(theme, ` ${label} `, "accent", "accent");
+    detailText = detail ? theme.fg("toolTitle", detail) : "";
+  } else if (toolName === "ask_user") {
+    rail = theme.fg("warning", "▍");
+    labelText = renderInvertedPlate(theme, ` ${label} `, "warning", "warning");
+    detailText = detail ? theme.fg("toolTitle", detail) : "";
+  } else if (isWarm) {
+    rail = theme.fg("accent", "▍");
+    labelText = boldText(theme, theme.fg("accent", label));
+    detailText = detail ? theme.fg("toolTitle", detail) : "";
+  } else if (isCold) {
+    rail = theme.fg("mdCode", "▎");
+    labelText = theme.fg("mdCode", label);
+    detailText = detail ? theme.fg("muted", detail) : "";
+  } else {
+    rail = theme.fg("warning", "▎");
+    labelText = theme.fg("toolTitle", label);
+    detailText = detail ? theme.fg("muted", detail) : "";
+  }
+
+  return `${rail} ${glyph} ${labelText}${sep}${detailText}${durationText}`;
+}
+
+function formatElapsedMinSec(ms: number): string {
+  const safeMs = Number.isFinite(ms) ? ms : 0;
+  const totalSec = Math.max(0, Math.floor(safeMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
+}
+
+function isReadOnlyWorkerRole(role: string): boolean {
+  const r = role.toLowerCase();
+  return r.includes("scout") || r.includes("review") || r.includes("audit") || r.includes("readonly") || r.includes("explore");
+}
+
+export function formatHarnessWidgetLine(
+  workers: ReadonlyArray<CockpitLiveWorker>,
+  now: number,
+  width: number,
+  theme: ThemeLike,
+): string {
+  if (!workers || workers.length === 0 || width <= 0) return "";
+  const prefix =
+    "  " +
+    theme.fg("accent", "▍ ") +
+    boldText(theme, theme.fg("toolTitle", "HARNESS LIVE"));
+  const glue = theme.fg("dim", "  ·  ");
+
+  const items = workers.map((w) => {
+    const rawRole = sanitizeSingleLine(w.role || "WORKER").toUpperCase() || "WORKER";
+    const shortRole = rawRole === "IMPLEMENTER" ? "IMPL" : rawRole;
+    const rawLabel = sanitizeSingleLine(w.title || w.termName || w.role);
+    const label = rawLabel.length > 28 ? `${rawLabel.slice(0, 27)}…` : rawLabel;
+    const elapsed = formatElapsedMinSec(now - w.startedAt);
+    const timePart = theme.fg("dim", ` (${elapsed})`);
+
+    if (w.status === "blocked") {
+      return `${theme.fg("error", "▲")} ${theme.fg("error", shortRole)}${label ? " " + theme.fg("muted", label) : ""}${timePart}`;
+    }
+    if (isReadOnlyWorkerRole(rawRole)) {
+      return `${theme.fg("mdCode", "◇")} ${theme.fg("mdCode", shortRole)}${label ? " " + theme.fg("muted", label) : ""}${timePart}`;
+    }
+    return `${theme.fg("accent", "●")} ${theme.fg("accent", shortRole)}${label ? " " + theme.fg("muted", label) : ""}${timePart}`;
+  });
+
+  const line = `${prefix}${glue}${items.join(glue)}`;
+  return visibleWidth(line) > width ? truncateToWidth(line, width, "…") : line;
 }
 
 export class CockpitEditor extends CustomEditor {
@@ -679,9 +862,11 @@ export class CockpitEditor extends CustomEditor {
 
 export class CockpitUiController {
   private enabled: boolean;
+  private mode: CockpitUiMode;
   private deckTitle: string;
   private readonly telemetry: CockpitUiTelemetrySource;
   private mounted = false;
+  private harnessWidgetMounted = false;
   private currentCtx: ExtensionContext | undefined;
   private ourEditorFactory: ReturnType<ExtensionContext["ui"]["getEditorComponent"]> | undefined;
   private lastWorkingMsg = "";
@@ -693,7 +878,9 @@ export class CockpitUiController {
 
   constructor(telemetry: CockpitUiTelemetrySource) {
     this.telemetry = telemetry;
-    this.enabled = loadCockpitUiEnabled();
+    const cfg = loadCockpitUiConfig();
+    this.enabled = cfg.enabled;
+    this.mode = cfg.mode;
     this.deckTitle = readDeckTitle();
   }
 
@@ -701,8 +888,39 @@ export class CockpitUiController {
     return this.enabled;
   }
 
+  getMode(): CockpitUiMode {
+    return this.mode;
+  }
+
   refreshDeckTitle(): void {
     this.deckTitle = readDeckTitle();
+  }
+
+  syncHarnessWidget(ctx: ExtensionContext, force = false): void {
+    if (ctx.mode !== "tui" || !this.enabled) return;
+    if (typeof ctx.ui.setWidget !== "function") return;
+    const live = this.telemetry.getLiveWorkers?.() ?? [];
+    if (live.length > 0) {
+      if (!this.harnessWidgetMounted || force) {
+        ctx.ui.setWidget(
+          "pi-deck-harness",
+          (_tui, fallbackTheme) => ({
+            render: (width: number) => {
+              const workers = this.telemetry.getLiveWorkers?.() ?? [];
+              if (workers.length === 0) return [];
+              const activeTheme = ctx.ui.theme ?? fallbackTheme;
+              return [formatHarnessWidgetLine(workers, Date.now(), width, activeTheme)];
+            },
+            invalidate: () => {},
+          }),
+          { placement: "aboveEditor" },
+        );
+        this.harnessWidgetMounted = true;
+      }
+    } else if (this.harnessWidgetMounted) {
+      ctx.ui.setWidget("pi-deck-harness", undefined);
+      this.harnessWidgetMounted = false;
+    }
   }
 
   private updateRadarIndicator(ctx: ExtensionContext, force = false): void {
@@ -718,6 +936,7 @@ export class CockpitUiController {
   syncWorkingState(ctx: ExtensionContext, force = false): void {
     if (ctx.mode !== "tui" || !this.enabled) return;
     this.updateRadarIndicator(ctx, force);
+    this.syncHarnessWidget(ctx, force);
 
     const working = this.telemetry.isWorking();
     if (!working) {
@@ -906,6 +1125,7 @@ export class CockpitUiController {
                 totalCost,
                 modelId: ctx.model?.id || "unknown",
                 thinkingLevel: ctx.thinkingLevel || "off",
+                minimal: this.mode === "minimal",
               },
               width,
               activeTheme,
@@ -918,6 +1138,8 @@ export class CockpitUiController {
         },
       };
     });
+
+    this.syncHarnessWidget(ctx, true);
   }
 
   restore(ctx: ExtensionContext): void {
@@ -927,6 +1149,10 @@ export class CockpitUiController {
     this.lastIndicatorTheme = undefined;
     ctx.ui.setHeader(undefined);
     ctx.ui.setFooter(undefined);
+    if (this.harnessWidgetMounted && typeof ctx.ui.setWidget === "function") {
+      ctx.ui.setWidget("pi-deck-harness", undefined);
+    }
+    this.harnessWidgetMounted = false;
     if (this.ourEditorFactory && ctx.ui.getEditorComponent() === this.ourEditorFactory) {
       ctx.ui.setEditorComponent(undefined);
       this.ourEditorFactory = undefined;
@@ -1091,23 +1317,35 @@ export class CockpitUiController {
 
   handleToggleCommand(rawArgs: string, ctx: ExtensionContext): void {
     const arg = rawArgs.trim().toLowerCase();
-    let nextEnabled: boolean;
-    if (arg === "on") nextEnabled = true;
-    else if (arg === "off") nextEnabled = false;
-    else if (arg === "" || arg === "toggle") nextEnabled = !this.enabled;
-    else {
+    let nextEnabled = this.enabled;
+    let nextMode: CockpitUiMode = this.mode;
+    if (arg === "on") {
+      nextEnabled = true;
+      nextMode = "full";
+    } else if (arg === "minimal") {
+      nextEnabled = true;
+      nextMode = "minimal";
+    } else if (arg === "off") {
+      nextEnabled = false;
+    } else if (arg === "" || arg === "toggle") {
+      nextEnabled = !this.enabled;
+    } else {
       if (ctx.mode === "tui") {
-        ctx.ui.notify("用法: /cockpit-ui [on|off|toggle]", "warning");
+        ctx.ui.notify("用法: /cockpit-ui [on|off|minimal|toggle]", "warning");
       }
       return;
     }
 
     this.enabled = nextEnabled;
-    saveCockpitUiEnabled(nextEnabled);
+    this.mode = nextMode;
+    saveCockpitUiConfig(nextEnabled, nextMode);
     if (ctx.mode === "tui") {
       if (nextEnabled) {
         this.apply(ctx);
-        ctx.ui.notify("Cockpit UI 已启用", "info");
+        ctx.ui.notify(
+          nextMode === "minimal" ? "Cockpit UI 已启用（minimal 模式）" : "Cockpit UI 已启用",
+          "info",
+        );
       } else {
         this.restore(ctx);
         ctx.ui.notify("Cockpit UI 已关闭，已恢复原生界面", "info");
@@ -1154,7 +1392,15 @@ export class CockpitUiController {
   }
 
   dispose(): void {
+    if (this.harnessWidgetMounted && this.currentCtx?.mode === "tui") {
+      try {
+        this.currentCtx.ui.setWidget?.(HARNESS_WIDGET_KEY, undefined);
+      } catch {
+        // Non-fatal during shutdown
+      }
+    }
     this.mounted = false;
+    this.harnessWidgetMounted = false;
     this.currentCtx = undefined;
     this.lastWorkingMsg = "";
     this.lastIndicatorTheme = undefined;
