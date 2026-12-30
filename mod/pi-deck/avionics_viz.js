@@ -178,6 +178,7 @@ export function renderAvionicsGauge(
     pct,
     tokensText,
     winText,
+    freeText = "",
     color,
     secondaryColor,
     isWorking,
@@ -191,14 +192,14 @@ export function renderAvionicsGauge(
 ) {
   const canPaint = Boolean(globalThis.window?.paint_path);
   const pal = deckPalette(t);
-  const w = 84;
-  const h = 82;
-  const cx = 42;
-  const cy = 40;
+  const w = 92;
+  const h = 90;
+  const cx = 46;
+  const cy = 41;
   const startDeg = 140;
   const totalSweep = 260;
-  const arcR = 27.5;
-  const innerR = 20.5;
+  const arcR = 30.5;
+  const innerR = 23.0;
   const hasValue = typeof pct === "number" && Number.isFinite(pct) && pct > 0;
   const clampedPct = hasValue ? Math.max(0, Math.min(100, pct)) : 0;
   const pctKey = hasValue ? Math.round(clampedPct * 100) : 0;
@@ -270,9 +271,9 @@ export function renderAvionicsGauge(
     .child(
       svg("mods/pi-deck/icons/reactor-ticks.svg")
         .absolute()
-        .left(cx - 39)
-        .top(cy - 39)
-        .size(78)
+        .left(cx - 42)
+        .top(cy - 42)
+        .size(84)
         .text_color(withAlpha(ringColor, isCompactState ? "bb" : isWorking ? "78" : "2c"))
         .when(motion.spin && (isWorking || isCompactState || motion.ambient), (s) =>
           s.spin(isCompactState ? 2200 : isWorking ? 4500 : 18000),
@@ -323,22 +324,22 @@ export function renderAvionicsGauge(
       el.child(
         div()
           .absolute()
-          .left(11)
+          .left(13)
           .top(9)
-          .size(62)
+          .size(66)
           .rounded_full()
           .border(4)
           .border_color(hasValue ? ringColor : t.raised),
       ),
     )
-    // Center readout (percentage cleanly centered at cy - 2)
+    // Center readout (percentage + remaining free headroom)
     .child(
       h_flex()
         .absolute()
         .top(0)
         .left(0)
         .right(0)
-        .h(76)
+        .h(72)
         .items_center()
         .justify_center()
         .child(
@@ -348,7 +349,7 @@ export function renderAvionicsGauge(
             .child(
               div()
                 .font_family(displayFont())
-                .text_size(Math.max(21, ts.hero + 5))
+                .text_size(Math.max(22, ts.hero + 6))
                 .line_height(1.0)
                 .font_weight(800)
                 .text_color(pct !== null && pct !== undefined ? pal.ink : t.dim)
@@ -365,6 +366,24 @@ export function renderAvionicsGauge(
               ),
             ),
         ),
+    )
+    .when(!isCompactState && Boolean(freeText), (el) =>
+      el.child(
+        h_flex()
+          .absolute()
+          .bottom(14)
+          .left(0)
+          .right(0)
+          .justify_center()
+          .child(
+            div()
+              .font_family(monoFont())
+              .text_size(8)
+              .font_semibold()
+              .text_color(clampedPct >= 75 ? t.working : pal.cool)
+              .child(freeText),
+          ),
+      ),
     )
     // Compaction implosion pulse plate
     .when(isCompactState, (el) =>
@@ -595,8 +614,8 @@ export function renderOscilloscopeVisor({
               : "Spectrum & throughput visor (standby)";
 
   const playheadTop = lastCoord
-    ? Math.max(4, Math.min(34, Math.round((lastCoord[1] / 100) * 42)))
-    : 20;
+    ? Math.max(4, Math.min(39, Math.round((lastCoord[1] / 100) * 48)))
+    : 22;
 
   // Constrain scanner sweep inside recessed CRT glass well
   const innerTrackW = Math.max(40, safeVisorW - 2);
@@ -615,7 +634,7 @@ export function renderOscilloscopeVisor({
   return div()
     .relative()
     .w_full()
-    .h(42)
+    .h(48)
     .overflow_hidden()
     .bg(pal.wellBg)
     .border_1()
@@ -1074,3 +1093,52 @@ export function overlaySubTelemetryOntoWorker(worker, subTel) {
     lastCmdAck: subTel?.lastCmdAck ?? worker.lastCmdAck ?? null,
   };
 }
+
+export function renderTurnPhaseSpectrum({ spectrum, isWorking, t }) {
+  if (!spectrum || !spectrum.hasData || !Array.isArray(spectrum.segments) || spectrum.segments.length === 0) {
+    return null;
+  }
+  const pal = deckPalette(t);
+  const segColor = (key) => {
+    if (key === "thinking") return t.accent;
+    if (key === "tool") return pal.cool;
+    return t.working;
+  };
+  return h_flex()
+    .id("deck-turn-phase-spectrum")
+    .w_full()
+    .gap(5)
+    .items_center()
+    .tooltip(`Turn phase distribution: ${spectrum.summaryText}`)
+    .child(
+      h_flex()
+        .flex_1()
+        .min_w(48)
+        .h(5)
+        .gap(1)
+        .p(0.5)
+        .bg(pal.wellBg)
+        .border_1()
+        .border_color(pal.hairlineSoft)
+        .overflow_hidden()
+        .children(
+          spectrum.segments.map((seg) =>
+            div()
+              .h_full()
+              .w(`${seg.pct}%`)
+              .bg(withAlpha(segColor(seg.key), isWorking ? "ee" : "bb")),
+          ),
+        ),
+    )
+    .child(
+      div()
+        .flex_none()
+        .max_w(150)
+        .truncate()
+        .font_family(monoFont())
+        .text_size(8.5)
+        .text_color(t.muted)
+        .child(spectrum.summaryText),
+    );
+}
+

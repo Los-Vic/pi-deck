@@ -2869,3 +2869,174 @@ export function filterTouchedFiles(files = [], actorId = "all") {
     return collectFileActors(file).some((a) => a.id === norm);
   });
 }
+
+/**
+ * State-driven breathing drawer resolver.
+ * Auto-deploys when `autoActive` is true and auto-collapses when false,
+ * while respecting a manual user override until `autoActive` transitions.
+ */
+export function resolveDrawerOpenState(overrideEntry, autoActive) {
+  const active = Boolean(autoActive);
+  if (
+    overrideEntry &&
+    typeof overrideEntry === "object" &&
+    typeof overrideEntry.open === "boolean" &&
+    typeof overrideEntry.forActive === "boolean"
+  ) {
+    if (overrideEntry.forActive === active) {
+      return overrideEntry.open;
+    }
+  }
+  return active;
+}
+
+export function toggleDrawerOverride(overrideEntry, autoActive) {
+  const active = Boolean(autoActive);
+  const currentOpen = resolveDrawerOpenState(overrideEntry, active);
+  return { open: !currentOpen, forActive: active };
+}
+
+/**
+ * Partition global ordered agents into 2-column tactical blade pods + idle overflow drawer,
+ * and auto-hide when only 1 agent exists and is already bound to the Cockpit below.
+ */
+export function partitionAgentPods(ordered = [], targetId = null, opts = {}) {
+  const list = Array.isArray(ordered) ? ordered : [];
+  const maxPods =
+    typeof opts?.maxPods === "number" && opts.maxPods >= 2 ? opts.maxPods : 4;
+  const expandOverflow = Boolean(opts?.showIdleOverflow);
+
+  if (list.length === 0) {
+    return { hidden: true, singleMerged: false, visiblePods: [], overflowIdle: [] };
+  }
+
+  if (
+    list.length === 1 &&
+    targetId &&
+    list[0]?.agent?.address === targetId &&
+    (list[0]?.liveChildCount ?? 0) === 0
+  ) {
+    return { hidden: true, singleMerged: true, visiblePods: [], overflowIdle: [] };
+  }
+
+  if (list.length <= maxPods || expandOverflow) {
+    return { hidden: false, singleMerged: false, visiblePods: list, overflowIdle: [] };
+  }
+
+  const mustShow = [];
+  const optionalIdle = [];
+  for (const item of list) {
+    const addr = item?.agent?.address;
+    const status = item?.effectiveStatus;
+    const isCritical =
+      addr === targetId ||
+      Boolean(item?.agent?.pinned) ||
+      status === "working" ||
+      status === "blocked" ||
+      (item?.activeChildCount ?? 0) > 0;
+    if (isCritical) {
+      mustShow.push(item);
+    } else {
+      optionalIdle.push(item);
+    }
+  }
+
+  const targetCount = Math.max(mustShow.length, maxPods);
+  const alignedTarget =
+    targetCount % 2 === 1 && mustShow.length + optionalIdle.length > targetCount
+      ? targetCount + 1
+      : targetCount;
+  const fillSlots = Math.max(0, alignedTarget - mustShow.length);
+  const visibleSet = new Set([
+    ...mustShow,
+    ...optionalIdle.slice(0, fillSlots),
+  ]);
+  const visiblePods = list.filter((item) => visibleSet.has(item));
+  const overflowIdle = list.filter((item) => !visibleSet.has(item));
+
+  return {
+    hidden: false,
+    singleMerged: false,
+    visiblePods,
+    overflowIdle,
+  };
+}
+
+/**
+ * Aggregate `cockpit.phaseHistory` (+ active live phase) into a proportional
+ * 3-channel flight spectrum: THINKING / TOOL / STREAMING.
+ */
+export function summarizeTurnPhaseSpectrum({
+  phaseHistory = null,
+  phase = null,
+  phaseStartedAt = null,
+  isWorking = false,
+  now = Date.now(),
+} = {}) {
+  const safeNow = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+  const buckets = { thinking: 0, tool: 0, streaming: 0 };
+  const history = Array.isArray(phaseHistory) ? phaseHistory : [];
+  let hasOpenMatch = false;
+
+  const addBucket = (rawPhase, durMs) => {
+    if (!(durMs > 0) || !Number.isFinite(durMs)) return;
+    if (rawPhase === "thinking" || rawPhase === "compacting") {
+      buckets.thinking += durMs;
+    } else if (rawPhase === "tool") {
+      buckets.tool += durMs;
+    } else if (rawPhase === "streaming") {
+      buckets.streaming += durMs;
+    }
+  };
+
+  for (const entry of history) {
+    if (!entry || typeof entry.startedAt !== "number") continue;
+    const end =
+      typeof entry.endedAt === "number" && entry.endedAt >= entry.startedAt
+        ? entry.endedAt
+        : isWorking
+          ? safeNow
+          : entry.startedAt;
+    if (entry.endedAt === null || entry.endedAt === undefined) {
+      hasOpenMatch = true;
+    }
+    addBucket(entry.phase, Math.max(0, end - entry.startedAt));
+  }
+
+  if (
+    isWorking &&
+    !hasOpenMatch &&
+    typeof phaseStartedAt === "number" &&
+    safeNow > phaseStartedAt
+  ) {
+    addBucket(phase, safeNow - phaseStartedAt);
+  }
+
+  const totalMs = buckets.thinking + buckets.tool + buckets.streaming;
+  if (totalMs < 40) {
+    return { hasData: false, totalMs: 0, segments: [], summaryText: "" };
+  }
+
+  const defs = [
+    { key: "thinking", label: "THINK", ms: buckets.thinking },
+    { key: "tool", label: "TOOL", ms: buckets.tool },
+    { key: "streaming", label: "GEN", ms: buckets.streaming },
+  ].filter((d) => d.ms > 0);
+
+  const rawPcts = defs.map((d) => Math.max(6, (d.ms / totalMs) * 100));
+  const pctSum = rawPcts.reduce((a, b) => a + b, 0) || 100;
+  const segments = defs.map((d, i) => ({
+    ...d,
+    pct: Number(((rawPcts[i] / pctSum) * 100).toFixed(1)),
+    durLabel: formatDuration(d.ms),
+  }));
+
+  const summaryText = segments.map((s) => `${s.label} ${s.durLabel}`).join(" · ");
+  return {
+    hasData: true,
+    totalMs,
+    segments,
+    summaryText,
+  };
+}
+

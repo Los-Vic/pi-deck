@@ -74,6 +74,10 @@ const {
   nextSoundMode,
   extractTouchedActors,
   filterTouchedFiles,
+  resolveDrawerOpenState,
+  toggleDrawerOverride,
+  partitionAgentPods,
+  summarizeTurnPhaseSpectrum,
 } = await import(modelUrl);
 
 test("safeTerminalFileId sanitizes unsafe filename chars", () => {
@@ -2390,3 +2394,71 @@ test("mergeWorkersWithLive preserves cockpit and lastCmdAck on existing and synt
   assert.deepEqual(w2.cockpit, { phase: "tool" });
   assert.equal(w2.lastCmdAck.id, "cmd-2");
 });
+
+test("resolveDrawerOpenState and toggleDrawerOverride manage breathing drawers with state transitions", () => {
+  // Default auto-breathing
+  assert.equal(resolveDrawerOpenState(null, false), false);
+  assert.equal(resolveDrawerOpenState(null, true), true);
+
+  // User manually expands while dormant (false -> open: true forActive: false)
+  const manualOpen = toggleDrawerOverride(null, false);
+  assert.deepEqual(manualOpen, { open: true, forActive: false });
+  assert.equal(resolveDrawerOpenState(manualOpen, false), true);
+
+  // User manually collapses while dormant -> stays collapsed while dormant, but auto-deploys when active!
+  const manualClosed = toggleDrawerOverride(manualOpen, false);
+  assert.deepEqual(manualClosed, { open: false, forActive: false });
+  assert.equal(resolveDrawerOpenState(manualClosed, false), false);
+  assert.equal(resolveDrawerOpenState(manualClosed, true), true);
+});
+
+test("partitionAgentPods auto-hides single bound agent and buckets idle overflow", () => {
+  assert.equal(partitionAgentPods([], "t1").hidden, true);
+
+  // Single agent already bound to Cockpit -> zero-redundancy hidden
+  const single = [{ agent: { address: "t40" }, effectiveStatus: "idle", liveChildCount: 0 }];
+  const singleRes = partitionAgentPods(single, "t40");
+  assert.equal(singleRes.hidden, true);
+  assert.equal(singleRes.singleMerged, true);
+
+  // Single agent NOT bound to Cockpit (or has live children) -> stays visible
+  assert.equal(partitionAgentPods(single, "t99").hidden, false);
+
+  // 6 agents with 1 working + 1 selected + 4 idle -> 4 visible pods + 2 overflow idle
+  const six = [
+    { agent: { address: "t1" }, effectiveStatus: "working" },
+    { agent: { address: "t2" }, effectiveStatus: "idle" },
+    { agent: { address: "t3" }, effectiveStatus: "idle" },
+    { agent: { address: "t4" }, effectiveStatus: "idle" },
+    { agent: { address: "t5" }, effectiveStatus: "idle" },
+    { agent: { address: "t6" }, effectiveStatus: "idle" },
+  ];
+  const res6 = partitionAgentPods(six, "t2", { maxPods: 4, showIdleOverflow: false });
+  assert.equal(res6.hidden, false);
+  assert.equal(res6.visiblePods.length, 4);
+  assert.equal(res6.overflowIdle.length, 2);
+
+  // Expanding overflow shows all 6
+  const expanded6 = partitionAgentPods(six, "t2", { maxPods: 4, showIdleOverflow: true });
+  assert.equal(expanded6.visiblePods.length, 6);
+  assert.equal(expanded6.overflowIdle.length, 0);
+});
+
+test("summarizeTurnPhaseSpectrum aggregates thinking, tool, and streaming durations", () => {
+  assert.equal(summarizeTurnPhaseSpectrum({ phaseHistory: [] }).hasData, false);
+
+  const spec = summarizeTurnPhaseSpectrum({
+    phaseHistory: [
+      { phase: "thinking", startedAt: 1000, endedAt: 3000 },
+      { phase: "tool", startedAt: 3000, endedAt: 7000 },
+      { phase: "streaming", startedAt: 7000, endedAt: null },
+    ],
+    isWorking: true,
+    now: 9000,
+  });
+  assert.equal(spec.hasData, true);
+  assert.equal(spec.totalMs, 8000);
+  assert.equal(spec.segments.length, 3);
+  assert.match(spec.summaryText, /THINK.*TOOL.*GEN/);
+});
+

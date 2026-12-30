@@ -49,6 +49,24 @@ function getCachedLinearGradient(angle, fromColor, toColor, colorSpace = "oklab"
   return lruSet(_bgCache, key, bg);
 }
 
+function getCachedStopGradient(angle, color0, stop0, color1, stop1, colorSpace = "oklab") {
+  const s0 = Number(stop0);
+  const s1 = Number(stop1);
+  const hasStop = typeof Background?.stop === "function";
+  const key = `sg|${angle}|${color0}|${s0}|${color1}|${s1}|${colorSpace}|${hasStop ? 1 : 0}`;
+  const hit = lruGet(_bgCache, key);
+  if (hit !== undefined) return hit;
+  let bg = hasStop
+    ? Background.linear_gradient(
+        angle,
+        Background.stop(color0, s0),
+        Background.stop(color1, s1),
+      )
+    : Background.linear_gradient(angle, color0, color1);
+  if (colorSpace && typeof bg.color_space === "function") bg = bg.color_space(colorSpace);
+  return lruSet(_bgCache, key, bg);
+}
+
 function getCachedCheckerboard(color, size) {
   const key = `cb|${color}|${size}`;
   const hit = lruGet(_bgCache, key);
@@ -96,6 +114,8 @@ export function deckPalette(t) {
     hairline: withAlpha(t?.border, "58"),
     hairlineSoft: withAlpha(t?.border, "30"),
     wellBg: isAmethyst ? "#0c0a0d" : "#0b0b0c",
+    glassFrom: isAmethyst ? "#18141c" : "#17171a",
+    glassTo: isAmethyst ? "#0b090e" : "#0b0b0d",
   };
 }
 
@@ -433,6 +453,240 @@ export function renderChamferFrame({
             r.loop("opacity", { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }),
           ),
       ),
+    );
+}
+
+/**
+ * Authentic 4-layer smoked optical glass / fighter MFD cockpit frame.
+ */
+export function renderGlassCockpitFrame({
+  cutX = 4.5,
+  cutY = 4.8,
+  fillFrom,
+  fillTo = null,
+  borderCol,
+  accentCol = null,
+  leftRailCol = null,
+  leftRailPulse = false,
+  slashCol = null,
+  topWashCol = null,
+  topWashStop = 0.30,
+  isWorking = false,
+  isAlert = false,
+}) {
+  if (!globalThis.window?.paint_path) {
+    return div()
+      .absolute()
+      .inset_0()
+      .bg(fillFrom)
+      .border_1()
+      .border_color(borderCol);
+  }
+
+  const ix = 0.25;
+  const iy = 0.35;
+  const verts = buildChamferVertices(cutX, cutY, ix, iy);
+  const [x0, y0] = verts[0];
+  const [x1, y1] = verts[3];
+
+  // Layer 1: Smoked Crystal Cavity (165° deep smoked gradient, oklab)
+  const polyFill = buildPolygonFill(verts);
+  let fillBg = fillFrom;
+  if (fillTo && Background?.linear_gradient) {
+    fillBg = getCachedLinearGradient(165, fillFrom, fillTo, "oklab");
+  }
+
+  // Layer 2: Diagonal Optical Glass Reflection Plane / Glaze
+  // GPUI Background.linear_gradient takes 2 stops, so pair the full diagonal plane
+  // with an upper-left mid sheen sub-plane to achieve crisp #ffffff12/#ffffff18 -> #ffffff05 -> #ffffff00 falloff.
+  const glazeVerts = [
+    [x0, y0],
+    ["70.00%", y0],
+    [x0, "46.00%"],
+  ];
+  const glazePoly = buildPolygonFill(glazeVerts);
+  const glazeTopCol = isWorking ? "#ffffff18" : isAlert ? "#ffffff14" : "#ffffff12";
+  const glazeMidCol = "#ffffff05";
+  const glazeInnerVerts = [
+    [x0, y0],
+    ["48.00%", y0],
+    [x0, "30.00%"],
+  ];
+  const glazeInnerPoly = buildPolygonFill(glazeInnerVerts);
+
+  let glazeBg = glazeTopCol;
+  let glazeInnerBg = glazeMidCol;
+  if (Background?.linear_gradient) {
+    glazeBg = getCachedStopGradient(138, glazeTopCol, 0, "#ffffff00", 0.85, "oklab");
+    glazeInnerBg = getCachedStopGradient(138, glazeMidCol, 0, "#ffffff00", 0.92, "oklab");
+  }
+
+  // Ultra-thin optical sheen crease along the diagonal reflection edge
+  const glazeCrease = buildStrokePath([["70.00%", y0], [x0, "46.00%"]], 0.75, false);
+
+  // Soft counter-reflection sheen in lower-right corner
+  const counterVerts = [
+    [x1, y1],
+    ["46.00%", y1],
+    [x1, "62.00%"],
+  ];
+  const counterPoly = buildPolygonFill(counterVerts);
+  let counterBg = "#ffffff07";
+  if (Background?.linear_gradient) {
+    counterBg = getCachedStopGradient(318, "#ffffff07", 0, "#ffffff00", 0.78, "oklab");
+  }
+
+  // Layer 3: Sub-surface Top Wash (never suppressed in cruise/idle) & Optional Alert Slash
+  let topWashBg = null;
+  if (polyFill && topWashCol && Background?.linear_gradient) {
+    const stopPct = Math.max(0.05, Math.min(1, Number(topWashStop) || 0.30));
+    topWashBg = getCachedStopGradient(180, topWashCol, 0, withAlpha(topWashCol, "00"), stopPct, "oklab");
+  }
+
+  // Layer 4: Fresnel Specular Rim + Recessed Glass Thickness Bevel + Always-On Accent Chamfers
+  const polyStroke = buildStrokePath(verts, 1.1, true);
+  const topInnerShadow = buildStrokePath(
+    [
+      [`${(ix + 0.35).toFixed(2)}%`, `${(iy + 0.55).toFixed(2)}%`],
+      [`${Math.max(ix + 0.35, 100 - ix - cutX - 0.15).toFixed(2)}%`, `${(iy + 0.55).toFixed(2)}%`],
+    ],
+    1.0,
+    false,
+  );
+
+  const fresnelTop = buildStrokePath([verts[0], verts[1]], 1.2, false);
+  let fresnelTopBg = "#ffffff34";
+  if (Background?.linear_gradient) {
+    fresnelTopBg = getCachedLinearGradient(90, "#ffffff34", "#ffffff10", "oklab");
+  }
+
+  const fresnelBottom = buildStrokePath([verts[3], verts[4]], 0.85, false);
+  const bevelTopRight = accentCol ? buildStrokePath([verts[1], verts[2]], 1.5, false) : null;
+  const leftEmitterRail = leftRailCol
+    ? buildStrokePath([verts[4], verts[5], verts[0]], 1.6, false)
+    : null;
+
+  return div()
+    .absolute()
+    .inset_0()
+    // Layer 1: Smoked Crystal Cavity
+    .when(Boolean(polyFill), (el) =>
+      el.child(globalThis.window.paint_path(polyFill, fillBg).absolute().inset_0()),
+    )
+    // Layer 2: Diagonal Optical Glass Reflection Plane + Crease + Counter-Reflection
+    .when(Boolean(glazePoly), (el) =>
+      el.child(globalThis.window.paint_path(glazePoly, glazeBg).absolute().inset_0()),
+    )
+    .when(Boolean(glazeInnerPoly), (el) =>
+      el.child(globalThis.window.paint_path(glazeInnerPoly, glazeInnerBg).absolute().inset_0()),
+    )
+    .when(Boolean(glazeCrease), (el) =>
+      el.child(globalThis.window.paint_path(glazeCrease, "#ffffff0d").absolute().inset_0()),
+    )
+    .when(Boolean(counterPoly), (el) =>
+      el.child(globalThis.window.paint_path(counterPoly, counterBg).absolute().inset_0()),
+    )
+    // Layer 3: Optional Alert Slash + Always-On Sub-surface Top Wash
+    .when(Boolean(polyFill && slashCol && Background?.pattern_slash), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(polyFill, getCachedPatternSlash(slashCol, 1.4, 8))
+          .absolute()
+          .inset_0(),
+      ),
+    )
+    .when(Boolean(polyFill && topWashBg), (el) =>
+      el.child(globalThis.window.paint_path(polyFill, topWashBg).absolute().inset_0()),
+    )
+    // Layer 4: Outer Border + Inner Thickness Bevel + Always-On Fresnel Rims + Accent Chamfers
+    .when(Boolean(polyStroke), (el) =>
+      el.child(globalThis.window.paint_path(polyStroke, borderCol).absolute().inset_0()),
+    )
+    .when(Boolean(topInnerShadow), (el) =>
+      el.child(globalThis.window.paint_path(topInnerShadow, "#000000b8").absolute().inset_0()),
+    )
+    .when(Boolean(fresnelTop), (el) =>
+      el.child(globalThis.window.paint_path(fresnelTop, fresnelTopBg).absolute().inset_0()),
+    )
+    .when(Boolean(fresnelBottom), (el) =>
+      el.child(globalThis.window.paint_path(fresnelBottom, "#ffffff16").absolute().inset_0()),
+    )
+    .when(Boolean(bevelTopRight), (el) =>
+      el.child(globalThis.window.paint_path(bevelTopRight, accentCol).absolute().inset_0()),
+    )
+    .when(Boolean(leftEmitterRail), (el) =>
+      el.child(
+        globalThis.window
+          .paint_path(leftEmitterRail, leftRailCol)
+          .absolute()
+          .inset_0()
+          .when(leftRailPulse, (r) =>
+            r.loop("opacity", { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }),
+          ),
+      ),
+    );
+}
+
+/**
+ * Recessed lower hardware trough clipped to match a bottom-left chamfered cockpit card,
+ * inset slightly so the outer border stroke, left emitter rail, and bottom Fresnel rim stay crisp.
+ */
+export function renderBottomChamferTrough({
+  cutX = 4.5,
+  cutY = 26,
+  fillCol,
+  seamCol,
+  insetShadowCol = "#00000077",
+}) {
+  const cx = Math.max(0, Math.min(45, cutX));
+  const cy = Math.max(0, Math.min(80, cutY));
+  if (!globalThis.window?.paint_path) {
+    return div()
+      .absolute()
+      .inset_0()
+      .child(
+        div()
+          .absolute()
+          .left(1.5)
+          .right(1.5)
+          .top(0)
+          .bottom(1.5)
+          .bg(fillCol),
+      )
+      .when(Boolean(seamCol), (el) =>
+        el.child(div().absolute().left(2).right(2).top(0).h(1).bg(seamCol)),
+      )
+      .when(Boolean(insetShadowCol), (el) =>
+        el.child(div().absolute().left(2).right(2).top(1).h(1).bg(insetShadowCol)),
+      );
+  }
+  const verts = [
+    ["0.00%", "0.00%"],
+    ["100.00%", "0.00%"],
+    ["100.00%", "100.00%"],
+    [`${cx.toFixed(2)}%`, "100.00%"],
+    ["0.00%", `${Math.max(0, 100 - cy).toFixed(2)}%`],
+  ];
+  const polyFill = buildPolygonFill(verts);
+  return div()
+    .absolute()
+    .inset_0()
+    .when(Boolean(polyFill), (el) =>
+      el.child(
+        div()
+          .absolute()
+          .left(1.5)
+          .right(1.5)
+          .top(0)
+          .bottom(1.5)
+          .child(globalThis.window.paint_path(polyFill, fillCol).absolute().inset_0()),
+      ),
+    )
+    .when(Boolean(seamCol), (el) =>
+      el.child(div().absolute().left(2).right(2).top(0).h(1).bg(seamCol)),
+    )
+    .when(Boolean(insetShadowCol), (el) =>
+      el.child(div().absolute().left(2).right(2).top(1).h(1).bg(insetShadowCol)),
     );
 }
 

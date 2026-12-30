@@ -87,25 +87,11 @@
           "window_drag": true
         },
         {
-          "id": "sidebar-lists",
-          "type": "column",
-          "divider": { "width": 1, "color": "border", "hover": "accent", "active": "accent" },
-          "children": [
-            {
-              "id": "spaces",
-              "type": "block",
-              "content": { "mod": "pi-deck", "props": { "part": "spaces" } },
-              "size": { "weight": 1 },
-              "min": 90
-            },
-            {
-              "id": "deck",
-              "type": "block",
-              "content": { "mod": "pi-deck", "props": { "bare": true, "sidebar": true } },
-              "size": { "weight": 3 },
-              "min": 180
-            }
-          ]
+          "id": "deck",
+          "type": "block",
+          "content": { "mod": "pi-deck", "props": { "bare": true, "sidebar": true } },
+          "size": { "weight": 1 },
+          "min": 180
         },
         {
           "id": "sidebar-footer",

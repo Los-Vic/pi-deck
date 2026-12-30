@@ -85,14 +85,29 @@ export const PALETTE = [
 ];
 export const DEFAULT_COLOR = PALETTE[0][0];
 
-const STRONG = {
-  ansi6: "#829e93",
-  ansi3: "#d69f5e",
-  ansi4: "#988eb0",
-  ansi5: "#9967a6",
-  ansi2: "#82a683",
-  ansi1: "#cc666c",
+const STRONG_BY_VARIANT = {
+  vermilion: {
+    ansi6: "#7d9c91",
+    ansi3: "#d6a363",
+    ansi4: "#989da6",
+    ansi5: "#b8847a",
+    ansi2: "#7fa882",
+    ansi1: "#d65d5a",
+  },
+  amethyst: {
+    ansi6: "#829e93",
+    ansi3: "#d69f5e",
+    ansi4: "#988eb0",
+    ansi5: "#9967a6",
+    ansi2: "#82a683",
+    ansi1: "#cc666c",
+  },
 };
+
+function strongPalette(t) {
+  const pal = deckPalette(t);
+  return STRONG_BY_VARIANT[pal.variant] ?? STRONG_BY_VARIANT.amethyst;
+}
 
 const lettersOn = () => layoutOptions().space_marks === "letter";
 
@@ -102,7 +117,7 @@ const colorFill = (t, color) =>
     : t[color ?? DEFAULT_COLOR] ?? t[DEFAULT_COLOR];
 
 export const markFill = (t, color) =>
-  (lettersOn() && STRONG[color ?? DEFAULT_COLOR]) || colorFill(t, color);
+  (lettersOn() && strongPalette(t)[color ?? DEFAULT_COLOR]) || colorFill(t, color);
 
 const EMOJI =
   /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
@@ -110,22 +125,22 @@ const EMOJI =
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
 
 function letterMark(name, fill, size, textSize) {
-  const isCustomBright =
-    /^#[0-9a-f]{6}$/i.test(fill) &&
-    !Object.values(STRONG).includes(fill) &&
-    luminanceHex(fill) > 0.18;
+  const safeFill = typeof fill === "string" && fill ? fill : "#829e93";
+  const isVeryDark =
+    /^#[0-9a-f]{6}$/i.test(safeFill) && luminanceHex(safeFill) < 0.06;
+  const fg = isVeryDark ? "#dad6d0" : safeFill;
   return h_flex()
     .size(size)
     .flex_none()
-    .bg(fill)
-    .border_1()
-    .border_color(withAlpha("#ffffff", "22"))
+    .bg(withAlpha(safeFill, "22"))
+    .border_l(1.5)
+    .border_color(safeFill)
     .items_center()
     .justify_center()
     .font_family(monoFont())
     .text_size(textSize)
     .font_bold()
-    .text_color(isCustomBright ? "#121213" : "#ffffff")
+    .text_color(fg)
     .child(EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?"));
 }
 
@@ -617,18 +632,18 @@ export class DeckSpaceList {
     return v_flex()
       .relative()
       .id(`deck-space-${w.id}`)
-      .h(46)
+      .h(42)
       .flex_1()
       .min_w(0)
       .px(7)
-      .py(5)
+      .py(4)
       .justify_between()
       .overflow_hidden()
       .border_1()
       .when(on, (el) =>
         el
-          .bg(withAlpha(t.surface, "e8"))
-          .border_color(withAlpha(t.accent, "66")),
+          .bg(withAlpha(t.surface, hovered ? "cc" : "99"))
+          .border_color(hovered ? withAlpha(t.accent, "88") : pal.hairline),
       )
       .when(!on, (el) =>
         el
@@ -723,7 +738,7 @@ export class DeckSpaceList {
                 ),
               )
               .when(!tree && letters, (el) =>
-                el.child(letterMark(w.name, fill, 15, 8.5)),
+                el.child(letterMark(w.name, fill, 14, 8.5)),
               )
               .when(!tree && !letters, (el) =>
                 el.child(
@@ -767,15 +782,17 @@ export class DeckSpaceList {
           ),
       )
       .child(
-        v_flex()
+        h_flex()
           .relative()
           .w_full()
           .min_w(0)
-          .gap(1)
+          .items_baseline()
+          .justify_between()
+          .gap(4)
           .child(
             div()
-              .w_full()
               .min_w(0)
+              .flex_1()
               .truncate()
               .font_family(displayFont())
               .text_size(11.5)
@@ -786,13 +803,13 @@ export class DeckSpaceList {
           )
           .child(
             h_flex()
-              .w_full()
-              .min_w(0)
+              .flex_none()
+              .max_w(64)
               .items_center()
-              .gap(3.5)
+              .gap(2.5)
               .font_family(monoFont())
               .text_size(8.5)
-              .line_height(1.1)
+              .line_height(1.05)
               .child(
                 div()
                   .min_w(0)
@@ -880,7 +897,7 @@ export class DeckSpaceList {
       const slotKey = machineName ?? "local";
       return h_flex()
         .id(`deck-space-new-slot-${slotKey}`)
-        .h(46)
+        .h(42)
         .flex_1()
         .min_w(0)
         .items_center()
@@ -1225,8 +1242,7 @@ export class DeckSpaceList {
     });
   }
 
-  rows(t, collapsed, sp) {
-    const ms = machines();
+  ensureColors(sp, ms) {
     const colors = { ...(shared("space.colors") ?? {}) };
     let changed = false;
     if (
@@ -1261,7 +1277,351 @@ export class DeckSpaceList {
       changed = true;
     }
     if (changed && this.persist) setShared("space.colors", colors);
+    return colors;
+  }
+
+  rows(t, collapsed, sp) {
+    const ms = machines();
+    const colors = this.ensureColors(sp, ms);
     return this.grouped(t, collapsed, sp, ms, colors);
+  }
+
+  renderSwitchboard(t, sp, isExpanded, onToggle) {
+    const pal = deckPalette(t);
+    const ms = machines();
+    const colors = this.ensureColors(sp, ms);
+    const orderedRows = this.ordered(sp, ms);
+    const stop = (_e, cx) => cx.stop_propagation();
+
+    if (orderedRows.length === 0) {
+      return h_flex()
+        .id("deck-spaces-switchboard-empty")
+        .w_full()
+        .h(26)
+        .px(6)
+        .items_center()
+        .justify_between()
+        .bg(withAlpha(t.surface, "55"))
+        .border_1()
+        .border_color(pal.hairlineSoft)
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(9.5)
+            .text_color(t.muted)
+            .child("NO WORKSPACE"),
+        )
+        .child(
+          h_flex()
+            .id("deck-switchboard-new-empty")
+            .h(18)
+            .px(5)
+            .gap(3)
+            .items_center()
+            .cursor_pointer()
+            .text_color(t.muted)
+            .hover((s) => s.text_color(pal.ink))
+            .on_mouse_down("left", stop)
+            .on_click(() => run("space.new"))
+            .child(deckIcon("plus", 10))
+            .child(div().font_family(monoFont()).text_size(9).child("NEW")),
+        );
+    }
+
+    if (isExpanded) {
+      const gridRows = this.grouped(t, false, sp, ms, colors);
+      return v_flex()
+        .id("deck-spaces-switchboard-open")
+        .w_full()
+        .flex_none()
+        .gap(4)
+        .child(
+          h_flex()
+            .w_full()
+            .h(22)
+            .items_center()
+            .justify_between()
+            .gap(6)
+            .child(
+              h_flex()
+                .id("deck-spaces-collapse-btn")
+                .h(20)
+                .px(4)
+                .gap(4.5)
+                .items_center()
+                .cursor_pointer()
+                .hover((s) => s.bg(withAlpha(t.foreground, "0a")))
+                .tooltip("Collapse spaces to focus capsule")
+                .on_mouse_down("left", stop)
+                .on_click(onToggle)
+                .child(
+                  div()
+                    .font_family(monoFont())
+                    .text_size(9)
+                    .font_bold()
+                    .text_color(pal.steel)
+                    .child("▴"),
+                )
+                .child(
+                  div()
+                    .font_family(displayFont())
+                    .text_size(10)
+                    .font_weight(700)
+                    .text_color(pal.ink)
+                    .child("SPACES"),
+                )
+                .child(
+                  div()
+                    .font_family(monoFont())
+                    .text_size(9)
+                    .text_color(t.dim)
+                    .child(String(orderedRows.length)),
+                ),
+            )
+            .child(div().flex_1().h(1).bg(pal.hairlineSoft))
+            .child(
+              h_flex()
+                .id("deck-spaces-inline-new")
+                .h(18)
+                .px(6)
+                .gap(3)
+                .flex_none()
+                .items_center()
+                .bg(withAlpha(t.surface, "66"))
+                .border_1()
+                .border_color(pal.hairlineSoft)
+                .font_family(monoFont())
+                .text_size(9)
+                .font_semibold()
+                .text_color(t.muted)
+                .hover((s) =>
+                  s
+                    .bg(withAlpha(t.surface, "cc"))
+                    .border_color(pal.hairline)
+                    .text_color(pal.ink),
+                )
+                .cursor_pointer()
+                .tooltip("New space")
+                .on_mouse_down("left", stop)
+                .on_click(() => run("space.new"))
+                .child(deckIcon("plus", 10))
+                .child("NEW"),
+            ),
+        )
+        .child(
+          v_flex()
+            .w_full()
+            .gap(4)
+            .children(gridRows),
+        );
+    }
+
+    const activeIdx = Math.max(0, orderedRows.findIndex((r) => r.w.active));
+    const activeRow = orderedRows[activeIdx];
+    const activeSpace = activeRow.w;
+    const activeFill = markFill(t, colors[activeSpace.id]);
+    const activeEmoji = EMOJI.exec(activeSpace.name)?.[0];
+    const activeName =
+      activeEmoji && !activeRow.tree
+        ? activeSpace.name.slice(activeEmoji.length).trimStart()
+        : activeSpace.name;
+    const activeSub = activeRow.g
+      ? activeRow.g.branch || activeRow.g.name || "git"
+      : activeName === "~"
+        ? "HOME"
+        : activeSpace.machine
+          ? activeSpace.machine.toUpperCase()
+          : "";
+
+    const otherEntries = orderedRows
+      .map((row, idx) => ({ row, slotNum: idx + 1 }))
+      .filter((_, idx) => idx !== activeIdx);
+    const maxInlinePips = 3;
+    const visiblePips = otherEntries.slice(0, maxInlinePips);
+    const hiddenPipCount = Math.max(0, otherEntries.length - visiblePips.length);
+
+    return h_flex()
+      .id("deck-spaces-switchboard")
+      .w_full()
+      .h(28)
+      .flex_none()
+      .gap(3.5)
+      .items_center()
+      // Left: Focus Space Capsule (click to expand Bento drawer)
+      .child(
+        h_flex()
+          .id("deck-space-focus-pill")
+          .relative()
+          .h(26)
+          .flex_1()
+          .min_w(0)
+          .pl(7)
+          .pr(6)
+          .gap(5)
+          .items_center()
+          .overflow_hidden()
+          .bg(withAlpha(t.surface, "99"))
+          .border_1()
+          .border_color(pal.hairline)
+          .hover((s) =>
+            s
+              .bg(withAlpha(t.surface, "e8"))
+              .border_color(withAlpha(t.accent, "99")),
+          )
+          .cursor_pointer()
+          .tooltip(
+            `${activeSpace.name}${activeSub ? ` · ${activeSub}` : ""} · Click to expand all spaces (${orderedRows.length})`,
+          )
+          .on_mouse_down("left", stop)
+          .on_click(onToggle)
+          .on_mouse_down("right", (_e, cx) => {
+            cx.stop_propagation();
+            this.menu(activeSpace);
+          })
+          .child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.accent))
+          .child(letterMark(activeSpace.name, activeFill, 14, 8.5))
+          .child(
+            div()
+              .min_w(0)
+              .flex_1()
+              .truncate()
+              .font_family(displayFont())
+              .text_size(11.5)
+              .font_weight(700)
+              .text_color(pal.ink)
+              .child(activeName || "~"),
+          )
+          .when(Boolean(activeSub), (el) =>
+            el.child(
+              div()
+                .flex_none()
+                .max_w(58)
+                .truncate()
+                .font_family(monoFont())
+                .text_size(8.5)
+                .text_color(activeRow.g ? pal.cool : t.dim)
+                .child(activeSub),
+            ),
+          )
+          .child(
+            div()
+              .flex_none()
+              .font_family(monoFont())
+              .text_size(8.5)
+              .text_color(t.muted)
+              .child("▾"),
+          ),
+      )
+      // Right: Micro-Pips for instant 1-click switching to other spaces
+      .children(
+        visiblePips.map(({ row, slotNum }) => {
+          const sw = row.w;
+          const pipDotCol =
+            sw.status === "blocked"
+              ? t.blocked
+              : sw.status === "working"
+                ? t.working
+                : sw.status === "done"
+                  ? t.ansi2
+                  : null;
+          const pipFill = markFill(t, colors[sw.id]);
+          const shortCode = String(slotNum).padStart(2, "0");
+          const tabCnt = Array.isArray(sw.tabs) ? sw.tabs.length : 0;
+          const tip = [
+            `${shortCode} · ${sw.name}`,
+            row.g?.branch || null,
+            tabCnt > 0 ? `${tabCnt}T` : null,
+            sw.status && sw.status !== "idle" ? sw.status.toUpperCase() : null,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          return h_flex()
+            .id(`deck-space-pip-${sw.id}`)
+            .relative()
+            .h(26)
+            .min_w(24)
+            .px(5)
+            .gap(3)
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .bg(withAlpha(t.surface, "66"))
+            .border_1()
+            .border_color(pipDotCol ? withAlpha(pipDotCol, "55") : pal.hairlineSoft)
+            .hover((s) =>
+              s
+                .bg(withAlpha(t.surface, "d0"))
+                .border_color(pipFill)
+                .text_color(pal.ink),
+            )
+            .cursor_pointer()
+            .tooltip(tip)
+            .on_mouse_down("left", stop)
+            .on_click(() => run("space.select", { id: sw.id }))
+            .on_mouse_down("right", (_e, cx) => {
+              cx.stop_propagation();
+              this.menu(sw);
+            })
+            .child(
+              div()
+                .font_family(monoFont())
+                .text_size(9)
+                .font_semibold()
+                .text_color(pipDotCol ? pal.ink : t.muted)
+                .child(shortCode),
+            )
+            .when(Boolean(pipDotCol), (el) =>
+              el.child(div().size(4).rounded_full().flex_none().bg(pipDotCol)),
+            );
+        }),
+      )
+      .when(hiddenPipCount > 0, (el) =>
+        el.child(
+          h_flex()
+            .id("deck-space-pip-more")
+            .h(26)
+            .px(4.5)
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .bg(withAlpha(t.surface, "55"))
+            .border_1()
+            .border_color(pal.hairlineSoft)
+            .font_family(monoFont())
+            .text_size(8.5)
+            .text_color(t.muted)
+            .hover((s) => s.bg(withAlpha(t.surface, "cc")).text_color(pal.ink))
+            .cursor_pointer()
+            .tooltip(`Show +${hiddenPipCount} more spaces`)
+            .on_mouse_down("left", stop)
+            .on_click(onToggle)
+            .child(`+${hiddenPipCount}`),
+        ),
+      )
+      .child(
+        h_flex()
+          .id("deck-space-pip-new")
+          .h(26)
+          .w(22)
+          .flex_none()
+          .items_center()
+          .justify_center()
+          .bg(withAlpha(t.surface, "48"))
+          .border_1()
+          .border_color(pal.hairlineSoft)
+          .text_color(t.muted)
+          .hover((s) =>
+            s
+              .bg(withAlpha(t.surface, "cc"))
+              .border_color(pal.hairline)
+              .text_color(pal.ink),
+          )
+          .cursor_pointer()
+          .tooltip("New space")
+          .on_mouse_down("left", stop)
+          .on_click(() => run("space.new"))
+          .child(deckIcon("plus", 10)),
+      );
   }
 }
 
