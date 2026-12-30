@@ -31,12 +31,17 @@ import {
 } from "herdr";
 import {
   resolveDeckThemeVariant,
-  DECK_TEXTURE,
+  deckPalette,
   withAlpha,
   monoFont,
+  displayFont,
   toLayoutPx,
   renderGradientOverlay,
-  renderCheckerOverlay,
+  renderGrainOverlay,
+  renderOpticalGlow,
+  renderInvertedPlate,
+  renderRegistrationMark,
+  renderSlashOverlay,
   renderChamferFrame,
   renderDashedBusLine,
   SIDEBAR,
@@ -105,7 +110,6 @@ import {
   motionPolicy,
   phaseFramesSpec,
   computeScannerRange,
-  computeTierSliderLayout,
   computePhaseAmbientKind,
   computeRoleGridColumns,
   summarizeRoleWorkers,
@@ -582,7 +586,6 @@ export default class PiDeck extends View {
     this.seqTrackWidth = null;
     this.panelWidth = null;
     this.cockpitWidth = null;
-    this.tierRowWidth = null;
     this.ageTickTask = null;
     this.pinnedId = null;
     this.orchestrators = [];
@@ -2297,10 +2300,11 @@ export default class PiDeck extends View {
   }
 
   renderSectionHeader({ index = null, id, open, title, count, right = null, onClick, t, busActive = false, busCol = null }) {
+    const pal = deckPalette(t);
     const ts = this._ts ?? computeResponsiveTypeScale(this.panelWidth);
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
     const darkState = this._darkState ?? { mode: "cruise", sectionRestOpacity: 1.0, calmBorderAlpha: "88" };
-    const isCalm = darkState.mode === "cruise" && !busActive;
+    const isEmpty = (Number.isFinite(Number(count)) ? Number(count) : 0) === 0 && !busActive;
     const stop = (_e, cx) => cx.stop_propagation();
     const safeCount = Number.isFinite(Number(count)) ? Number(count) : 0;
     return h_flex()
@@ -2311,7 +2315,8 @@ export default class PiDeck extends View {
       .flex_none()
       .items_center()
       .cursor_pointer()
-      .hover((s) => s.bg(withAlpha(t.accent, "14")))
+      .when(isEmpty, (el) => el.opacity(0.58))
+      .hover((s) => s.bg(withAlpha(t.foreground, "0a")))
       .on_mouse_down("left", stop)
       .on_click(onClick)
       .child(
@@ -2319,60 +2324,38 @@ export default class PiDeck extends View {
           .font_family(monoFont())
           .text_size(ts.micro)
           .font_bold()
-          .text_color(open ? t.accent : t.muted)
+          .text_color(open ? pal.steel : t.dim)
           .child(open ? "▾" : "▸"),
       )
       .when(Boolean(index), (el) =>
         el.child(
           div()
             .font_family(monoFont())
-            .text_size(ts.label)
+            .text_size(9.5)
             .font_semibold()
-            .text_color(t.muted)
+            .text_color(pal.steel)
             .child(index),
         ),
       )
       .child(
         div()
-          .text_size(ts.label)
-          .font_bold()
-          .text_color(t.foreground)
+          .font_family(displayFont())
+          .text_size(10.5)
+          .font_weight(700)
+          .text_color(isEmpty ? t.muted : pal.ink)
           .child(title),
       )
       .child(
         div()
-          .relative()
-          .h(15)
-          .px(5)
-          .flex_none()
-          .flex()
-          .items_center()
-          .justify_center()
-          .overflow_hidden()
-          .child(
-            renderChamferFrame({
-              cutX: 18,
-              cutY: 28,
-              fillFrom: safeCount > 0 && !isCalm ? withAlpha(t.accent, "1c") : withAlpha(t.background, "99"),
-              borderCol:
-                safeCount > 0
-                  ? withAlpha(t.accent, isCalm ? darkState.calmBorderAlpha : "66")
-                  : withAlpha(t.border, isCalm ? darkState.calmBorderAlpha : "99"),
-            }),
-          )
-          .child(
-            div()
-              .font_family(monoFont())
-              .text_size(ts.micro)
-              .font_bold()
-              .text_color(safeCount > 0 ? t.accent : t.muted)
-              .child(String(safeCount)),
-          ),
+          .font_family(monoFont())
+          .text_size(9.5)
+          .text_color(busActive ? t.accent : t.dim)
+          .child(String(safeCount)),
       )
       .child(
         renderDashedBusLine(
-          withAlpha(t.border, isCalm ? darkState.calmBorderAlpha : "88"),
-          withAlpha(t.accent, isCalm ? darkState.calmBorderAlpha : "88"),
+          busActive ? withAlpha(t.accent, "66") : pal.hairlineSoft,
+          busActive ? withAlpha(t.accent, "88") : pal.hairlineSoft,
           {
             active: busActive,
             packetCol: busCol || t.working,
@@ -2386,17 +2369,30 @@ export default class PiDeck extends View {
   }
 
   renderSessionCard(tel, workers, _workerCounts, _touchedTotals, now, t) {
+    const pal = deckPalette(t);
     const ts = this._ts ?? computeResponsiveTypeScale(this.panelWidth);
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
     const modelName = tel.model?.id || "No model";
     const providerName = tel.model?.provider || "";
     const isCustomModel = Boolean(tel.tierBar?.isCustomModel);
     const thinking = tel.model?.thinking || "";
+    const thinkingLower = String(thinking).toLowerCase();
+    const isThinkingActive =
+      Boolean(thinkingLower) &&
+      thinkingLower !== "off" &&
+      thinkingLower !== "minimal" &&
+      thinkingLower !== "none";
     const turns = typeof tel.turns === "number" ? tel.turns : 0;
     const costRollup = computeSessionCostRollup(tel.context?.cost, workers, this.subTelemetryMap);
     const totalCostText = formatCost(costRollup.totalCost);
     const mainCostText = formatCost(costRollup.mainCost);
     const subCostText = costRollup.subCount > 0 ? formatCost(costRollup.subCost) : null;
+    const costSplitMatch =
+      typeof totalCostText === "string"
+        ? /^(\$?\d+)(\.\d+.*)$/.exec(totalCostText)
+        : null;
+    const costInt = costSplitMatch ? costSplitMatch[1] : totalCostText || "—";
+    const costDec = costSplitMatch ? costSplitMatch[2] : "";
     const costTooltip =
       totalCostText && subCostText
         ? `Total ${totalCostText} (Main ${mainCostText ?? "$0.00"} + Sub ${subCostText} · ${costRollup.subCount} ${costRollup.subCount === 1 ? "worker" : "workers"})`
@@ -2449,13 +2445,11 @@ export default class PiDeck extends View {
     const cacheCol =
       cachePct === null
         ? t.dim
-        : cachePct >= 70
-          ? (t.done ?? t.ansi2)
-          : cachePct >= 30
-            ? t.foreground
-            : t.muted;
+        : cachePct < 30
+          ? t.muted
+          : pal.cool;
     const cacheBarCol =
-      cachePct !== null && cachePct < 30 ? withAlpha(t.muted, "88") : cacheCol;
+      cachePct !== null && cachePct < 30 ? withAlpha(t.muted, "88") : pal.cool;
     const cacheTooltip =
       cachePct !== null
         ? [
@@ -2477,20 +2471,7 @@ export default class PiDeck extends View {
 
     const osc = buildOscilloscopeSeries(cockpit?.speedHistory, speedLive ? speedVal : null, 10);
 
-    // Compute normalized 0..100 filament intensities for the 4 HUD channels
-    const thrptFill =
-      speedVal !== null && speedVal > 0
-        ? Math.max(12, Math.min(100, (speedVal / Math.max(osc.peak || speedVal, 100)) * 100))
-        : 0;
-    const latencyFill =
-      ttftMs !== null && ttftMs >= 0
-        ? Math.max(14, Math.min(100, 100 - Math.min(86, (ttftMs / 8000) * 86)))
-        : 0;
     const cacheFill = cachePct !== null ? Math.max(8, Math.min(100, cachePct)) : 0;
-    const burnFill =
-      typeof costRollup.totalCost === "number" && costRollup.totalCost > 0
-        ? Math.max(16, Math.min(100, Math.log10(1 + costRollup.totalCost * 4) * 58))
-        : 0;
 
     const pendingCmd = this.getPendingCmdFor(this.targetId);
     const fireState = resolveFireControlState(tel?.lastCmdAck, pendingCmd, now);
@@ -2519,131 +2500,18 @@ export default class PiDeck extends View {
                 ? t.ansi6 || t.accent
                 : null;
     const activeToolFrames = phaseFramesSpec(phaseMeta?.key || "tool");
-    const highlightedTierIdx = tierItems.findIndex((item) =>
-      armedTierCmd ? item.cmdName === armedTierCmd : Boolean(item.active),
-    );
-    const tierSlider =
-      tierItems.length > 0 && tierItems.length <= 4 && highlightedTierIdx >= 0
-        ? computeTierSliderLayout(tierItems.length, highlightedTierIdx, this.tierRowWidth, 4)
-        : null;
-    const tierSliderCol = armedTierCmd ? t.working : t.accent;
 
-    const hairline = withAlpha(t.border, "77");
-    const hudCell = ({
-      id = null,
-      label,
-      num,
-      unit = "",
-      valueCol,
-      barPct = 0,
-      barColor = t.accent,
-      badge = null,
-      tooltipText = "",
-      liveDot = false,
-      onClick = null,
-    }) =>
-      v_flex()
-        .when(Boolean(id), (el) => el.id(id))
-        .flex_1()
-        .min_w(0)
-        .px(7)
-        .pt(4)
-        .pb(3.5)
-        .gap(1.5)
-        .when(Boolean(tooltipText), (el) => el.tooltip(tooltipText))
-        .when(typeof onClick === "function", (el) =>
-          el
-            .cursor_pointer()
-            .hover((s) => s.bg(withAlpha(t.accent, "12")))
-            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .on_click(onClick),
-        )
-        .child(
-          h_flex()
-            .w_full()
-            .gap(3.5)
-            .items_center()
-            .child(
-              div()
-                .font_family(monoFont())
-                .text_size(ts.label)
-                .font_semibold()
-                .text_color(t.muted)
-                .child(label),
-            )
-            .when(liveDot, (el) =>
-              el.child(
-                div()
-                  .size(4.5)
-                  .rounded_full()
-                  .bg(t.working)
-                  .when(mp.ambient, (d) =>
-                    d.loop("opacity", { from: 0.25, to: 1.0, period: 850, easing: "ease-in-out" }),
-                  ),
-              ),
-            )
-            .child(div().flex_1())
-            .when(Boolean(badge) && !ts.compact, (el) =>
-              el.child(
-                div()
-                  .flex_none()
-                  .font_family(monoFont())
-                  .text_size(ts.micro)
-                  .text_color(t.muted)
-                  .child(badge),
-              ),
-            ),
-        )
-        .child(
-          h_flex()
-            .w_full()
-            .min_w(0)
-            .items_baseline()
-            .gap(2)
-            .child(
-              div()
-                .min_w(0)
-                .font_family(monoFont())
-                .text_size(Math.max(12, ts.hero - 1))
-                .line_height(1.05)
-                .font_bold()
-                .text_color(valueCol)
-                .truncate()
-                .child(num),
-            )
-            .when(Boolean(unit), (el) =>
-              el.child(
-                div()
-                  .flex_none()
-                  .font_family(monoFont())
-                  .text_size(ts.micro)
-                  .font_semibold()
-                  .text_color(t.muted)
-                  .child(unit),
-              ),
-            ),
-        )
-        // Micro intensity filament
-        .child(
-          div()
-            .w_full()
-            .h(1.5)
-            .bg(withAlpha(t.border, "55"))
-            .overflow_hidden()
-            .when(barPct > 0, (b) =>
-              b.child(
-                div()
-                  .id(`deck-hud-bar-${label}`)
-                  .h_full()
-                  .w(`${barPct.toFixed(0)}%`)
-                  .bg(barColor)
-                  .when(mp.spring, (el) => el.spring("width", { response: 320, damping: 0.85 }))
-                  .when(!mp.spring && mp.transitions, (el) =>
-                    el.transition("width", { duration: 240, easing: "ease-out" }),
-                  ),
-              ),
-            ),
-        );
+    const isCompacting = Boolean(cockpit?.compaction?.active);
+    const hasSubCostBar =
+      costRollup.subCount > 0 &&
+      typeof costRollup.totalCost === "number" &&
+      costRollup.totalCost > 0;
+    const mainCostPct = hasSubCostBar
+      ? Math.max(0, Math.min(100, ((costRollup.mainCost ?? 0) / costRollup.totalCost) * 100))
+      : 0;
+    const subCostPct = hasSubCostBar
+      ? Math.max(0, Math.min(100 - mainCostPct, (costRollup.subCost / costRollup.totalCost) * 100))
+      : 0;
 
     return div()
       .id("deck-cockpit-card")
@@ -2658,7 +2526,7 @@ export default class PiDeck extends View {
       .w_full()
       .flex_none()
       .overflow_hidden()
-      .opacity(darkState.mode === "cruise" ? 0.94 : 1.0)
+      .opacity(darkState.mode === "cruise" ? 0.96 : 1.0)
       .when(mp.transitions, (el) =>
         el.transition("opacity", { duration: 220, easing: "ease-out" }),
       )
@@ -2671,10 +2539,10 @@ export default class PiDeck extends View {
           fillAngle: 160,
           borderCol:
             darkState.mode === "alert"
-              ? withAlpha(t.blocked, "cc")
-              : isWorking
-                ? withAlpha(t.border, "ee")
-                : withAlpha(t.border, darkState.mode === "cruise" ? "88" : "bb"),
+              ? withAlpha(t.blocked, "78")
+              : darkState.mode === "engaged" || isWorking
+                ? withAlpha(t.accent, "58")
+                : withAlpha(t.border, "88"),
           accentCol: darkState.mode === "alert" ? t.blocked : t.accent,
           leftRailCol: darkState.mode === "alert" ? t.blocked : isWorking ? t.working : t.accent,
           leftRailPulse: (isWorking || darkState.mode === "alert") && mp.ambient,
@@ -2682,11 +2550,61 @@ export default class PiDeck extends View {
             ambientKind === "danger" || ambientKind === "blocked" || pendingAsk
               ? withAlpha(t.ansi1, "14")
               : null,
-          checkerCol: DECK_TEXTURE.PANEL,
+          checkerCol: null,
+          quiet: darkState.mode === "cruise",
           topWashCol: ambientColor
             ? withAlpha(ambientColor, ambientKind === "danger" ? "18" : "12")
             : null,
           topWashStop: 0.24,
+        }),
+      )
+      .child(renderGrainOverlay(0.28))
+      .child(
+        div()
+          .absolute()
+          .top(5)
+          .left(5)
+          .child(renderRegistrationMark(withAlpha(pal.steel, "55"), 5)),
+      )
+      .child(
+        div()
+          .absolute()
+          .bottom(5)
+          .right(5)
+          .child(renderRegistrationMark(withAlpha(pal.steel, "55"), 5)),
+      )
+      // Cropped edge-bleed background layer (behind foreground content)
+      .child(
+        div()
+          .absolute()
+          .top(-14)
+          .right(-4)
+          .font_family(displayFont())
+          .text_size(76)
+          .line_height(0.85)
+          .font_weight(800)
+          .text_color(pal.ink)
+          .opacity(isWorking ? 0.068 : 0.04)
+          .child("02"),
+      )
+      .child(
+        svg("mods/pi-deck/icons/reticle-watermark.svg")
+          .absolute()
+          .left(-30)
+          .bottom(-26)
+          .size(142)
+          .text_color(isWorking ? t.accent : pal.steel)
+          .opacity(isWorking ? 0.085 : 0.045),
+      )
+      .child(
+        renderOpticalGlow(t, {
+          tone: darkState.mode === "alert" ? "alert" : isCompacting ? "cool" : "accent",
+          opacity: isWorking ? 0.34 : 0.10,
+          size: 184,
+          left: -46,
+          top: 8,
+          pulse: isWorking && mp.ambient,
+          period: 2800,
         }),
       )
       // Top 30fps GPU sweeping laser scanner while working (clipped strictly to top straight edge)
@@ -2703,7 +2621,7 @@ export default class PiDeck extends View {
           .pr(9)
           .py(9)
           .gap(7)
-          // Row 1: Cyber Eyebrow + Hero Model Identity + Chamfered Cognitive Core Module
+          // Row 1: Editorial Eyebrow + Hero Model Identity + Solid Bone Inverted Thinking Plate
           .child(
             h_flex()
               .w_full()
@@ -2723,19 +2641,19 @@ export default class PiDeck extends View {
                       .child(
                         div()
                           .flex_none()
-                          .text_size(ts.label)
+                          .text_size(9)
                           .font_semibold()
-                          .text_color(t.muted)
+                          .text_color(pal.steel)
                           .child("CORE"),
                       )
                       .when(Boolean(providerName), (p) =>
                         p
-                          .child(div().text_size(ts.micro).text_color(t.dim).child("//"))
+                          .child(div().text_size(9).text_color(t.dim).child("//"))
                           .child(
                             div()
                               .min_w(0)
-                              .text_size(ts.label)
-                              .text_color(t.muted)
+                              .text_size(9)
+                              .text_color(t.dim)
                               .truncate()
                               .child(String(providerName).toUpperCase()),
                           ),
@@ -2762,11 +2680,11 @@ export default class PiDeck extends View {
                       .child(
                         div()
                           .min_w(0)
-                          .font_family(monoFont())
-                          .text_size(ts.title)
+                          .font_family(displayFont())
+                          .text_size(14)
                           .line_height(1.15)
-                          .font_extrabold()
-                          .text_color(t.foreground)
+                          .font_weight(700)
+                          .text_color(pal.ink)
                           .truncate()
                           .child(modelName),
                       )
@@ -2777,7 +2695,7 @@ export default class PiDeck extends View {
                             .min_w(0)
                             .font_family(monoFont())
                             .text_size(ts.micro)
-                            .text_color(t.muted)
+                            .text_color(t.dim)
                             .truncate()
                             .tooltip(tel.cwd || pathTail.fullPath)
                             .child(`◫ ${pathTail.name}`),
@@ -2787,51 +2705,37 @@ export default class PiDeck extends View {
               )
               .when(Boolean(thinking), (e) =>
                 e.child(
-                  h_flex()
-                    .relative()
-                    .flex_none()
-                    .h(20)
-                    .px(7)
-                    .gap(3.5)
-                    .items_center()
-                    .overflow_hidden()
-                    .child(
-                      renderChamferFrame({
-                        cutX: 16,
-                        cutY: 26,
-                        fillFrom: withAlpha(t.accent, "20"),
-                        fillTo: withAlpha(t.background, "cc"),
-                        borderCol: withAlpha(t.accent, "77"),
-                        accentCol: t.accent,
-                      }),
-                    )
-                    .child(
-                      div()
+                  isThinkingActive
+                    ? renderInvertedPlate({
+                        label: thinking.toUpperCase(),
+                        bg: pal.plateBg,
+                        fg: pal.inkOnPlate,
+                        size: 8.5,
+                        px: 5,
+                        py: 1,
+                      })
+                    : div()
+                        .flex_none()
+                        .px(5)
+                        .py(1)
+                        .border_1()
+                        .border_color(pal.hairlineSoft)
                         .font_family(monoFont())
-                        .text_size(ts.micro)
-                        .font_bold()
-                        .text_color(t.accent)
-                        .child("◈"),
-                    )
-                    .child(
-                      div()
-                        .font_family(monoFont())
-                        .text_size(ts.label)
-                        .font_bold()
-                        .text_color(t.foreground)
+                        .text_size(8.5)
+                        .text_color(t.dim)
                         .child(String(thinking).toUpperCase()),
-                    ),
                 ),
               ),
           )
-          // Row 2: Orbital Reactor Core + 2x2 Filament Holo-Matrix
+          // Row 2: Orbital Reactor Core + Asymmetric Editorial Telemetry Layout
           .child(
             h_flex()
               .w_full()
-              .gap(6)
+              .gap(8)
               .items_center()
               .child(
                 div()
+                  .w(84)
                   .flex_none()
                   .tooltip(
                     `Context ${tel.context?.estimated ? "~" : ""}${tokensText} / ${winText}${
@@ -2856,96 +2760,323 @@ export default class PiDeck extends View {
                   ),
               )
               .child(
-                div()
-                  .relative()
+                v_flex()
                   .flex_1()
                   .min_w(0)
-                  .overflow_hidden()
+                  // Top Hero Row: THRPT (left) + BURN split integer/decimal (right)
                   .child(
-                    renderChamferFrame({
-                      cutX: 5,
-                      cutY: 10,
-                      fillFrom: withAlpha(t.background, "f0"),
-                      fillTo: withAlpha(t.surface, "cc"),
-                      borderCol: withAlpha(t.border, "bb"),
-                      accentCol: withAlpha(t.accent, "77"),
-                    }),
-                  )
-                  .child(
-                    v_flex()
-                      .relative()
+                    h_flex()
                       .w_full()
+                      .pb(6)
+                      .gap(8)
+                      .items_end()
+                      .border_b(1)
+                      .border_color(pal.hairlineSoft)
+                      // Left: THRPT oversized hero numeral
                       .child(
-                        h_flex()
-                          .w_full()
-                          .border_b(1)
-                          .border_color(hairline)
-                          .child(
-                            hudCell({
-                              label: "THRPT",
-                              num: speedParts.num,
-                              unit: speedParts.unit,
-                              valueCol:
-                                speedVal !== null ? (speedLive ? t.working : t.foreground) : t.dim,
-                              barPct: thrptFill,
-                              barColor: speedLive ? t.working : t.accent,
-                              tooltipText: speedLive
-                                ? `Live output throughput: ${formatTokPerSec(speedVal)}`
-                                : speedVal !== null
-                                  ? `Latest turn throughput: ${formatTokPerSec(speedVal)}`
-                                  : "Output throughput (tok/s)",
-                              liveDot: speedLive,
-                            }),
+                        v_flex()
+                          .flex_1()
+                          .min_w(0)
+                          .gap(1.5)
+                          .tooltip(
+                            speedLive
+                              ? `Live output throughput: ${formatTokPerSec(speedVal)}`
+                              : speedVal !== null
+                                ? `Latest turn throughput: ${formatTokPerSec(speedVal)}`
+                                : "Output throughput (tok/s)",
                           )
-                          .child(div().w(1).flex_none().bg(hairline))
                           .child(
-                            hudCell({
-                              label: "LATENCY",
-                              num: ttftParts.num,
-                              unit: ttftParts.unit,
-                              valueCol:
-                                ttftMs !== null
-                                  ? ttftMs > 5000
-                                    ? t.working
-                                    : t.foreground
-                                  : t.dim,
-                              barPct: latencyFill,
-                              barColor: ttftMs !== null && ttftMs > 5000 ? t.working : t.ansi6 || t.accent,
-                              tooltipText: "Time to first token (TTFT)",
-                            }),
+                            h_flex()
+                              .gap(3.5)
+                              .items_center()
+                              .child(
+                                div()
+                                  .font_family(monoFont())
+                                  .text_size(8.5)
+                                  .font_semibold()
+                                  .text_color(t.dim)
+                                  .child("THRPT"),
+                              )
+                              .when(speedLive, (el) =>
+                                el.child(
+                                  div()
+                                    .size(4)
+                                    .rounded_full()
+                                    .bg(t.working)
+                                    .when(mp.ambient, (d) =>
+                                      d.loop("opacity", { from: 0.25, to: 1.0, period: 850, easing: "ease-in-out" }),
+                                    ),
+                                ),
+                              ),
+                          )
+                          .child(
+                            h_flex()
+                              .w_full()
+                              .min_w(0)
+                              .items_baseline()
+                              .gap(2)
+                              .child(
+                                div()
+                                  .min_w(0)
+                                  .font_family(displayFont())
+                                  .text_size(19)
+                                  .line_height(1.0)
+                                  .font_weight(800)
+                                  .text_color(speedVal !== null ? pal.ink : t.dim)
+                                  .truncate()
+                                  .child(speedParts.num),
+                              )
+                              .when(Boolean(speedParts.unit), (el) =>
+                                el.child(
+                                  div()
+                                    .flex_none()
+                                    .font_family(monoFont())
+                                    .text_size(9)
+                                    .text_color(t.muted)
+                                    .child(speedParts.unit),
+                                ),
+                              ),
                           ),
                       )
+                      // Right: BURN clickable Cost Ledger with split integer/decimal typography
                       .child(
-                        h_flex()
-                          .w_full()
-                          .child(
-                            hudCell({
-                              label: "CACHE",
-                              num: cacheParts.num,
-                              unit: cacheParts.unit,
-                              valueCol: cacheCol,
-                              barPct: cacheFill,
-                              barColor: cacheBarCol,
-                              badge: cacheSub,
-                              tooltipText: cacheTooltip,
-                            }),
+                        v_flex()
+                          .id("deck-burn-ledger")
+                          .flex_none()
+                          .items_end()
+                          .gap(1.5)
+                          .px(3)
+                          .py(1)
+                          .cursor_pointer()
+                          .hover((s) => s.bg(withAlpha(t.foreground, "0a")))
+                          .tooltip(
+                            costTooltip
+                              ? `${costTooltip} · Click to open Cost Ledger`
+                              : "Session cost · Click to open Cost Ledger",
                           )
-                          .child(div().w(1).flex_none().bg(hairline))
+                          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                          .on_click(() => this.openLedgerModal())
                           .child(
-                            hudCell({
-                              id: "deck-burn-ledger",
-                              label: "BURN",
-                              num: totalCostText || "—",
-                              unit: subCostText ? "Σ" : "",
-                              valueCol: totalCostText ? t.foreground : t.dim,
-                              barPct: burnFill,
-                              barColor: subCostText ? t.ansi5 : t.accent,
-                              badge: subCostText || null,
-                              tooltipText: costTooltip
-                                ? `${costTooltip} · Click to open Cost Ledger`
-                                : "Session cost · Click to open Cost Ledger",
-                              onClick: () => this.openLedgerModal(),
-                            }),
+                            h_flex()
+                              .gap(4)
+                              .pr(2)
+                              .items_center()
+                              .child(
+                                div()
+                                  .font_family(monoFont())
+                                  .text_size(8.5)
+                                  .font_semibold()
+                                  .text_color(t.dim)
+                                  .child("BURN"),
+                              )
+                              .when(Boolean(subCostText) && !ts.compact, (el) =>
+                                el.child(
+                                  div()
+                                    .font_family(monoFont())
+                                    .text_size(8.5)
+                                    .text_color(t.dim)
+                                    .child(subCostText),
+                                ),
+                              ),
+                          )
+                          .child(
+                            h_flex()
+                              .pr(2)
+                              .items_baseline()
+                              .gap(1)
+                              .child(
+                                div()
+                                  .font_family(displayFont())
+                                  .text_size(16)
+                                  .line_height(1.0)
+                                  .font_weight(700)
+                                  .text_color(totalCostText ? pal.ink : t.dim)
+                                  .child(costInt),
+                              )
+                              .when(Boolean(costDec), (el) =>
+                                el.child(
+                                  div()
+                                    .font_family(monoFont())
+                                    .text_size(10.5)
+                                    .line_height(1.0)
+                                    .text_color(t.muted)
+                                    .child(costDec),
+                                ),
+                              )
+                              .when(Boolean(subCostText), (el) =>
+                                el.child(
+                                  div()
+                                    .ml(1)
+                                    .font_family(monoFont())
+                                    .text_size(9)
+                                    .font_bold()
+                                    .text_color(t.accent)
+                                    .child("Σ"),
+                                ),
+                              ),
+                          )
+                          .when(hasSubCostBar, (el) =>
+                            el.child(
+                              h_flex()
+                                .w_full()
+                                .min_w(44)
+                                .h(1.5)
+                                .mt(1)
+                                .bg(withAlpha(t.background, "cc"))
+                                .overflow_hidden()
+                                .gap(1)
+                                .tooltip(costTooltip)
+                                .when(mainCostPct > 0, (b) =>
+                                  b.child(
+                                    div()
+                                      .id("deck-cost-bar-main")
+                                      .h_full()
+                                      .w(`${Math.max(2, mainCostPct).toFixed(1)}%`)
+                                      .bg(t.accent)
+                                      .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
+                                      .when(!mp.spring && mp.transitions, (s) =>
+                                        s.transition("width", { duration: 240, easing: "ease-out" }),
+                                      ),
+                                  ),
+                                )
+                                .when(subCostPct > 0, (b) =>
+                                  b.child(
+                                    div()
+                                      .id("deck-cost-bar-sub")
+                                      .h_full()
+                                      .w(`${Math.max(2, subCostPct).toFixed(1)}%`)
+                                      .bg(t.ansi5)
+                                      .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
+                                      .when(!mp.spring && mp.transitions, (s) =>
+                                        s.transition("width", { duration: 240, easing: "ease-out" }),
+                                      ),
+                                  ),
+                                ),
+                            ),
+                          ),
+                      ),
+                  )
+                  // Bottom Precision Strip: LATENCY | CACHE (cool contrast)
+                  .child(
+                    h_flex()
+                      .w_full()
+                      .pt(5)
+                      .items_stretch()
+                      // Left: LATENCY
+                      .child(
+                        v_flex()
+                          .flex_1()
+                          .min_w(0)
+                          .pr(7)
+                          .gap(1)
+                          .tooltip("Time to first token (TTFT)")
+                          .child(
+                            div()
+                              .font_family(monoFont())
+                              .text_size(8.5)
+                              .font_semibold()
+                              .text_color(t.dim)
+                              .child("LATENCY"),
+                          )
+                          .child(
+                            h_flex()
+                              .items_baseline()
+                              .gap(1.5)
+                              .child(
+                                div()
+                                  .font_family(monoFont())
+                                  .text_size(12)
+                                  .line_height(1.1)
+                                  .font_bold()
+                                  .text_color(
+                                    ttftMs !== null
+                                      ? ttftMs > 5000
+                                        ? t.working
+                                        : pal.ink
+                                      : t.dim,
+                                  )
+                                  .child(ttftParts.num),
+                              )
+                              .when(Boolean(ttftParts.unit), (el) =>
+                                el.child(
+                                  div()
+                                    .font_family(monoFont())
+                                    .text_size(9)
+                                    .text_color(t.dim)
+                                    .child(ttftParts.unit),
+                                ),
+                              ),
+                          ),
+                      )
+                      .child(div().w(1).flex_none().bg(pal.hairlineSoft))
+                      // Right: CACHE (cool sage-cyan / teal contrast + razor-thin 2px bar)
+                      .child(
+                        v_flex()
+                          .flex_1()
+                          .min_w(0)
+                          .pl(7)
+                          .gap(1)
+                          .tooltip(cacheTooltip)
+                          .child(
+                            h_flex()
+                              .w_full()
+                              .items_center()
+                              .gap(3)
+                              .child(
+                                div()
+                                  .font_family(monoFont())
+                                  .text_size(8.5)
+                                  .font_semibold()
+                                  .text_color(t.dim)
+                                  .child("CACHE"),
+                              )
+                              .child(div().flex_1())
+                              .when(Boolean(cacheSub) && !ts.compact, (el) =>
+                                el.child(
+                                  div()
+                                    .font_family(monoFont())
+                                    .text_size(8.5)
+                                    .text_color(t.dim)
+                                    .child(cacheSub),
+                                ),
+                              ),
+                          )
+                          .child(
+                            h_flex()
+                              .items_baseline()
+                              .gap(1)
+                              .child(
+                                div()
+                                  .font_family(monoFont())
+                                  .text_size(12)
+                                  .line_height(1.1)
+                                  .font_bold()
+                                  .text_color(cacheCol)
+                                  .child(`${cacheParts.num}${cacheParts.unit}`),
+                              ),
+                          )
+                          .child(
+                            div()
+                              .w_full()
+                              .h(2)
+                              .mt(0.5)
+                              .bg(withAlpha(t.border, "40"))
+                              .overflow_hidden()
+                              .when(cacheFill > 0, (b) =>
+                                b.child(
+                                  div()
+                                    .id("deck-hud-bar-CACHE")
+                                    .h_full()
+                                    .w(`${cacheFill.toFixed(0)}%`)
+                                    .bg(cacheBarCol)
+                                    .when(mp.spring, (el) =>
+                                      el.spring("width", { response: 320, damping: 0.85 }),
+                                    )
+                                    .when(!mp.spring && mp.transitions, (el) =>
+                                      el.transition("width", { duration: 240, easing: "ease-out" }),
+                                    ),
+                                ),
+                              ),
                           ),
                       ),
                   ),
@@ -3181,54 +3312,7 @@ export default class PiDeck extends View {
               visorWidth: this.cockpitWidth ? this.cockpitWidth - 22 : 220,
             }),
           )
-          // Row 5 (conditional): Main vs Sub Cost Ratio Filament
-          .when(
-            costRollup.subCount > 0 &&
-              typeof costRollup.totalCost === "number" &&
-              costRollup.totalCost > 0,
-            (el) => {
-              const mainShare = ((costRollup.mainCost ?? 0) / costRollup.totalCost) * 100;
-              const subShare = (costRollup.subCost / costRollup.totalCost) * 100;
-              const mainPct = Math.max(0, Math.min(100, mainShare));
-              const subPct = Math.max(0, Math.min(100 - mainPct, subShare));
-              return el.child(
-                h_flex()
-                  .w_full()
-                  .h(3)
-                  .bg(withAlpha(t.background, "cc"))
-                  .overflow_hidden()
-                  .gap(1)
-                  .tooltip(costTooltip)
-                  .when(mainPct > 0, (b) =>
-                    b.child(
-                      div()
-                        .id("deck-cost-bar-main")
-                        .h_full()
-                        .w(`${Math.max(2, mainPct).toFixed(1)}%`)
-                        .bg(t.accent)
-                        .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
-                        .when(!mp.spring && mp.transitions, (s) =>
-                          s.transition("width", { duration: 240, easing: "ease-out" }),
-                        ),
-                    ),
-                  )
-                  .when(subPct > 0, (b) =>
-                    b.child(
-                      div()
-                        .id("deck-cost-bar-sub")
-                        .h_full()
-                        .w(`${Math.max(2, subPct).toFixed(1)}%`)
-                        .bg(t.ansi5)
-                        .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
-                        .when(!mp.spring && mp.transitions, (s) =>
-                          s.transition("width", { duration: 240, easing: "ease-out" }),
-                        ),
-                    ),
-                  ),
-              );
-            },
-          )
-          // Row 6: Chamfered Fire-Control Mode Switcher
+          // Row 6: Unified Tactile Hardware Mode Switcher
           .when(tierItems.length > 0, (e) =>
             e.child(
               v_flex()
@@ -3237,19 +3321,16 @@ export default class PiDeck extends View {
                 .child(
                   h_flex()
                     .id("deck-tier-row")
-                    .on_size_change((sz, cx) => {
-                      const w = toLayoutPx(sz.width);
-                      if (Math.abs((this.tierRowWidth ?? 0) - w) >= 4) {
-                        this.tierRowWidth = w;
-                        cx.notify();
-                      }
-                    })
                     .relative()
                     .w_full()
-                    .gap(4)
+                    .when(tierItems.length <= 4, (row) => row.h(24))
                     .when(tierItems.length > 4, (row) => row.flex_wrap())
+                    .bg(pal.wellBg)
+                    .border_1()
+                    .border_color(pal.hairline)
+                    .overflow_hidden()
                     .children(
-                      tierItems.map((item) => {
+                      tierItems.map((item, idx) => {
                         const active = Boolean(item.active);
                         const busy = this.tierBusyCmd === item.cmdName;
                         const queued = armedTierCmd === item.cmdName;
@@ -3270,7 +3351,7 @@ export default class PiDeck extends View {
                           .relative()
                           .flex_1()
                           .min_w(0)
-                          .h(24)
+                          .h(22)
                           .px(tierItems.length > 4 ? 3 : 4)
                           .font_family(monoFont())
                           .text_size(ts.body)
@@ -3279,81 +3360,27 @@ export default class PiDeck extends View {
                           .items_center()
                           .justify_center()
                           .cursor_pointer()
+                          .when(idx > 0 && tierItems.length <= 4, (btn) =>
+                            btn.border_l(1).border_color(pal.hairlineSoft),
+                          )
                           .when(active && !queued, (btn) =>
                             btn
-                              .text_color(t.foreground)
-                              .font_bold()
-                              .child(
-                                renderChamferFrame({
-                                  cutX: 8,
-                                  cutY: 26,
-                                  fillFrom: withAlpha(t.raised, "f4"),
-                                  fillTo: withAlpha(t.surface, "ee"),
-                                  fillAngle: 180,
-                                  borderCol: withAlpha(t.accent, "99"),
-                                  accentCol: t.accent,
-                                }),
-                              )
-                              .when(!tierSlider, (b) =>
-                                b.child(
-                                  div()
-                                    .absolute()
-                                    .top(0)
-                                    .left("22%")
-                                    .right("22%")
-                                    .h(2)
-                                    .bg(t.accent),
-                                ),
-                              ),
+                              .bg(t.accent)
+                              .text_color(pal.inkOnPlate)
+                              .font_weight(800),
                           )
                           .when(queued, (btn) =>
                             btn
+                              .bg(withAlpha(t.working, "1a"))
                               .text_color(t.working)
                               .font_bold()
-                              .child(
-                                renderChamferFrame({
-                                  cutX: 8,
-                                  cutY: 26,
-                                  fillFrom: withAlpha(t.working, "28"),
-                                  fillTo: withAlpha(t.background, "cc"),
-                                  fillAngle: 180,
-                                  borderCol: withAlpha(t.working, "99"),
-                                  accentCol: t.working,
-                                  slashCol: withAlpha(t.working, "1c"),
-                                }),
-                              )
-                              .when(!tierSlider, (b) =>
-                                b.child(
-                                  div()
-                                    .absolute()
-                                    .top(0)
-                                    .left("18%")
-                                    .right("18%")
-                                    .h(2)
-                                    .bg(t.working)
-                                    .when(mp.ambient, (bar) =>
-                                      bar.loop("opacity", {
-                                        from: 0.3,
-                                        to: 1.0,
-                                        period: 800,
-                                        easing: "ease-in-out",
-                                      }),
-                                    ),
-                                ),
-                              ),
+                              .child(renderSlashOverlay(withAlpha(t.working, "24"), 1.2, 6)),
                           )
                           .when(!active && !queued, (btn) =>
                             btn
                               .text_color(t.muted)
-                              .hover((s) => s.text_color(t.foreground))
-                              .child(
-                                renderChamferFrame({
-                                  cutX: 8,
-                                  cutY: 26,
-                                  fillFrom: withAlpha(t.background, "cc"),
-                                  borderCol: withAlpha(t.border, "aa"),
-                                  accentCol: null,
-                                }),
+                              .hover((s) =>
+                                s.text_color(pal.ink).bg(withAlpha(t.foreground, "0a")),
                               ),
                           )
                           .tooltip(tip)
@@ -3363,40 +3390,38 @@ export default class PiDeck extends View {
                             busy
                               ? svg("mods/pi-deck/icons/spinner.svg")
                                   .size(10)
-                                  .text_color(t.accent)
+                                  .text_color(active && !queued ? pal.inkOnPlate : t.accent)
                                   .when(mp.spin, (s) => s.spin(900))
-                              : div()
+                              : h_flex()
                                   .relative()
                                   .min_w(0)
-                                  .truncate()
-                                  .child(queued ? `↻ ${labelText}` : labelText),
+                                  .gap(3)
+                                  .items_center()
+                                  .when(queued, (el) =>
+                                    el.child(
+                                      div()
+                                        .size(4)
+                                        .rounded_full()
+                                        .flex_none()
+                                        .bg(t.working)
+                                        .when(mp.ambient, (d) =>
+                                          d.loop("opacity", {
+                                            from: 0.3,
+                                            to: 1.0,
+                                            period: 750,
+                                            easing: "ease-in-out",
+                                          }),
+                                        ),
+                                    ),
+                                  )
+                                  .child(
+                                    div()
+                                      .min_w(0)
+                                      .truncate()
+                                      .child(queued ? `↻ ${labelText}` : labelText),
+                                  ),
                           );
                       }),
-                    )
-                    .when(Boolean(tierSlider), (row) =>
-                      row.child(
-                        div()
-                          .id("deck-tier-slider")
-                          .absolute()
-                          .top(0)
-                          .left(tierSlider.left)
-                          .w(tierSlider.width)
-                          .h(2)
-                          .bg(tierSliderCol)
-                          .when(mp.spring, (el) =>
-                            el
-                              .spring("left", { response: 220, damping: 0.78 })
-                              .spring("width", { response: 220, damping: 0.78 }),
-                          )
-                          .when(Boolean(armedTierCmd) && mp.ambient, (el) =>
-                            el.loop("opacity", {
-                              from: 0.3,
-                              to: 1.0,
-                              period: 800,
-                              easing: "ease-in-out",
-                            }),
-                          ),
-                      ),
                     ),
                 )
                 .when(fireState.state !== "idle", (el) => {
@@ -3467,6 +3492,7 @@ export default class PiDeck extends View {
 
   renderPromptBar(promptBar, t) {
     if (!Array.isArray(promptBar) || promptBar.length === 0) return null;
+    const pal = deckPalette(t);
     return h_flex()
       .w_full()
       .gap(4)
@@ -3488,25 +3514,33 @@ export default class PiDeck extends View {
             .flex_none()
             .h(20)
             .px(6)
+            .bg(withAlpha(t.surface, "88"))
+            .border_1()
+            .border_color(isProject ? withAlpha(t.accent, "44") : pal.hairlineSoft)
             .font_family(monoFont())
             .text_size(9)
             .font_semibold()
-            .text_color(isProject ? t.foreground : t.muted)
-            .overflow_hidden()
+            .text_color(isProject ? pal.ink : t.muted)
             .flex()
             .items_center()
             .cursor_pointer()
-            .hover((s) => s.bg(withAlpha(t.accent, "18")).text_color(t.foreground))
+            .hover((s) =>
+              s
+                .bg(withAlpha(t.foreground, "0d"))
+                .border_color(pal.hairline)
+                .text_color(pal.ink),
+            )
             .tooltip(tip)
-            .child(
-              renderChamferFrame({
-                cutX: 6,
-                cutY: 22,
-                fillFrom: isProject ? withAlpha(t.raised, "ee") : withAlpha(t.background, "cc"),
-                borderCol: isProject ? withAlpha(t.accent, "66") : withAlpha(t.border, "99"),
-                accentCol: isProject ? withAlpha(t.accent, "88") : null,
-                leftRailCol: isProject ? t.accent : null,
-              }),
+            .when(isProject, (el) =>
+              el.child(
+                div()
+                  .absolute()
+                  .left(0)
+                  .top(0)
+                  .bottom(0)
+                  .w(2)
+                  .bg(withAlpha(t.accent, "99")),
+              ),
             )
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .on_mouse_down("right", (_e, cx) => {
@@ -3527,7 +3561,6 @@ export default class PiDeck extends View {
             })
             .child(
               div()
-                .relative()
                 .flex()
                 .items_center()
                 .gap(3)
@@ -3548,14 +3581,12 @@ export default class PiDeck extends View {
 
   renderRolesDock(configuredRoles, workers, t) {
     if (!Array.isArray(configuredRoles) || configuredRoles.length === 0) return null;
+    const pal = deckPalette(t);
     const validRoles = configuredRoles.filter((item) =>
       Boolean(typeof item === "string" ? item : item?.roleId || item?.id),
     );
     if (validRoles.length === 0) return null;
     const cols = computeRoleGridColumns(validRoles.length, this.panelWidth);
-    const estBayW = Math.max(24, ((this.panelWidth || 260) - 24) / Math.max(1, cols));
-    const railHoverW = Math.max(16, Math.min(44, Math.round(estBayW * 0.62)));
-    const railLiveW = Math.max(12, Math.min(30, Math.round(estBayW * 0.44)));
     const rows = [];
     for (let i = 0; i < validRoles.length; i += cols) {
       rows.push(validRoles.slice(i, i + cols));
@@ -3563,7 +3594,7 @@ export default class PiDeck extends View {
     const roleStats = summarizeRoleWorkers(validRoles, workers);
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
 
-    const renderBay = (roleItem) => {
+    const renderBay = (roleItem, colIdx) => {
       const roleId =
         typeof roleItem === "string" ? roleItem : roleItem?.roleId || roleItem?.id || "";
       const rv = roleVisual(roleId);
@@ -3583,6 +3614,9 @@ export default class PiDeck extends View {
         .h(24)
         .overflow_hidden()
         .cursor_pointer()
+        .when(colIdx > 0, (el) => el.border_l(1).border_color(pal.hairlineSoft))
+        .when(hasLive, (el) => el.bg(withAlpha(activeCol, "10")))
+        .when(!hasLive && isHovered, (el) => el.bg(withAlpha(t.foreground, "0a")))
         .on_hover((hovered, cx) => {
           const prev = this.hoveredRoleId;
           const next = hovered ? roleId : prev === roleId ? null : prev;
@@ -3600,52 +3634,22 @@ export default class PiDeck extends View {
           cx.notify();
         })
         .child(
-          renderChamferFrame({
-            cutX: 7,
-            cutY: 24,
-            fillFrom: isHovered
-              ? withAlpha(activeCol, "20")
-              : hasLive
-                ? withAlpha(activeCol, "14")
-                : withAlpha(t.surface, "ee"),
-            fillTo: withAlpha(t.background, "d4"),
-            fillAngle: 110,
-            borderCol: isHovered || hasLive ? withAlpha(activeCol, "aa") : withAlpha(t.border, "aa"),
-            accentCol: isHovered || hasLive ? activeCol : withAlpha(dotCol, "99"),
-            slashCol: null,
-            checkerCol: isHovered || hasLive ? DECK_TEXTURE.PANEL : DECK_TEXTURE.SUBTLE,
-            specularRim: true,
-          }),
-        )
-        .child(
           div()
             .id(`deck-role-rail-${roleId}`)
             .absolute()
             .top(0)
-            .left(6)
-            .h(1.5)
-            .w(isHovered ? railHoverW : hasLive ? railLiveW : 0)
-            .bg(activeCol)
-            .when(mp.spring, (d) => d.spring("width", { response: 210, damping: 0.85 })),
-        )
-        .when(hasLive, (el) =>
-          el.child(
-            div()
-              .absolute()
-              .left(0)
-              .right(0)
-              .bottom(0)
-              .h(6)
-              .child(renderGradientOverlay(180, "#00000000", withAlpha(activeCol, "24")))
-              .when(mp.ambient, (d) =>
-                d.loop("opacity", {
-                  from: 0.35,
-                  to: 0.95,
-                  period: isBlocked ? 700 : 1200,
-                  easing: "ease-in-out",
-                }),
-              ),
-          ),
+            .left(0)
+            .right(0)
+            .h(2)
+            .bg(hasLive ? activeCol : isHovered ? withAlpha(activeCol, "66") : "#00000000")
+            .when(hasLive && mp.ambient, (d) =>
+              d.loop("opacity", {
+                from: 0.45,
+                to: 1.0,
+                period: isBlocked ? 700 : 1200,
+                easing: "ease-in-out",
+              }),
+            ),
         )
         .child(
           h_flex()
@@ -3661,7 +3665,7 @@ export default class PiDeck extends View {
                 .font_family(monoFont())
                 .text_size(9)
                 .font_bold()
-                .text_color(activeCol)
+                .text_color(hasLive ? activeCol : isHovered ? dotCol : pal.steel)
                 .child(rv.glyph || "◈"),
             )
             .child(
@@ -3671,7 +3675,7 @@ export default class PiDeck extends View {
                 .font_family(monoFont())
                 .text_size(9)
                 .font_bold()
-                .text_color(isHovered || hasLive ? t.foreground : withAlpha(t.foreground, "dd"))
+                .text_color(isHovered || hasLive ? pal.ink : t.muted)
                 .truncate()
                 .child(callsign),
             )
@@ -3728,12 +3732,20 @@ export default class PiDeck extends View {
     return v_flex()
       .w_full()
       .flex_none()
-      .gap(4)
+      .bg(withAlpha(t.surface, "66"))
+      .border_1()
+      .border_color(pal.hairline)
+      .overflow_hidden()
       .children(
-        rows.map((rowItems) => {
+        rows.map((rowItems, rowIdx) => {
           const padCount = configuredRoles.length > cols ? Math.max(0, cols - rowItems.length) : 0;
-          const row = h_flex().w_full().gap(4.5).children(rowItems.map(renderBay));
-          for (let p = 0; p < padCount; p++) row.child(div().flex_1());
+          const row = h_flex()
+            .w_full()
+            .when(rowIdx > 0, (r) => r.border_t(1).border_color(pal.hairlineSoft))
+            .children(rowItems.map((item, colIdx) => renderBay(item, colIdx)));
+          for (let p = 0; p < padCount; p++) {
+            row.child(div().flex_1().border_l(1).border_color(pal.hairlineSoft));
+          }
           return row;
         }),
       );
@@ -3819,6 +3831,7 @@ export default class PiDeck extends View {
 
   renderHarnessTimeline(workers, now, t) {
     if (!Array.isArray(workers) || workers.length < 2) return null;
+    const pal = deckPalette(t);
     const recentWorkers = [...workers]
       .filter((w) => w && typeof w.startedAt === "number" && Number.isFinite(w.startedAt) && w.startedAt > 0)
       .sort((a, b) => a.startedAt - b.startedAt)
@@ -3839,30 +3852,32 @@ export default class PiDeck extends View {
     const hasBlocked = items.some((it) => it.status === "blocked");
     const peakConcurrency = computeSequencerPeakConcurrency(items);
     const ruler = formatSequencerRuler(timeline.spanMs, hasLive);
-    const headerAccent = hasBlocked ? t.blocked : hasLive ? t.working : t.accent;
+    const headerAccent = hasBlocked ? t.blocked : hasLive ? t.working : pal.steel;
     const beamW = hasLive ? 28 : 22;
+    const tickCol = withAlpha(pal.steel, "55");
 
     return v_flex()
       .relative()
       .w_full()
       .flex_none()
       .overflow_hidden()
+      .bg(pal.wellBg)
+      .border_1()
+      .border_color(hasLive ? withAlpha(headerAccent, "66") : pal.hairline)
       .px(8)
       .py(7)
       .gap(4.5)
-      .child(
-        renderChamferFrame({
-          cutX: 3.5,
-          cutY: 12,
-          fillFrom: withAlpha(t.background, "d8"),
-          fillTo: withAlpha(t.surface, "96"),
-          fillAngle: 145,
-          borderCol: hasLive ? withAlpha(headerAccent, "66") : withAlpha(t.border, "99"),
-          accentCol: withAlpha(headerAccent, "bb"),
-          checkerCol: hasLive ? withAlpha(headerAccent, "09") : DECK_TEXTURE.PANEL,
-          specularRim: true,
-        }),
-      )
+      // Top inset shadow hairline
+      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#00000088"))
+      // 3px optical corner ticks
+      .child(div().absolute().top(0).left(0).w(3).h(1).bg(tickCol))
+      .child(div().absolute().top(0).left(0).w(1).h(3).bg(tickCol))
+      .child(div().absolute().top(0).right(0).w(3).h(1).bg(tickCol))
+      .child(div().absolute().top(0).right(0).w(1).h(3).bg(tickCol))
+      .child(div().absolute().bottom(0).left(0).w(3).h(1).bg(tickCol))
+      .child(div().absolute().bottom(0).left(0).w(1).h(3).bg(tickCol))
+      .child(div().absolute().bottom(0).right(0).w(3).h(1).bg(tickCol))
+      .child(div().absolute().bottom(0).right(0).w(1).h(3).bg(tickCol))
       .child(
         h_flex()
           .relative()
@@ -4041,6 +4056,14 @@ export default class PiDeck extends View {
               const roleCol = t[rv.colorKey] ?? t.accent;
               const isLive = item.status === "working" || item.status === "blocked";
               const isHovered = this.hoveredSeqId === laneKey;
+              const workerObj = workerByKey.get(`${item.id}-${item.startedAt}`) ?? null;
+              const roleLower = String(item.role || "").toLowerCase();
+              const isReadOrScout =
+                roleLower.includes("scout") ||
+                roleLower.includes("research") ||
+                roleLower.includes("explor") ||
+                rv.short === "SCOUT" ||
+                workerObj?.writable === false;
               const barCol =
                 item.status === "working"
                   ? t.working
@@ -4050,8 +4073,9 @@ export default class PiDeck extends View {
                       ? t.ansi1
                       : item.status === "timeout" || item.status === "aborted"
                         ? t.ansi3
-                        : roleCol;
-              const workerObj = workerByKey.get(`${item.id}-${item.startedAt}`) ?? null;
+                        : isReadOrScout
+                          ? pal.cool
+                          : pal.steel;
               const shortLabel = laneLabels[idx] || rv.short.toUpperCase();
               const phaseSegs = buildSequencerPhaseSegments(
                 workerObj?.cockpit?.phaseHistory,
@@ -4059,10 +4083,10 @@ export default class PiDeck extends View {
                 item.endAt ?? now,
               );
               const phaseSegColor = (kind) => {
-                if (kind === "thinking") return withAlpha(t.accent, "aa");
-                if (kind === "tool_read") return t.ansi6 || t.info || t.accent;
+                if (kind === "thinking") return withAlpha(pal.steel, "cc");
+                if (kind === "tool_read") return pal.cool;
                 if (kind === "tool_write") return t.accent;
-                if (kind === "tool_exec") return t.ansi2 || t.done || t.accent;
+                if (kind === "tool_exec") return t.working;
                 if (kind === "streaming") return t.working;
                 if (kind === "blocked") return t.blocked;
                 return barCol;
@@ -4313,36 +4337,35 @@ export default class PiDeck extends View {
     const ctxCol = t[computeContextTone(ctxPct)] ?? contextBarColor(ctxPct, t);
     const touchedCount = w.subTouchedTotals?.files ?? 0;
 
+    const pal = deckPalette(t);
     const btnKey = w.id || w.address || w.termName;
     const cardBtn = (id, label, danger, onClick) =>
       div()
         .id(id)
-        .relative()
         .h(18)
         .px(6)
         .font_family(monoFont())
         .text_size(9)
-        .font_bold()
-        .text_color(danger ? t.ansi1 : t.foreground)
-        .overflow_hidden()
+        .font_semibold()
+        .text_color(danger ? t.ansi1 : t.muted)
+        .bg(danger ? withAlpha(t.ansi1, "1e") : pal.wellBg)
+        .border_1()
+        .border_color(danger ? withAlpha(t.ansi1, "77") : pal.hairline)
+        .hover((s) =>
+          s
+            .bg(danger ? withAlpha(t.ansi1, "32") : withAlpha(t.surface, "ee"))
+            .border_color(danger ? t.ansi1 : withAlpha(t.accent, "66"))
+            .text_color(danger ? t.ansi1 : pal.ink),
+        )
         .flex()
         .items_center()
         .cursor_pointer()
-        .child(
-          renderChamferFrame({
-            cutX: 14,
-            cutY: 28,
-            fillFrom: danger ? withAlpha(t.ansi1, "2c") : withAlpha(t.background, "cc"),
-            borderCol: danger ? withAlpha(t.ansi1, "99") : withAlpha(roleCol, "55"),
-            accentCol: danger ? t.ansi1 : roleCol,
-          }),
-        )
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => {
           cx.stop_propagation();
           onClick(cx);
         })
-        .child(div().relative().child(label));
+        .child(label);
 
     const podAccent = isBlocked ? t.blocked : roleCol;
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
@@ -4367,7 +4390,7 @@ export default class PiDeck extends View {
           accentCol: podAccent,
           leftRailCol: podAccent,
           leftRailPulse: mp.ambient,
-          checkerCol: DECK_TEXTURE.PANEL,
+          checkerCol: null,
           slashCol: isBlocked ? withAlpha(t.blocked, "18") : null,
         }),
       )
@@ -4426,7 +4449,7 @@ export default class PiDeck extends View {
                   .font_family(monoFont())
                   .text_size(10.5)
                   .font_bold()
-                  .text_color(t.foreground)
+                  .text_color(pal.ink)
                   .truncate()
                   .child(w.title || String(w.termName || rv.short).toUpperCase()),
               )
@@ -4729,6 +4752,7 @@ export default class PiDeck extends View {
   }
 
   renderTouchedFileRow(file, currentTurn, t) {
+    const pal = deckPalette(t);
     const isHot = currentTurn > 0 && file.lastTurn >= currentTurn;
     const { dir, name } = splitRelPath(file.displayLabel || file.relPath || file.basename);
     const markColor = file.mark === "N" ? t.ansi2 : file.mark === "D" ? t.ansi1 : t.ansi3;
@@ -4741,7 +4765,6 @@ export default class PiDeck extends View {
       : "";
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
     const isHovered = this.hoveredTouchedKey === file.key;
-    const rowHighlight = selected ? t.accent : isHot ? t.accent : null;
 
     return h_flex()
       .id(`deck-file-${file.key}`)
@@ -4753,8 +4776,11 @@ export default class PiDeck extends View {
       .items_center()
       .overflow_hidden()
       .cursor_pointer()
+      .border_b(1)
+      .border_color(pal.hairlineSoft)
+      .when(selected, (e) => e.bg(withAlpha(t.surface, "cc")))
       .when(!selected, (e) =>
-        e.hover((s) => s.bg(withAlpha(t.raised, "99"))),
+        e.hover((s) => s.bg(withAlpha(t.foreground, "0a"))),
       )
       .on_hover((over, cx) => {
         const prev = this.hoveredTouchedKey;
@@ -4764,19 +4790,6 @@ export default class PiDeck extends View {
           cx.notify();
         }
       })
-      .when(Boolean(rowHighlight), (e) =>
-        e.child(
-          renderChamferFrame({
-            cutX: 2.2,
-            cutY: 24,
-            fillFrom: selected ? withAlpha(t.raised, "f0") : withAlpha(t.surface, "bb"),
-            fillTo: withAlpha(t.background, "44"),
-            fillAngle: 90,
-            borderCol: selected ? withAlpha(t.accent, "88") : withAlpha(t.border, "bb"),
-            accentCol: selected ? t.accent : withAlpha(t.accent, "77"),
-          }),
-        ),
-      )
       .when(Boolean(file.absPath), (e) => e.drag_paths([file.absPath]))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => this.selectFileDiff(file, cx))
@@ -4784,7 +4797,7 @@ export default class PiDeck extends View {
         div()
           .id(`deck-touched-blade-${file.relPath || file.key}`)
           .w(2)
-          .h(selected || isHot || isHovered ? 16 : 0)
+          .h(selected ? 18 : isHot || isHovered ? 14 : 0)
           .flex_none()
           .bg(selected || isHot || isHovered ? t.accent : withAlpha(t.border, "66"))
           .when(mp.spring, (el) => el.spring("height", { response: 200, damping: 0.82 })),
@@ -4826,7 +4839,7 @@ export default class PiDeck extends View {
                   .min_w(0)
                   .text_size(11.5)
                   .font_medium()
-                  .text_color(isHot || selected ? t.foreground : t.muted)
+                  .text_color(pal.ink)
                   .truncate()
                   .child(name),
               ),
@@ -4838,7 +4851,7 @@ export default class PiDeck extends View {
                 .min_w(0)
                 .text_size(11.5)
                 .font_medium()
-                .text_color(isHot || selected ? t.foreground : t.muted)
+                .text_color(pal.ink)
                 .truncate()
                 .child(name),
             ),
@@ -5060,6 +5073,7 @@ export default class PiDeck extends View {
   }
 
   renderAgentsSection(agentData, targetId, nonPiAddr, sortMode, now, t) {
+    const pal = deckPalette(t);
     const { ordered, groups, summary } = agentData;
     const isOpen = !this.folds.agents;
     const byPriority = sortMode !== "grouped";
@@ -5140,6 +5154,8 @@ export default class PiDeck extends View {
                 .text_color(t.muted)
                 .child("◇");
 
+      const isHighlighted = isSelected || isAgentWorking || isAgentBlocked;
+
       return h_flex()
         .id(`deck-agent-${a.address}`)
         .relative()
@@ -5150,6 +5166,12 @@ export default class PiDeck extends View {
         .items_center()
         .overflow_hidden()
         .cursor_pointer()
+        .border_b(1)
+        .border_color(pal.hairlineSoft)
+        .when(isHighlighted, (el) => el.bg(withAlpha(t.surface, "cc")))
+        .when(!isHighlighted, (el) =>
+          el.hover((s) => s.bg(withAlpha(t.foreground, "0a"))),
+        )
         .tooltip([item.spaceName, item.detail, agentModel, item.machine, a.address].filter(Boolean).join(" · "))
         .on_hover((over, cx) => {
           const prev = this.hoveredAgent;
@@ -5166,42 +5188,14 @@ export default class PiDeck extends View {
           else run("agent.focus", { terminal: a.address });
         })
         .child(
-          renderChamferFrame({
-            cutX: 2.5,
-            cutY: 24,
-            fillFrom: isSelected
-              ? withAlpha(t.raised, "ee")
-              : isHovered
-                ? withAlpha(t.raised, "aa")
-                : withAlpha(t.surface, "70"),
-            fillTo: isSelected
-              ? withAlpha(t.surface, "cc")
-              : isHovered
-                ? withAlpha(t.surface, "88")
-                : withAlpha(t.background, "55"),
-            fillAngle: 95,
-            borderCol: isSelected
-              ? withAlpha(bladeTone, "77")
-              : isHovered
-                ? withAlpha(t.border, "cc")
-                : withAlpha(t.border, "66"),
-            accentCol: isSelected ? bladeTone : isHovered ? withAlpha(t.accent, "99") : null,
-            checkerCol: isSelected
-              ? DECK_TEXTURE.PANEL
-              : isHovered
-                ? DECK_TEXTURE.SUBTLE
-                : DECK_TEXTURE.CHROME,
-            slashCol: null,
-          }),
-        )
-        .child(
           div()
             .id(`deck-agent-blade-${a.address}`)
+            .absolute()
+            .left(0)
+            .top(0)
+            .bottom(0)
             .w(2)
-            .h(isSelected || isHovered ? 16 : 0)
-            .flex_none()
-            .bg(isSelected ? bladeTone : t.accent)
-            .when(mp.spring, (el) => el.spring("height", { response: 200, damping: 0.82 }))
+            .bg(isHighlighted ? bladeTone : isHovered ? withAlpha(pal.steel, "88") : "#00000000")
             .when(isSelected && isAgentWorking && mp.ambient, (b) =>
               b.loop("opacity", { from: 0.4, to: 1.0, period: 1100, easing: "ease-in-out" }),
             ),
@@ -5213,13 +5207,11 @@ export default class PiDeck extends View {
             .h(15)
             .px(4)
             .items_center()
-            .bg(isSelected ? withAlpha(bladeTone, "28") : withAlpha(t.background, "aa"))
-            .border_l(1.5)
-            .border_color(isSelected ? bladeTone : withAlpha(t.border, "99"))
+            .bg(isSelected ? withAlpha(bladeTone, "20") : withAlpha(t.background, "66"))
             .font_family(monoFont())
             .text_size(9)
             .font_bold()
-            .text_color(isSelected ? bladeTone : t.dim)
+            .text_color(isHighlighted ? bladeTone : t.dim)
             .child(a.address),
         )
         .child(
@@ -5237,7 +5229,7 @@ export default class PiDeck extends View {
                 .truncate()
                 .text_size(11.5)
                 .when(isSelected, (el) => el.font_bold())
-                .text_color(item.effectiveStatus === "idle" && !isSelected ? t.muted : t.foreground)
+                .text_color(isHighlighted ? pal.ink : item.effectiveStatus === "idle" ? t.muted : pal.ink)
                 .child(title || a.address),
             )
             .when(Boolean(subtitle), (el) =>
@@ -5340,24 +5332,12 @@ export default class PiDeck extends View {
     const agentsRight =
       summary.blocked > 0
         ? h_flex()
-            .relative()
-            .h(16)
-            .px(5.5)
             .flex_none()
+            .gap(3.5)
             .items_center()
-            .overflow_hidden()
-            .child(
-              renderChamferFrame({
-                cutX: 14,
-                cutY: 28,
-                fillFrom: withAlpha(t.blocked, "2a"),
-                borderCol: withAlpha(t.blocked, "88"),
-                accentCol: t.blocked,
-              }),
-            )
+            .child(div().size(4).rounded_full().bg(t.blocked))
             .child(
               div()
-                .relative()
                 .font_family(monoFont())
                 .text_size(9)
                 .font_bold()
@@ -5366,24 +5346,12 @@ export default class PiDeck extends View {
             )
         : summary.working > 0
           ? h_flex()
-              .relative()
-              .h(16)
-              .px(5.5)
               .flex_none()
+              .gap(3.5)
               .items_center()
-              .overflow_hidden()
-              .child(
-                renderChamferFrame({
-                  cutX: 14,
-                  cutY: 28,
-                  fillFrom: withAlpha(t.working, "22"),
-                  borderCol: withAlpha(t.working, "77"),
-                  accentCol: t.working,
-                }),
-              )
+              .child(div().size(4).rounded_full().bg(t.working))
               .child(
                 div()
-                  .relative()
                   .font_family(monoFont())
                   .text_size(9)
                   .font_bold()
@@ -5413,21 +5381,13 @@ export default class PiDeck extends View {
       .when(isOpen && summary.total === 0, (el) =>
         el.child(
           div()
-            .relative()
             .px(8)
             .py(6)
-            .overflow_hidden()
-            .child(
-              renderChamferFrame({
-                cutX: 3,
-                cutY: 22,
-                fillFrom: withAlpha(t.surface, "88"),
-                borderCol: withAlpha(t.border, "88"),
-              }),
-            )
+            .bg(withAlpha(t.surface, "55"))
+            .border_1()
+            .border_color(pal.hairlineSoft)
             .child(
               div()
-                .relative()
                 .font_family(monoFont())
                 .text_size(9.5)
                 .text_color(t.dim)
@@ -5445,7 +5405,7 @@ export default class PiDeck extends View {
               v_flex()
                 .id("deck-agents-list")
                 .w_full()
-                .gap(3)
+                .gap(0)
                 .when(shouldScroll, (list) => list.max_h(172).overflow_y_scroll())
                 .children(listChildren),
             )
@@ -5481,7 +5441,8 @@ export default class PiDeck extends View {
           fillTo: withAlpha(t.surface, "ee"),
           borderCol: withAlpha(statusCol, "66"),
           accentCol: statusCol,
-          checkerCol: DECK_TEXTURE.PANEL,
+          checkerCol: null,
+          quiet: true,
         }),
       )
       .child(
@@ -5706,7 +5667,8 @@ export default class PiDeck extends View {
           fillTo: withAlpha(t.background, "dd"),
           borderCol: withAlpha(t.border, "bb"),
           accentCol: withAlpha(t.accent, "66"),
-          checkerCol: DECK_TEXTURE.PANEL,
+          checkerCol: null,
+          quiet: true,
         }),
       )
       .child(
@@ -5739,7 +5701,8 @@ export default class PiDeck extends View {
       .min_h(0)
       .text_size(12)
       .overflow_hidden()
-      .child(renderCheckerOverlay(DECK_TEXTURE.CHROME))
+      .bg(t.chrome)
+      .child(renderGrainOverlay(0.28))
       .child(
         v_flex()
           .id("deck-rail-agents")
@@ -6117,7 +6080,8 @@ export default class PiDeck extends View {
       .overflow_hidden()
       .text_size(12.5)
       .text_color(t.foreground)
-      .child(renderCheckerOverlay(DECK_TEXTURE.CHROME))
+      .bg(t.chrome)
+      .child(renderGrainOverlay(0.28))
       .on_window_mouse_move((e, cx) => {
         if (e.pressed_button !== "left") cancelDrag(cx);
       })
@@ -6291,24 +6255,12 @@ export default class PiDeck extends View {
     const harnessRight =
       workerCounts.blocked > 0
         ? h_flex()
-            .relative()
-            .h(16)
-            .px(5.5)
             .flex_none()
+            .gap(4)
             .items_center()
-            .overflow_hidden()
-            .child(
-              renderChamferFrame({
-                cutX: 14,
-                cutY: 28,
-                fillFrom: withAlpha(t.blocked, "2a"),
-                borderCol: withAlpha(t.blocked, "88"),
-                accentCol: t.blocked,
-              }),
-            )
+            .child(div().size(4.5).rounded_full().bg(t.blocked))
             .child(
               div()
-                .relative()
                 .font_family(monoFont())
                 .text_size(ts.micro)
                 .font_bold()
@@ -6317,24 +6269,20 @@ export default class PiDeck extends View {
             )
         : workerCounts.live > 0
           ? h_flex()
-              .relative()
-              .h(16)
-              .px(5.5)
               .flex_none()
+              .gap(4)
               .items_center()
-              .overflow_hidden()
               .child(
-                renderChamferFrame({
-                  cutX: 14,
-                  cutY: 28,
-                  fillFrom: withAlpha(t.working, "24"),
-                  borderCol: withAlpha(t.working, "77"),
-                  accentCol: t.working,
-                }),
+                div()
+                  .size(4.5)
+                  .rounded_full()
+                  .bg(t.working)
+                  .when(mp.ambient, (d) =>
+                    d.loop("opacity", { from: 0.35, to: 1.0, period: 1100, easing: "ease-in-out" }),
+                  ),
               )
               .child(
                 div()
-                  .relative()
                   .font_family(monoFont())
                   .text_size(ts.micro)
                   .font_bold()
@@ -6364,6 +6312,13 @@ export default class PiDeck extends View {
     const soundGlyph = soundMode === "subtle" ? "♪" : "⊘";
     const soundTip = `Sound: ${soundMode.toUpperCase()} (click to toggle)`;
     const themeVariant = resolveDeckThemeVariant(t);
+    const pal = deckPalette(t);
+    const stateToneCol =
+      darkState.mode === "alert"
+        ? t.blocked
+        : darkState.mode === "engaged"
+          ? t.accent
+          : pal.steel;
 
     return v_flex()
       .id("pi-deck-root")
@@ -6403,34 +6358,43 @@ export default class PiDeck extends View {
       .overflow_hidden()
       .text_color(t.foreground)
       .text_size(12.5)
+      .when(isSidebar || bare, (el) => el.bg(t.chrome))
       .when(!isSidebar && (isFloat || !bare), (el) => el.bg(t.background).border_1().border_color(t.border))
-      .child(renderCheckerOverlay(DECK_TEXTURE.CHROME))
-      // Futuristic Cyber-Avionics Command Masthead
+      .child(renderGrainOverlay(0.28))
+      // Signature Editorial Masthead
       .child(
         h_flex()
           .relative()
-          .h(31)
+          .h(34)
           .flex_none()
           .px(9)
-          .gap(4)
+          .gap(5)
           .items_center()
+          .bg(withAlpha(t.surface, "88"))
           .border_b(1)
-          .border_color(withAlpha(t.border, "cc"))
+          .border_color(pal.hairline)
           .overflow_hidden()
-          .child(renderCheckerOverlay(DECK_TEXTURE.PANEL))
-          .child(
-            renderGradientOverlay(90, "#ffffff07", "#00000000"),
-          )
           .child(
             div()
               .absolute()
               .bottom(0)
               .left(0)
               .w(26)
-              .h(1.5)
-              .bg(t.accent),
+              .h(2)
+              .bg(stateToneCol),
           )
-          .child(svg("mods/pi-deck/deck.svg").size(12.5).flex_none().text_color(t.accent))
+          .child(
+            svg("mods/pi-deck/icons/emblem-deck.svg")
+              .size(13)
+              .flex_none()
+              .text_color(
+                darkState.mode === "cruise"
+                  ? pal.steel
+                  : darkState.mode === "alert"
+                    ? t.blocked
+                    : t.accent,
+              ),
+          )
           .child(
             h_flex()
               .id("deck-masthead-title")
@@ -6439,55 +6403,66 @@ export default class PiDeck extends View {
               .py(1)
               .gap(3.5)
               .items_center()
-              .font_family(monoFont())
-              .text_size(10)
-              .font_bold()
+              .font_family(displayFont())
+              .text_size(11.5)
+              .font_weight(700)
               .cursor_pointer()
-              .hover((s) => s.bg(withAlpha(t.accent, "16")))
+              .hover((s) => s.bg(withAlpha(t.foreground, "0a")))
               .tooltip(`${deckTitle} · Click to configure title`)
               .on_mouse_down("left", stop)
               .on_click(() => this.openTitleModal())
               .when(Boolean(titleSegs.lead), (el) =>
-                el.child(div().flex_none().text_color(t.accent).child(titleSegs.lead)),
+                el.child(div().flex_none().text_color(pal.ink).child(titleSegs.lead)),
               )
               .when(Boolean(titleSegs.sep), (el) =>
-                el.child(div().flex_none().text_size(9.5).text_color(t.accent).child(titleSegs.sep)),
+                el.child(div().flex_none().text_size(10).text_color(pal.steel).child(titleSegs.sep)),
               )
               .child(
                 div()
                   .min_w(0)
                   .truncate()
-                  .text_color(t.foreground)
+                  .text_color(pal.ink)
                   .child(titleSegs.rest),
               ),
           )
           .child(
-            h_flex()
-              .flex_none()
-              .ml(1)
-              .px(3.5)
-              .h(14)
-              .gap(2.5)
-              .items_center()
-              .bg(withAlpha(t.accent, "16"))
-              .border_l(1.5)
-              .border_color(t.accent)
-              .child(
-                div()
-                  .size(4)
-                  .bg(mainWorking ? t.working : t.ansi2)
-                  .when(mp.ambient, (d) =>
-                    d.loop("opacity", { from: 0.35, to: 1.0, period: 1600, easing: "ease-in-out" }),
-                  ),
-              )
-              .child(
-                div()
-                  .font_family(monoFont())
-                  .text_size(ts.micro)
-                  .font_bold()
-                  .text_color(t.muted)
-                  .child(mainWorking ? "ENGAGED" : "SYS.OK"),
-              ),
+            darkState.mode === "alert"
+              ? renderInvertedPlate({
+                  label: "ALERT",
+                  bg: t.blocked,
+                  fg: pal.inkOnPlate,
+                  size: 8.5,
+                  px: 5,
+                  py: 1,
+                })
+              : mainWorking || darkState.mode === "engaged"
+                ? renderInvertedPlate({
+                    label: "ENGAGED",
+                    bg: t.accent,
+                    fg: pal.inkOnPlate,
+                    size: 8.5,
+                    px: 5,
+                    py: 1,
+                  })
+                : h_flex()
+                    .flex_none()
+                    .ml(2)
+                    .gap(3.5)
+                    .items_center()
+                    .child(
+                      div()
+                        .size(4)
+                        .rounded_full()
+                        .bg(pal.cool),
+                    )
+                    .child(
+                      div()
+                        .font_family(monoFont())
+                        .text_size(8.5)
+                        .font_semibold()
+                        .text_color(t.dim)
+                        .child("SYS.OK"),
+                    ),
           )
           .child(div().flex_1())
           .child(
@@ -6501,8 +6476,9 @@ export default class PiDeck extends View {
               .text_size(ts.label)
               .font_bold()
               .text_color(mp.mode === "full" ? t.accent : mp.mode === "subtle" ? t.muted : t.dim)
+              .opacity(0.58)
               .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .hover((s) => s.opacity(1.0).bg(t.hover).text_color(pal.ink))
               .tooltip(motionTip)
               .on_mouse_down("left", stop)
               .on_click((_e, cx) => this.cycleMotionMode(cx))
@@ -6519,8 +6495,9 @@ export default class PiDeck extends View {
               .text_size(ts.label)
               .font_bold()
               .text_color(soundMode === "subtle" ? t.accent : t.dim)
+              .opacity(0.58)
               .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .hover((s) => s.opacity(1.0).bg(t.hover).text_color(pal.ink))
               .tooltip(soundTip)
               .on_mouse_down("left", stop)
               .on_click((_e, cx) => this.cycleSoundMode(cx))
@@ -6533,8 +6510,9 @@ export default class PiDeck extends View {
               .flex()
               .items_center()
               .justify_center()
+              .opacity(0.58)
               .cursor_pointer()
-              .hover((s) => s.bg(t.hover))
+              .hover((s) => s.opacity(1.0).bg(t.hover))
               .tooltip(
                 themeVariant === "vermilion"
                   ? "Theme: Vermilion (click for Amethyst)"
@@ -6567,8 +6545,9 @@ export default class PiDeck extends View {
               .items_center()
               .justify_center()
               .text_color(t.dim)
+              .opacity(0.58)
               .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .hover((s) => s.opacity(1.0).bg(t.hover).text_color(pal.ink))
               .tooltip(
                 sortMode === "grouped"
                   ? "Grouped by Space (click for Priority sort)"
@@ -6593,8 +6572,9 @@ export default class PiDeck extends View {
               .items_center()
               .justify_center()
               .text_color(t.dim)
+              .opacity(0.58)
               .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(t.foreground))
+              .hover((s) => s.opacity(1.0).bg(t.hover).text_color(pal.ink))
               .tooltip("Refresh Deck (R)")
               .on_mouse_down("left", stop)
               .on_click((_e, cx) => this.refreshAll(cx, true))
@@ -6615,9 +6595,10 @@ export default class PiDeck extends View {
                 .flex()
                 .items_center()
                 .justify_center()
+                .opacity(0.58)
                 .cursor_pointer()
                 .text_color(t.dim)
-                .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                .hover((s) => s.opacity(1.0).bg(t.hover).text_color(pal.ink))
                 .tooltip("Close window")
                 .on_mouse_down("left", stop)
                 .on_click(() => {
@@ -6634,6 +6615,28 @@ export default class PiDeck extends View {
           .flex_1()
           .min_h(80)
           .relative()
+          // 3px Architectural Left Calibration Spine
+          .child(
+            div()
+              .absolute()
+              .left(1)
+              .top(8)
+              .bottom(8)
+              .w(3)
+              .child(div().absolute().left(1).top(0).bottom(0).w(1).bg(pal.hairlineSoft))
+              .child(div().absolute().left(0).top("20%").w(3).h(1).bg(pal.hairline))
+              .child(div().absolute().left(0).top("50%").w(3).h(1).bg(pal.hairline))
+              .child(div().absolute().left(0).top("80%").w(3).h(1).bg(pal.hairline))
+              .child(
+                div()
+                  .absolute()
+                  .left(0.5)
+                  .top(0)
+                  .w(2)
+                  .h(16)
+                  .bg(stateToneCol),
+              ),
+          )
           .child(
             v_flex()
               .id("deck-main-scroll")
@@ -6669,24 +6672,17 @@ export default class PiDeck extends View {
                       .child(
                         div()
                           .font_family(monoFont())
-                          .text_size(9)
-                          .font_bold()
-                          .text_color(t.accent)
-                          .child("◈"),
-                      )
-                      .child(
-                        div()
-                          .font_family(monoFont())
-                          .text_size(ts.label)
+                          .text_size(9.5)
                           .font_semibold()
-                          .text_color(t.muted)
+                          .text_color(pal.steel)
                           .child("02"),
                       )
                       .child(
                         div()
-                          .text_size(ts.label)
-                          .font_bold()
-                          .text_color(t.foreground)
+                          .font_family(displayFont())
+                          .text_size(10.5)
+                          .font_weight(700)
+                          .text_color(pal.ink)
                           .child("COCKPIT"),
                       )
                       .when(Boolean(headerBadgeAddr), (el) =>
@@ -6698,21 +6694,19 @@ export default class PiDeck extends View {
                             .px(5.5)
                             .gap(4)
                             .items_center()
-                            .overflow_hidden()
+                            .bg(withAlpha(t.surface, "66"))
+                            .border_1()
+                            .border_color(
+                              !nonPiTarget && resolved.pinned
+                                ? withAlpha(t.accent, "99")
+                                : pal.hairline,
+                            )
                             .font_family(monoFont())
                             .text_size(9)
-                            .font_bold()
-                            .text_color(t.foreground)
+                            .font_semibold()
+                            .text_color(pal.ink)
                             .cursor_pointer()
-                            .child(
-                              renderChamferFrame({
-                                cutX: 14,
-                                cutY: 28,
-                                fillFrom: withAlpha(t.accent, "1c"),
-                                borderCol: !nonPiTarget && resolved.pinned ? t.accent : withAlpha(t.accent, "66"),
-                                accentCol: !nonPiTarget && resolved.pinned ? t.accent : null,
-                              }),
-                            )
+                            .hover((s) => s.bg(withAlpha(t.foreground, "0a")))
                             .tooltip(
                               nonPiTarget
                                 ? `Focused ${nonPiTarget.agent.program?.name || "agent"} (${headerBadgeAddr})`
@@ -6744,9 +6738,9 @@ export default class PiDeck extends View {
                                     .size(9)
                                     .text_color(t.working)
                                     .when(mp.spin, (s) => s.spin(900))
-                                : div().size(4.5).bg(statusBadgeColor(headerBadgeStatus, t)),
+                                : div().size(4).rounded_full().bg(statusBadgeColor(headerBadgeStatus, t)),
                             )
-                            .child(div().relative().child(headerBadgeAddr))
+                            .child(div().child(headerBadgeAddr))
                             .when(!nonPiTarget && resolved.pinned, (e) =>
                               e.child(svg("mods/pi-deck/icons/pin.svg").size(9).text_color(t.accent)),
                             ),
@@ -6754,8 +6748,12 @@ export default class PiDeck extends View {
                       )
                       .child(
                         renderDashedBusLine(
-                          withAlpha(t.border, darkState.mode === "cruise" ? darkState.calmBorderAlpha : "88"),
-                          withAlpha(t.accent, darkState.mode === "cruise" ? darkState.calmBorderAlpha : "88"),
+                          mainWorking || headerBadgeStatus === "working"
+                            ? withAlpha(t.accent, "66")
+                            : pal.hairlineSoft,
+                          mainWorking || headerBadgeStatus === "working"
+                            ? withAlpha(t.accent, "88")
+                            : pal.hairlineSoft,
                           {
                             active: mainWorking || headerBadgeStatus === "working",
                             packetCol: t.working,
@@ -6772,18 +6770,15 @@ export default class PiDeck extends View {
                             .relative()
                             .h(18)
                             .px(6)
-                            .overflow_hidden()
+                            .bg(t.ansi1 || t.blocked)
                             .font_family(monoFont())
-                            .text_size(9)
-                            .font_bold()
-                            .text_color(t.ansi1)
-                            .border_1()
-                            .border_color(withAlpha(t.ansi1, "aa"))
-                            .bg(withAlpha(t.ansi1, "24"))
+                            .text_size(8.5)
+                            .font_weight(800)
+                            .text_color(pal.inkOnPlate)
                             .flex()
                             .items_center()
                             .cursor_pointer()
-                            .hover((s) => s.bg(withAlpha(t.ansi1, "40")).text_color(t.foreground))
+                            .hover((s) => s.opacity(0.88))
                             .tooltip("Soft-abort current main session turn")
                             .on_mouse_down("left", stop)
                             .on_click((_e, cx) => this.abortMainTurn(cx))
@@ -6831,33 +6826,23 @@ export default class PiDeck extends View {
                               : phaseMeta.label;
                           return el.child(
                             h_flex()
-                              .relative()
                               .flex_none()
                               .h(18)
-                              .px(6.5)
+                              .px(5)
                               .gap(4)
                               .items_center()
-                              .overflow_hidden()
-                              .child(
-                                renderChamferFrame({
-                                  cutX: 9,
-                                  cutY: 28,
-                                  fillFrom:
-                                    phaseMeta.key === "idle"
-                                      ? withAlpha(t.background, "99")
-                                      : withAlpha(phaseCol, "26"),
-                                  borderCol:
-                                    phaseMeta.key === "idle"
-                                      ? withAlpha(t.border, "99")
-                                      : withAlpha(phaseCol, "88"),
-                                  accentCol: phaseMeta.key === "idle" ? null : phaseCol,
-                                  slashCol:
-                                    phaseMeta.key === "idle" ? null : withAlpha(phaseCol, "16"),
-                                }),
+                              .bg(
+                                phaseMeta.key === "idle"
+                                  ? "#00000000"
+                                  : withAlpha(phaseCol, "1a"),
+                              )
+                              .when(phaseMeta.key !== "idle", (pill) =>
+                                pill.border_l(1.5).border_color(phaseCol),
                               )
                               .child(
                                 div()
-                                  .size(4.5)
+                                  .size(4)
+                                  .rounded_full()
                                   .bg(phaseCol)
                                   .when(phaseMeta.key !== "idle" && mp.ambient, (d) =>
                                     d.loop("opacity", {
@@ -7053,7 +7038,7 @@ export default class PiDeck extends View {
                                         cutY: 16,
                                         fillFrom: withAlpha(t.surface, "cc"),
                                         borderCol: withAlpha(t.border, "99"),
-                                        checkerCol: DECK_TEXTURE.SUBTLE,
+                                        checkerCol: null,
                                         specularRim: this.hoveredArchiveHeader,
                                       }),
                                     )
@@ -7189,7 +7174,7 @@ export default class PiDeck extends View {
                                           cutY: 8,
                                           fillFrom: withAlpha(t.surface, "cc"),
                                           borderCol: withAlpha(t.border, "88"),
-                                          checkerCol: DECK_TEXTURE.SUBTLE,
+                                          checkerCol: null,
                                         }),
                                       )
                                       .children(
@@ -7317,29 +7302,16 @@ export default class PiDeck extends View {
                         return e.child(
                           v_flex()
                             .relative()
-                            .overflow_hidden()
-                            .p(4)
-                            .gap(2)
-                            .child(
-                              renderChamferFrame({
-                                cutX: 3.2,
-                                cutY: 3.8,
-                                fillFrom: withAlpha(t.surface, "cc"),
-                                fillTo: withAlpha(t.background, "88"),
-                                fillAngle: 180,
-                                borderCol: withAlpha(t.border, darkState.mode === "cruise" ? darkState.calmBorderAlpha : "99"),
-                                accentCol: withAlpha(t.accent, "66"),
-                                checkerCol: DECK_TEXTURE.PANEL,
-                              }),
-                            )
+                            .w_full()
+                            .gap(0)
                             .when(touchedActors.length > 2, (list) =>
                               list.child(
                                 h_flex()
                                   .relative()
                                   .w_full()
                                   .px(2)
-                                  .pb(2)
-                                  .gap(3)
+                                  .pb(4)
+                                  .gap(3.5)
                                   .flex_wrap()
                                   .items_center()
                                   .children(
@@ -7349,17 +7321,29 @@ export default class PiDeck extends View {
                                         .id(`deck-touched-actor-${actor.id}`)
                                         .h(16)
                                         .px(5)
-                                        .border_1()
-                                        .border_color(on ? t.accent : withAlpha(t.border, "88"))
-                                        .bg(on ? withAlpha(t.accent, "28") : withAlpha(t.background, "bb"))
+                                        .when(on, (el) =>
+                                          el
+                                            .bg(pal.plateBg)
+                                            .text_color(pal.inkOnPlate)
+                                            .font_weight(700),
+                                        )
+                                        .when(!on, (el) =>
+                                          el
+                                            .border_1()
+                                            .border_color(pal.hairlineSoft)
+                                            .text_color(t.muted)
+                                            .hover((s) =>
+                                              s
+                                                .border_color(pal.hairline)
+                                                .bg(withAlpha(t.foreground, "0a"))
+                                                .text_color(pal.ink),
+                                            ),
+                                        )
                                         .font_family(monoFont())
-                                        .text_size(9)
-                                        .font_bold()
-                                        .text_color(on ? t.foreground : t.muted)
+                                        .text_size(8.5)
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
-                                        .hover((s) => s.bg(withAlpha(t.accent, "1a")).text_color(t.foreground))
                                         .on_mouse_down("left", stop)
                                         .on_click((_ev, cx) => {
                                           cx.stop_propagation();

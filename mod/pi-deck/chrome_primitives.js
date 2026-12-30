@@ -1,4 +1,4 @@
-import { div, svg, PathBuilder, Background } from "gpui-kit";
+import { div, image, svg, PathBuilder, Background } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { layout, layoutOptions, run, setShared, settings, shared, window } from "herdr";
 import { detectDeckThemeVariant } from "./deck_model.js";
@@ -67,21 +67,37 @@ export function resolveDeckThemeVariant(t) {
   return detectDeckThemeVariant(t?.accent);
 }
 
-// Tiered carbon-weave micro-checkerboard texture tokens
+// Tiered texture tokens (global checkerboard retired for calm optical surfaces)
 export const DECK_TEXTURE = {
-  // L0: Outer chrome & structural chassis (sidebar top/spaces/footer, titlebar, modal frames)
-  CHROME: "#ffffff03",
+  // L0: Outer chrome & structural chassis
+  CHROME: null,
   CHROME_SIZE: 4,
-  // L1: Primary cockpit & telemetry surfaces (CORE, masthead, live workers, roles, touched, KPI cards)
-  PANEL: "#ffffff06",
+  // L1: Primary cockpit & telemetry surfaces
+  PANEL: null,
   PANEL_SIZE: 4,
-  // L1.5: Secondary / quiet cards (inactive agent rows, inactive tabs, pane header, settled container)
-  SUBTLE: "#ffffff04",
+  // L1.5: Secondary / quiet cards
+  SUBTLE: null,
   SUBTLE_SIZE: 4,
   // L2: Active/focused highlight surfaces
-  ACTIVE: "#ffffff08",
+  ACTIVE: "#ffffff03",
   ACTIVE_SIZE: 4,
 };
+
+export function deckPalette(t) {
+  const variant = resolveDeckThemeVariant(t);
+  const isAmethyst = variant === "amethyst";
+  return {
+    variant,
+    ink: isAmethyst ? "#dcd6ec" : "#ded8cc",
+    inkOnPlate: isAmethyst ? "#100d17" : "#111113",
+    plateBg: isAmethyst ? "#d3cce6" : "#d8d2c6",
+    cool: t?.ansi6 || (isAmethyst ? "#69aeb9" : "#7d9c91"),
+    steel: t?.ansi4 || (isAmethyst ? "#789fd4" : "#989da6"),
+    hairline: withAlpha(t?.border, "58"),
+    hairlineSoft: withAlpha(t?.border, "30"),
+    wellBg: isAmethyst ? "#0b0910" : "#0b0b0c",
+  };
+}
 
 export function withAlpha(color, alphaHex) {
   if (typeof color !== "string") return color;
@@ -98,6 +114,88 @@ export function textureTint(color, alphaHex = "08") {
 
 export function monoFont() {
   return String(settings().font_family ?? "JetBrains Mono");
+}
+
+export function displayFont() {
+  const platform = window()?.platform;
+  if (platform === "macos") return "Helvetica Neue";
+  if (platform === "windows") return "Bahnschrift";
+  return "Inter";
+}
+
+export function renderGrainOverlay(opacity = 0.45) {
+  return image("mods/pi-deck/textures/grain.png")
+    .absolute()
+    .inset_0()
+    .size_full()
+    .opacity(opacity);
+}
+
+export function renderOpticalGlow(t, opts = {}) {
+  const tone = opts?.tone ?? "accent";
+  const opacity = typeof opts?.opacity === "number" ? opts.opacity : 0.32;
+  const size = opts?.size ?? 140;
+  const pulse = Boolean(opts?.pulse);
+  const period = opts?.period ?? 2400;
+  const variant = resolveDeckThemeVariant(t);
+
+  let texture = "radial-glow-vermilion.png";
+  if (tone === "alert") {
+    texture = "radial-glow-alert.png";
+  } else if (tone === "cool") {
+    texture = "radial-glow-cyan.png";
+  } else if (variant === "amethyst") {
+    texture = "radial-glow-amethyst.png";
+  }
+
+  return image(`mods/pi-deck/textures/${texture}`)
+    .absolute()
+    .size(size)
+    .opacity(opacity)
+    .when(opts?.left !== null && opts?.left !== undefined, (el) => el.left(opts.left))
+    .when(opts?.top !== null && opts?.top !== undefined, (el) => el.top(opts.top))
+    .when(opts?.right !== null && opts?.right !== undefined, (el) => el.right(opts.right))
+    .when(opts?.bottom !== null && opts?.bottom !== undefined, (el) => el.bottom(opts.bottom))
+    .when(pulse, (el) =>
+      el.loop("opacity", {
+        from: Math.max(0.04, Number((opacity * 0.55).toFixed(3))),
+        to: opacity,
+        period,
+        easing: "ease-in-out",
+      }),
+    );
+}
+
+export function renderInvertedPlate({
+  label,
+  bg,
+  fg,
+  size = 9,
+  px = 5,
+  py = 1,
+  font = null,
+}) {
+  return div()
+    .flex_none()
+    .px(px)
+    .py(py)
+    .bg(bg)
+    .font_family(font || monoFont())
+    .text_size(size)
+    .font_bold()
+    .line_height(1.15)
+    .text_color(fg)
+    .child(String(label ?? ""));
+}
+
+export function renderRegistrationMark(color, size = 5) {
+  const mid = (size - 1) / 2;
+  return div()
+    .relative()
+    .size(size)
+    .flex_none()
+    .child(div().absolute().left(0).top(mid).w(size).h(1).bg(color))
+    .child(div().absolute().left(mid).top(0).w(1).h(size).bg(color));
 }
 
 export const toLayoutPx = (px) => px / Math.max(0.25, Number(settings()?.zoom) || 1);
@@ -205,6 +303,7 @@ export function renderChamferFrame({
   specularRim = true,
   topWashCol = null,
   topWashStop = 0.28,
+  quiet = false,
 }) {
   if (!globalThis.window?.paint_path) {
     return div()
@@ -243,11 +342,11 @@ export function renderChamferFrame({
   }
 
   let specularPath = null;
-  let specularBg = "#ffffff1c";
-  if (specularRim) {
+  let specularBg = "#ffffff10";
+  if (specularRim && !quiet) {
     specularPath = buildStrokePath([verts[0], verts[1], verts[2]], 1.0, false);
     if (Background?.linear_gradient) {
-      specularBg = Background.linear_gradient(90, "#ffffff1c", "#ffffff00");
+      specularBg = Background.linear_gradient(90, "#ffffff10", "#ffffff00");
       if (typeof specularBg.color_space === "function") specularBg = specularBg.color_space("oklab");
     }
   }
@@ -268,7 +367,7 @@ export function renderChamferFrame({
     );
   }
 
-  if (accentCol) {
+  if (accentCol && !quiet) {
     bevelTopRight = buildStrokePath([verts[1], verts[2]], 1.7, false);
     if (!leftRailCol) {
       bevelBottomLeft = buildStrokePath([verts[4], verts[5]], 1.7, false);
@@ -409,10 +508,18 @@ export function renderTopChamferTab({
 
 export function renderDashedBusLine(lineCol, nodeCol = null, opts = {}) {
   const active = Boolean(opts?.active);
+  const showNodes = active && opts?.showNodes !== false;
+  if (!active) {
+    return h_flex()
+      .flex_1()
+      .min_w(8)
+      .mx(2)
+      .items_center()
+      .child(div().flex_1().h(1).bg(lineCol));
+  }
   const packetCol = opts?.packetCol || nodeCol || lineCol;
   const mp = opts?.mp ?? null;
   const canAnimate =
-    active &&
     opts?.motionAllowed !== false &&
     (opts?.motionAllowed === true || Boolean(mp?.ambient));
   const travelMax = Math.max(24, Math.round((Number(opts?.busWidth) || 96) - 16));
@@ -433,7 +540,7 @@ export function renderDashedBusLine(lineCol, nodeCol = null, opts = {}) {
     .mx(2)
     .items_center()
     .gap(2)
-    .child(div().size(2.5).flex_none().bg(dotColor))
+    .when(showNodes, (el) => el.child(div().size(2.5).flex_none().bg(dotColor)))
     .child(
       div()
         .relative()
@@ -459,7 +566,7 @@ export function renderDashedBusLine(lineCol, nodeCol = null, opts = {}) {
           ),
         ),
     )
-    .child(div().size(2.5).flex_none().bg(dotColor));
+    .when(showNodes, (el) => el.child(div().size(2.5).flex_none().bg(dotColor)));
 }
 
 // ── Shared color contrast utilities (for program_background adaptation) ──────

@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-linecap="butt">
+  <!-- Outer calibration arcs (r = 52) -->
+  <path d="M 70.81 9.14 A 52.00 52.00 0 0 1 110.46 47.42" stroke-width="0.75" stroke-opacity="0.9"/>
+  <path d="M 109.99 74.33 A 52.00 52.00 0 0 1 74.33 109.99" stroke-width="0.75" stroke-opacity="0.65"/>
+  <path d="M 47.42 110.46 A 52.00 52.00 0 0 1 9.54 72.58" stroke-width="0.75" stroke-opacity="0.9"/>
+  <path d="M 10.55 43.93 A 52.00 52.00 0 0 1 45.67 10.01" stroke-width="0.75" stroke-opacity="0.65"/>
+  <!-- Mid orbital arcs (r = 38) -->
+  <path d="M 47.00 24.29 A 38.00 38.00 0 0 1 93.55 42.16" stroke-width="0.7" stroke-opacity="0.75"/>
+  <path d="M 94.71 75.46 A 38.00 38.00 0 0 1 42.16 93.55" stroke-width="0.7" stroke-opacity="0.55"/>
+  <path d="M 26.45 77.84 A 38.00 38.00 0 0 1 34.57 31.76" stroke-width="0.7" stroke-opacity="0.75"/>
+  <!-- Inner precision ring (r = 22) -->
+  <path d="M 71.00 40.95 A 22.00 22.00 0 0 1 78.02 72.62" stroke-width="0.65" stroke-opacity="0.8"/>
+  <path d="M 69.30 79.94 A 22.00 22.00 0 0 1 38.75 65.69" stroke-width="0.65" stroke-opacity="0.5"/>
+  <path d="M 38.75 54.31 A 22.00 22.00 0 0 1 61.92 38.08" stroke-width="0.65" stroke-opacity="0.8"/>
+  <!-- 45° diagonal witness lines -->
+  <line x1="78.38" y1="78.38" x2="83.33" y2="83.33" stroke-width="0.6" stroke-opacity="0.65"/>
+  <line x1="90.41" y1="90.41" x2="99.24" y2="99.24" stroke-width="0.75" stroke-opacity="0.85"/>
+  <line x1="41.62" y1="78.38" x2="36.67" y2="83.33" stroke-width="0.6" stroke-opacity="0.65"/>
+  <line x1="29.59" y1="90.41" x2="20.76" y2="99.24" stroke-width="0.75" stroke-opacity="0.85"/>
+  <line x1="41.62" y1="41.62" x2="36.67" y2="36.67" stroke-width="0.6" stroke-opacity="0.65"/>
+  <line x1="29.59" y1="29.59" x2="20.76" y2="20.76" stroke-width="0.75" stroke-opacity="0.85"/>
+  <line x1="78.38" y1="41.62" x2="83.33" y2="36.67" stroke-width="0.6" stroke-opacity="0.65"/>
+  <line x1="90.41" y1="29.59" x2="99.24" y2="20.76" stroke-width="0.75" stroke-opacity="0.85"/>
+  <!-- Micro degree tick marks -->
+  <line x1="108.65" y1="68.58" x2="111.21" y2="69.03" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="106.42" y1="76.90" x2="108.86" y2="77.79" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="100.70" y1="83.50" x2="105.03" y2="86.00" stroke-width="0.75" stroke-opacity="0.88"/>
+  <line x1="97.84" y1="91.75" x2="99.83" y2="93.42" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="91.75" y1="97.84" x2="93.42" y2="99.83" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="83.50" y1="100.70" x2="86.00" y2="105.03" stroke-width="0.75" stroke-opacity="0.88"/>
+  <line x1="76.90" y1="106.42" x2="77.79" y2="108.86" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="68.58" y1="108.65" x2="69.03" y2="111.21" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="51.42" y1="108.65" x2="50.97" y2="111.21" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="43.10" y1="106.42" x2="42.21" y2="108.86" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="36.50" y1="100.70" x2="34.00" y2="105.03" stroke-width="0.75" stroke-opacity="0.88"/>
+  <line x1="28.25" y1="97.84" x2="26.58" y2="99.83" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="22.16" y1="91.75" x2="20.17" y2="93.42" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="19.30" y1="83.50" x2="14.97" y2="86.00" stroke-width="0.75" stroke-opacity="0.88"/>
+  <line x1="13.58" y1="76.90" x2="11.14" y2="77.79" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="11.35" y1="68.58" x2="8.79" y2="69.03" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="11.35" y1="51.42" x2="8.79" y2="50.97" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="13.58" y1="43.10" x2="11.14" y2="42.21" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="19.30" y1="36.50" x2="14.97" y2="34.00" stroke-width="0.75" stroke-opacity="0.88"/>
+  <line x1="22.16" y1="28.25" x2="20.17" y2="26.58" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="28.25" y1="22.16" x2="26.58" y2="20.17" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="36.50" y1="19.30" x2="34.00" y2="14.97" stroke-width="0.75" stroke-opacity="0.88"/>
+  <line x1="43.10" y1="13.58" x2="42.21" y2="11.14" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="51.42" y1="11.35" x2="50.97" y2="8.79" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="68.58" y1="11.35" x2="69.03" y2="8.79" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="76.90" y1="13.58" x2="77.79" y2="11.14" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="83.50" y1="19.30" x2="86.00" y2="14.97" stroke-width="0.75" stroke-opacity="0.88"/>
+  <line x1="91.75" y1="22.16" x2="93.42" y2="20.17" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="97.84" y1="28.25" x2="99.83" y2="26.58" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="100.70" y1="36.50" x2="105.03" y2="34.00" stroke-width="0.75" stroke-opacity="0.88"/>
+  <line x1="106.42" y1="43.10" x2="108.86" y2="42.21" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="108.65" y1="51.42" x2="111.21" y2="50.97" stroke-width="0.6" stroke-opacity="0.5"/>
+  <line x1="90.31" y1="77.50" x2="92.91" y2="79.00" stroke-width="0.6" stroke-opacity="0.45"/>
+  <line x1="77.50" y1="90.31" x2="79.00" y2="92.91" stroke-width="0.6" stroke-opacity="0.45"/>
+  <line x1="42.50" y1="90.31" x2="41.00" y2="92.91" stroke-width="0.6" stroke-opacity="0.45"/>
+  <line x1="29.69" y1="77.50" x2="27.09" y2="79.00" stroke-width="0.6" stroke-opacity="0.45"/>
+  <line x1="29.69" y1="42.50" x2="27.09" y2="41.00" stroke-width="0.6" stroke-opacity="0.45"/>
+  <line x1="42.50" y1="29.69" x2="41.00" y2="27.09" stroke-width="0.6" stroke-opacity="0.45"/>
+  <line x1="77.50" y1="29.69" x2="79.00" y2="27.09" stroke-width="0.6" stroke-opacity="0.45"/>
+  <line x1="90.31" y1="42.50" x2="92.91" y2="41.00" stroke-width="0.6" stroke-opacity="0.45"/>
+  <!-- Center crosshair -->
+  <line x1="67.00" y1="60.00" x2="77.00" y2="60.00" stroke-width="0.7" stroke-opacity="0.9"/>
+  <line x1="60.00" y1="67.00" x2="60.00" y2="77.00" stroke-width="0.7" stroke-opacity="0.9"/>
+  <line x1="53.00" y1="60.00" x2="43.00" y2="60.00" stroke-width="0.7" stroke-opacity="0.9"/>
+  <line x1="60.00" y1="53.00" x2="60.00" y2="43.00" stroke-width="0.7" stroke-opacity="0.9"/>
+  <line x1="57.5" y1="60" x2="62.5" y2="60" stroke-width="0.6" stroke-opacity="0.75"/>
+  <line x1="60" y1="57.5" x2="60" y2="62.5" stroke-width="0.6" stroke-opacity="0.75"/>
+  <!-- Cardinal witness ticks -->
+  <line x1="109.00" y1="60.00" x2="117.50" y2="60.00" stroke-width="0.9" stroke-opacity="0.95"/>
+  <line x1="60.00" y1="109.00" x2="60.00" y2="117.50" stroke-width="0.9" stroke-opacity="0.95"/>
+  <line x1="11.00" y1="60.00" x2="2.50" y2="60.00" stroke-width="0.9" stroke-opacity="0.95"/>
+  <line x1="60.00" y1="11.00" x2="60.00" y2="2.50" stroke-width="0.9" stroke-opacity="0.95"/>
+  <circle cx="60" cy="60" r="11" stroke-width="0.6" stroke-opacity="0.35"/>
+</svg>

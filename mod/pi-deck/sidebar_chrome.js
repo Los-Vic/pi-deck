@@ -12,13 +12,11 @@ import {
   window,
 } from "herdr";
 import {
-  DECK_TEXTURE,
   withAlpha,
   monoFont,
+  deckPalette,
   deckIcon,
-  renderCheckerOverlay,
-  renderGradientOverlay,
-  renderChamferFrame,
+  renderGrainOverlay,
   formatShortcut,
   sidebarMode,
   toggleSidebar,
@@ -29,6 +27,7 @@ function stopProp(_e, cx) {
 }
 
 function chromeButton(t, id, glyph, label, action, accent = false) {
+  const pal = deckPalette(t);
   return h_flex()
     .id(id)
     .relative()
@@ -36,28 +35,25 @@ function chromeButton(t, id, glyph, label, action, accent = false) {
     .flex_none()
     .items_center()
     .justify_center()
-    .overflow_hidden()
+    .bg(withAlpha(t.surface, "77"))
+    .border_1()
+    .border_color(accent ? withAlpha(t.accent, "88") : pal.hairlineSoft)
     .text_color(accent ? t.accent : t.muted)
-    .hover((s) => s.text_color(t.foreground))
+    .hover((s) =>
+      s
+        .bg(withAlpha(t.surface, "d0"))
+        .border_color(accent ? t.accent : pal.hairline)
+        .text_color(pal.ink),
+    )
     .cursor_pointer()
     .tooltip(label)
     .on_mouse_down("left", stopProp)
     .on_click(action)
-    .child(
-      renderChamferFrame({
-        cutX: 14,
-        cutY: 22,
-        fillFrom: withAlpha(t.surface, "ee"),
-        fillTo: withAlpha(t.background, "cc"),
-        borderCol: accent ? withAlpha(t.accent, "88") : withAlpha(t.border, "aa"),
-        accentCol: accent ? t.accent : withAlpha(t.accent, "77"),
-        checkerCol: DECK_TEXTURE.SUBTLE,
-      }),
-    )
-    .child(div().relative().child(deckIcon(glyph, 13)));
+    .child(deckIcon(glyph, 13));
 }
 
 export function renderSidebarSearch(t, mac, width) {
+  const pal = deckPalette(t);
   const hint = formatShortcut(
     keys().find((k) => k.section === "global" && k.action === "app.palette")?.keys,
     mac,
@@ -71,31 +67,23 @@ export function renderSidebarSearch(t, mac, width) {
     .items_center()
     .px(8)
     .gap(6)
-    .overflow_hidden()
+    .bg(pal.wellBg)
+    .border_1()
+    .border_color(pal.hairline)
     .font_family(monoFont())
     .text_color(t.muted)
-    .hover((s) => s.text_color(t.foreground))
+    .hover((s) =>
+      s
+        .border_color(withAlpha(t.accent, "66"))
+        .text_color(pal.ink),
+    )
     .cursor_pointer()
     .tooltip("Search or run command")
     .on_mouse_down("left", stopProp)
     .on_click(() => run("app.palette"))
-    .child(
-      renderChamferFrame({
-        cutX: 4,
-        cutY: 24,
-        fillFrom: withAlpha(t.surface, "f2"),
-        fillTo: withAlpha(t.background, "e0"),
-        fillAngle: 120,
-        borderCol: withAlpha(t.border, "bb"),
-        accentCol: withAlpha(t.accent, "99"),
-        leftRailCol: withAlpha(t.accent, "bb"),
-        checkerCol: DECK_TEXTURE.PANEL,
-      }),
-    )
-    .child(div().relative().child(deckIcon("search", 12).text_color(t.accent)))
+    .child(deckIcon("search", 12).text_color(t.muted))
     .child(
       div()
-        .relative()
         .flex_1()
         .min_w(0)
         .truncate()
@@ -106,13 +94,7 @@ export function renderSidebarSearch(t, mac, width) {
     .when(Boolean(hint) && width >= 210, (el) =>
       el.child(
         div()
-          .relative()
           .flex_none()
-          .px(4)
-          .py(1)
-          .bg(withAlpha(t.background, "cc"))
-          .border_1()
-          .border_color(withAlpha(t.border, "99"))
           .text_size(9)
           .text_color(t.dim)
           .child(hint),
@@ -121,6 +103,7 @@ export function renderSidebarSearch(t, mac, width) {
 }
 
 export function renderSidebarTop(t, narrow, mac, width) {
+  const pal = deckPalette(t);
   const label = narrow
     ? "Expand sidebar"
     : sidebarMode() === "hide"
@@ -140,10 +123,10 @@ export function renderSidebarTop(t, narrow, mac, width) {
     .relative()
     .size_full()
     .overflow_hidden()
+    .bg(t.chrome)
     .border_b(1)
-    .border_color(withAlpha(t.border, "99"))
-    .child(renderCheckerOverlay(DECK_TEXTURE.CHROME))
-    .child(renderGradientOverlay(180, "#ffffff06", "#00000000"));
+    .border_color(pal.hairline)
+    .child(renderGrainOverlay(0.26));
 
   if (narrow) {
     return hasLights && window()?.titlebar === "none"
@@ -166,6 +149,7 @@ export function renderSidebarTop(t, narrow, mac, width) {
 }
 
 export function renderSidebarFooter(t, narrow) {
+  const pal = deckPalette(t);
   const machine = spaces().find((s) => s.active)?.machine ?? null;
   const label = machine ? machine.toUpperCase() : "LOCAL // HOST";
   const openMachines = () =>
@@ -205,10 +189,10 @@ export function renderSidebarFooter(t, narrow) {
     .relative()
     .size_full()
     .overflow_hidden()
+    .bg(t.chrome)
     .border_t(1)
-    .border_color(withAlpha(t.border, "cc"))
-    .child(renderCheckerOverlay(DECK_TEXTURE.CHROME))
-    .child(renderGradientOverlay(90, withAlpha(t.accent, "0c"), "#00000000"));
+    .border_color(pal.hairline)
+    .child(renderGrainOverlay(0.26));
 
   if (narrow) {
     return shell
@@ -242,35 +226,27 @@ export function renderSidebarFooter(t, narrow) {
         .px(7)
         .gap(6)
         .items_center()
-        .overflow_hidden()
+        .bg(withAlpha(t.surface, "66"))
+        .border_1()
+        .border_color(pal.hairlineSoft)
         .font_family(monoFont())
         .text_size(9.5)
         .font_semibold()
         .text_color(t.muted)
-        .hover((s) => s.text_color(t.foreground))
+        .hover((s) =>
+          s
+            .bg(withAlpha(t.surface, "cc"))
+            .border_color(pal.hairline)
+            .text_color(pal.ink),
+        )
         .cursor_pointer()
         .tooltip("Switch machine")
         .on_mouse_down("left", stopProp)
         .on_click(openMachines)
-        .child(
-          renderChamferFrame({
-            cutX: 4,
-            cutY: 24,
-            fillFrom: withAlpha(t.surface, "dd"),
-            fillTo: withAlpha(t.background, "cc"),
-            borderCol: withAlpha(t.border, "99"),
-            accentCol: withAlpha(t.accent, "77"),
-            checkerCol: DECK_TEXTURE.SUBTLE,
-          }),
-        )
-        .child(div().relative().size(5).flex_none().bg(t.ansi2))
-        .child(
-          div()
-            .relative()
-            .child(deckIcon(machine ? "server" : "monitor", 12)),
-        )
-        .child(div().relative().flex_1().min_w(0).truncate().child(label))
-        .child(div().relative().child(deckIcon("chevron-down", 10))),
+        .child(div().size(4.5).flex_none().bg(t.ansi2))
+        .child(deckIcon(machine ? "server" : "monitor", 12))
+        .child(div().flex_1().min_w(0).truncate().child(label))
+        .child(deckIcon("chevron-down", 10)),
     )
     .child(settingsBtn.size(23));
 }

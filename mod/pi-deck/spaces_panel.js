@@ -24,13 +24,11 @@ import {
   layoutOptions,
 } from "herdr";
 import {
-  DECK_TEXTURE,
   withAlpha,
   monoFont,
+  displayFont,
+  deckPalette,
   deckIcon,
-  renderCheckerOverlay,
-  renderChamferFrame,
-  renderDashedBusLine,
   luminanceHex,
   formatShortcut,
 } from "./chrome_primitives.js";
@@ -589,21 +587,23 @@ export class DeckSpaceList {
   }
 
   row({ w, i, g, tree }, t, fill, fromIndex, sp) {
+    const pal = deckPalette(t);
     const on = w.active;
     const hovered = this.hoveredId === w.id;
     const emoji = EMOJI.exec(w.name)?.[0];
     const letters = lettersOn();
-    const bladeCol = on ? t.accent : hovered ? withAlpha(t.accent, "aa") : fill;
     const tabCount = Array.isArray(w.tabs) ? w.tabs.length : 0;
 
     return v_flex()
       .relative()
       .id(`deck-space-${w.id}`)
-      .h(tree ? 26 : 29)
+      .h(tree ? 25 : 28)
       .px(8)
       .flex_none()
       .justify_center()
       .overflow_hidden()
+      .when(on, (el) => el.bg(withAlpha(t.surface, "d0")))
+      .when(!on && hovered, (el) => el.bg(withAlpha(t.surface, "66")))
       .cursor_pointer()
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
       .on_hover((over, cx) => {
@@ -646,35 +646,9 @@ export class DeckSpaceList {
         cx.stop_propagation();
         this.menu(w);
       })
-      .child(
-        renderChamferFrame({
-          cutX: 2.6,
-          cutY: 22,
-          fillFrom: on
-            ? withAlpha(t.raised, "f0")
-            : hovered
-              ? withAlpha(t.raised, "aa")
-              : withAlpha(t.surface, "68"),
-          fillTo: on
-            ? withAlpha(t.surface, "dd")
-            : hovered
-              ? withAlpha(t.surface, "88")
-              : withAlpha(t.background, "44"),
-          fillAngle: 95,
-          borderCol: on
-            ? withAlpha(t.accent, "88")
-            : hovered
-              ? withAlpha(t.border, "cc")
-              : withAlpha(t.border, "55"),
-          accentCol: on ? t.accent : hovered ? withAlpha(t.accent, "88") : null,
-          leftRailCol: on ? t.accent : null,
-          checkerCol: on
-            ? DECK_TEXTURE.PANEL
-            : hovered
-              ? DECK_TEXTURE.SUBTLE
-              : null,
-          specularRim: on || hovered,
-        }),
+      // Architectural active highlight: crisp 2px solid left vertical bar
+      .when(on, (el) =>
+        el.child(div().absolute().top(0).bottom(0).left(0).w(2).bg(t.accent)),
       )
       .when(
         this.pressed !== null && this.over === w.id && this.pressed !== w.id,
@@ -695,9 +669,6 @@ export class DeckSpaceList {
           .relative()
           .gap(7)
           .items_center()
-          .when(!on && hovered, (el) =>
-            el.child(div().w(2).h(14).flex_none().bg(bladeCol)),
-          )
           .when(Boolean(tree), (el) =>
             el
               .pl(16)
@@ -716,7 +687,7 @@ export class DeckSpaceList {
                 .child(
                   emoji
                     ? div().text_size(12.5).child(emoji)
-                    : div().size(8).bg(fill),
+                    : div().size(7).bg(fill),
                 ),
             ),
           )
@@ -728,7 +699,7 @@ export class DeckSpaceList {
               .font_family(monoFont())
               .text_size(11)
               .when(on, (d) => d.font_bold())
-              .text_color(on ? t.foreground : hovered ? t.foreground : t.muted)
+              .text_color(on ? pal.ink : hovered ? pal.ink : t.muted)
               .child(
                 emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name,
               ),
@@ -748,14 +719,9 @@ export class DeckSpaceList {
             el.child(
               div()
                 .flex_none()
-                .px(3.5)
-                .py(0.5)
-                .bg(withAlpha(t.background, "aa"))
-                .border_1()
-                .border_color(withAlpha(t.border, "88"))
                 .font_family(monoFont())
-                .text_size(9)
-                .text_color(t.dim)
+                .text_size(9.5)
+                .text_color(on ? t.muted : t.dim)
                 .child(String(tabCount)),
             ),
           ),
@@ -763,6 +729,7 @@ export class DeckSpaceList {
   }
 
   compact({ w }, t, fill) {
+    const pal = deckPalette(t);
     const emoji = EMOJI.exec(w.name)?.[0];
     return railCell(
       h_flex()
@@ -772,19 +739,13 @@ export class DeckSpaceList {
         .h(26)
         .justify_center()
         .items_center()
-        .overflow_hidden()
+        .bg(w.active ? withAlpha(t.surface, "d0") : withAlpha(t.surface, "44"))
+        .border_1()
+        .border_color(w.active ? pal.hairline : pal.hairlineSoft)
+        .hover((s) => s.bg(withAlpha(t.surface, "aa")).border_color(pal.hairline))
         .cursor_pointer()
-        .child(
-          renderChamferFrame({
-            cutX: 14,
-            cutY: 22,
-            fillFrom: w.active
-              ? withAlpha(t.raised, "f0")
-              : withAlpha(t.surface, "88"),
-            borderCol: w.active ? t.accent : withAlpha(t.border, "77"),
-            accentCol: w.active ? t.accent : null,
-            checkerCol: w.active ? DECK_TEXTURE.PANEL : null,
-          }),
+        .when(w.active, (el) =>
+          el.child(div().absolute().top(0).bottom(0).left(0).w(2).bg(t.accent)),
         )
         .on_click(() => run("space.select", { id: w.id }))
         .on_mouse_down("right", (_e, cx) => {
@@ -801,9 +762,9 @@ export class DeckSpaceList {
                 : emoji
                   ? div().text_size(13).child(emoji)
                   : div()
-                      .size(10)
+                      .size(9)
                       .bg(fill)
-                      .opacity(w.active ? 1 : 0.75),
+                      .opacity(w.active ? 1 : 0.72),
             ),
         )
         .child(
@@ -1157,6 +1118,7 @@ export class DeckSpaceList {
 }
 
 export function renderSpacesSectionHeader({ count, narrow, t }) {
+  const pal = deckPalette(t);
   const stop = (_e, cx) => cx.stop_propagation();
   if (narrow) {
     return h_flex()
@@ -1167,27 +1129,24 @@ export function renderSpacesSectionHeader({ count, narrow, t }) {
       .child(
         h_flex()
           .id("deck-new-space-rail")
-          .relative()
           .size(24)
           .items_center()
           .justify_center()
-          .overflow_hidden()
+          .bg(withAlpha(t.surface, "66"))
+          .border_1()
+          .border_color(pal.hairlineSoft)
           .text_color(t.muted)
-          .hover((s) => s.text_color(t.foreground))
+          .hover((s) =>
+            s
+              .bg(withAlpha(t.surface, "d0"))
+              .border_color(pal.hairline)
+              .text_color(pal.ink),
+          )
           .cursor_pointer()
           .tooltip("New space")
           .on_mouse_down("left", stop)
           .on_click(() => run("space.new"))
-          .child(
-            renderChamferFrame({
-              cutX: 16,
-              cutY: 22,
-              fillFrom: withAlpha(t.surface, "dd"),
-              borderCol: withAlpha(t.border, "aa"),
-              accentCol: withAlpha(t.accent, "88"),
-            }),
-          )
-          .child(div().relative().child(deckIcon("plus", 13))),
+          .child(deckIcon("plus", 13)),
       );
   }
 
@@ -1196,44 +1155,24 @@ export function renderSpacesSectionHeader({ count, narrow, t }) {
     .h(26)
     .flex_none()
     .px(9)
-    .gap(5)
+    .gap(6)
     .items_center()
-    .child(
-      h_flex()
-        .relative()
-        .h(15)
-        .px(4.5)
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .overflow_hidden()
-        .child(
-          renderChamferFrame({
-            cutX: 16,
-            cutY: 28,
-            fillFrom: withAlpha(t.accent, "24"),
-            borderCol: withAlpha(t.accent, "88"),
-            accentCol: t.accent,
-            specularRim: false,
-          }),
-        )
-        .child(
-          div()
-            .relative()
-            .font_family(monoFont())
-            .text_size(9)
-            .font_bold()
-            .text_color(t.accent)
-            .child("00"),
-        ),
-    )
     .child(
       div()
         .flex_none()
         .font_family(monoFont())
         .text_size(9.5)
+        .font_semibold()
+        .text_color(pal.steel)
+        .child("00"),
+    )
+    .child(
+      div()
+        .flex_none()
+        .font_family(displayFont())
+        .text_size(10)
         .font_bold()
-        .text_color(t.foreground)
+        .text_color(pal.ink)
         .child("SPACES"),
     )
     .when(count > 0, (el) =>
@@ -1243,42 +1182,38 @@ export function renderSpacesSectionHeader({ count, narrow, t }) {
           .font_family(monoFont())
           .text_size(9)
           .text_color(t.dim)
-          .child(`[${count}]`),
+          .child(String(count)),
       ),
     )
-    .child(renderDashedBusLine(withAlpha(t.border, "88"), withAlpha(t.accent, "88")))
+    .child(div().flex_1().h(1).mx(2).bg(pal.hairlineSoft))
     .child(
       h_flex()
         .id("deck-new-space")
-        .relative()
         .h(18)
         .px(6)
         .gap(3)
         .flex_none()
         .items_center()
         .justify_center()
-        .overflow_hidden()
+        .bg(withAlpha(t.surface, "55"))
+        .border_1()
+        .border_color(pal.hairlineSoft)
         .font_family(monoFont())
         .text_size(9)
-        .font_bold()
+        .font_semibold()
         .text_color(t.muted)
-        .hover((s) => s.text_color(t.foreground))
+        .hover((s) =>
+          s
+            .bg(withAlpha(t.surface, "cc"))
+            .border_color(pal.hairline)
+            .text_color(pal.ink),
+        )
         .cursor_pointer()
         .tooltip("New space")
         .on_mouse_down("left", stop)
         .on_click(() => run("space.new"))
-        .child(
-          renderChamferFrame({
-            cutX: 12,
-            cutY: 28,
-            fillFrom: withAlpha(t.surface, "dd"),
-            borderCol: withAlpha(t.border, "aa"),
-            accentCol: withAlpha(t.accent, "99"),
-            checkerCol: DECK_TEXTURE.SUBTLE,
-          }),
-        )
-        .child(div().relative().child(deckIcon("plus", 10)))
-        .child(div().relative().child("NEW")),
+        .child(deckIcon("plus", 10))
+        .child("NEW"),
     );
 }
 
@@ -1452,6 +1387,7 @@ export class DeckSidebarMenu {
   }
 
   render(t) {
+    const pal = deckPalette(t);
     const isSpace = this.options.modal === "space-menu";
     const menu = isSpace ? this.spaceItems() : this.machinesItems();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
@@ -1465,22 +1401,13 @@ export class DeckSidebarMenu {
       .p(6)
       .gap(2)
       .bg(t.popover)
+      .border_1()
+      .border_color(withAlpha(t.border, "cc"))
       .text_color(t.foreground)
       .font_family(monoFont())
       .text_size(11)
       .overflow_hidden()
-      .child(
-        renderChamferFrame({
-          cutX: 4,
-          cutY: 6,
-          fillFrom: withAlpha(t.popover, "f8"),
-          fillTo: withAlpha(t.background, "fa"),
-          borderCol: withAlpha(t.accent, "77"),
-          accentCol: t.accent,
-          leftRailCol: t.accent,
-          checkerCol: DECK_TEXTURE.PANEL,
-        }),
-      )
+      .child(div().absolute().top(0).left(0).right(0).h(1).bg(withAlpha(t.accent, "88")))
       .child(
         h_flex()
           .relative()
@@ -1490,12 +1417,12 @@ export class DeckSidebarMenu {
           .items_center()
           .justify_between()
           .border_b(1)
-          .border_color(withAlpha(t.border, "99"))
+          .border_color(pal.hairline)
           .child(
             div()
               .text_size(9)
               .font_bold()
-              .text_color(t.accent)
+              .text_color(pal.steel)
               .child(isSpace ? "SPACE // ACTIONS" : "HOST // MACHINES"),
           ),
       )

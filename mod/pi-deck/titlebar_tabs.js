@@ -20,17 +20,14 @@ import {
   settings,
 } from "herdr";
 import {
-  DECK_TEXTURE,
   withAlpha,
   monoFont,
+  deckPalette,
   deckIcon,
-  renderCheckerOverlay,
-  renderGradientOverlay,
-  renderChamferFrame,
+  renderGrainOverlay,
   renderTopChamferTab,
   inkOn,
   mixHex,
-  luminanceHex,
   SIDEBAR,
   DEFAULT_SIDEBAR_WIDTH,
   expanded,
@@ -253,6 +250,7 @@ export class DeckTitlebarTabs {
   }
 
   renderMenu(t) {
+    const pal = deckPalette(t);
     const close = () => closeOverlay(props().overlay);
     const canSpin = motionPolicy(shared("pi-deck.motion")).spin;
     const allPanes = panes();
@@ -272,22 +270,13 @@ export class DeckTitlebarTabs {
       .p(6)
       .gap(2)
       .bg(t.popover)
+      .border_1()
+      .border_color(withAlpha(t.border, "cc"))
       .text_color(t.foreground)
       .font_family(monoFont())
       .text_size(11)
       .overflow_hidden()
-      .child(
-        renderChamferFrame({
-          cutX: 4,
-          cutY: 6,
-          fillFrom: withAlpha(t.popover, "f8"),
-          fillTo: withAlpha(t.background, "fa"),
-          borderCol: withAlpha(t.accent, "77"),
-          accentCol: t.accent,
-          leftRailCol: t.accent,
-          checkerCol: DECK_TEXTURE.PANEL,
-        }),
-      )
+      .child(div().absolute().top(0).left(0).right(0).h(1).bg(withAlpha(t.accent, "88")))
       .child(
         h_flex()
           .relative()
@@ -296,12 +285,12 @@ export class DeckTitlebarTabs {
           .mb(2)
           .items_center()
           .border_b(1)
-          .border_color(withAlpha(t.border, "99"))
+          .border_color(pal.hairline)
           .child(
             div()
               .text_size(9)
               .font_bold()
-              .text_color(t.accent)
+              .text_color(pal.steel)
               .child(`OVERFLOW // ${tabs.length} TABS`),
           ),
       )
@@ -389,6 +378,7 @@ export class DeckTitlebarTabs {
   render(cx) {
     const t = theme();
     if (this.menu) return this.renderMenu(t);
+    const pal = deckPalette(t);
     const canSpin = motionPolicy(shared("pi-deck.motion")).spin;
 
     const space = spaces().find((p) => p.active);
@@ -478,32 +468,22 @@ export class DeckTitlebarTabs {
         .flex_none()
         .items_center()
         .justify_center()
-        .overflow_hidden()
+        .bg(withAlpha(t.surface, "44"))
+        .border_1()
+        .border_color(pal.hairlineSoft)
         .text_color(t.muted)
         .hover((s) =>
           s
-            .bg(danger ? withAlpha(t.ansi1, "40") : withAlpha(t.accent, "1c"))
-            .text_color(danger ? t.ansi1 : t.foreground),
+            .bg(danger ? withAlpha(t.ansi1, "38") : withAlpha(t.surface, "d0"))
+            .border_color(danger ? withAlpha(t.ansi1, "99") : pal.hairline)
+            .text_color(danger ? t.ansi1 : pal.ink),
         )
         .cursor_pointer()
         .accessibility_label(label)
         .tooltip(label)
         .on_mouse_down("left", stop)
         .on_click(action)
-        .child(
-          renderChamferFrame({
-            cutX: 14,
-            cutY: 22,
-            fillFrom: withAlpha(t.surface, "cc"),
-            borderCol: danger
-              ? withAlpha(t.border, "aa")
-              : withAlpha(t.border, "99"),
-            accentCol: danger ? withAlpha(t.ansi1, "88") : withAlpha(t.accent, "66"),
-            checkerCol: DECK_TEXTURE.SUBTLE,
-            specularRim: false,
-          }),
-        )
-        .child(div().relative().child(iconEl));
+        .child(iconEl);
 
     const onSheet = allPanes.filter((p) => p.tab === selected);
     const sheetColor =
@@ -511,7 +491,6 @@ export class DeckTitlebarTabs {
         (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
     const sheetInk = sheetColor && inkOn(sheetColor);
     const closeInk = sheetColor && mixHex(sheetColor, sheetInk, 0.72);
-    const darkSheet = !sheetColor || luminanceHex(sheetColor) < 0.25;
 
     const item = (c, i) => {
       const lead =
@@ -520,10 +499,12 @@ export class DeckTitlebarTabs {
       const program = lead?.program;
       const name = formatTabLabel(c, lead);
       const hovered = this.hoveredTab === c.id;
+      const nextIsActive = i + 1 < shown.length && shown[i + 1].active;
+      const showRightDivider = !c.active && !nextIsActive && i < shown.length - 1;
       const ink = c.active
-        ? sheetInk ?? t.foreground
+        ? sheetInk ?? pal.ink
         : hovered
-          ? t.foreground
+          ? pal.ink
           : t.muted;
       const squeeze = c.active && narrowTab;
       const tabTopAccent = c.active
@@ -532,16 +513,13 @@ export class DeckTitlebarTabs {
           : c.status === "working"
             ? t.working
             : t.accent
-        : hovered
-          ? withAlpha(t.accent, "88")
-          : null;
+        : null;
 
       return h_flex()
         .id(`deck-tab-slot-${c.id}`)
         .relative()
         .h(BAR_SLOT_H)
         .items_end()
-        .mr(3)
         .flex_none()
         .on_size_change((size, cx) => {
           this.widths.set(c.id, size.width / zoom);
@@ -561,6 +539,7 @@ export class DeckTitlebarTabs {
             .items_center()
             .flex_none()
             .overflow_hidden()
+            .when(!c.active && hovered, (el) => el.bg(withAlpha(t.surface, "66")))
             .font_family(monoFont())
             .text_size(11)
             .when(c.active, (el) =>
@@ -612,44 +591,25 @@ export class DeckTitlebarTabs {
                 props: { tab: "tab", target: { id: c.id, space: space.id } },
               });
             })
-            .child(
-              renderTopChamferTab({
-                cutX: squeeze ? 6 : 8,
-                cutY: 26,
-                fillFrom: c.active
-                  ? sheetColor ?? t.background
-                  : hovered
-                    ? withAlpha(t.raised, "dd")
-                    : withAlpha(t.surface, "b8"),
-                fillTo: c.active
-                  ? null
-                  : withAlpha(t.background, "aa"),
-                borderCol: c.active
-                  ? withAlpha(t.border, "ee")
-                  : hovered
-                    ? withAlpha(t.border, "cc")
-                    : withAlpha(t.border, "77"),
-                topAccentCol: tabTopAccent,
-                bevelCol: c.active ? tabTopAccent : hovered ? withAlpha(t.accent, "77") : null,
-                checkerCol:
-                  c.active && !sheetColor
-                    ? DECK_TEXTURE.PANEL
-                    : c.active && darkSheet
-                      ? DECK_TEXTURE.SUBTLE
-                      : !c.active
-                        ? hovered
-                          ? DECK_TEXTURE.PANEL
-                          : DECK_TEXTURE.SUBTLE
-                        : null,
-                openBottom: c.active,
-              }),
+            .when(c.active, (el) =>
+              el.child(
+                renderTopChamferTab({
+                  cutX: squeeze ? 6 : 8,
+                  cutY: 26,
+                  fillFrom: sheetColor ?? t.background,
+                  borderCol: pal.hairline,
+                  topAccentCol: tabTopAccent,
+                  bevelCol: tabTopAccent,
+                  openBottom: true,
+                }),
+              ),
             )
             .when(Boolean(program?.icon), (el) =>
               el.child(
                 div()
                   .relative()
                   .flex_none()
-                  .opacity(c.active ? 1 : 0.65)
+                  .opacity(c.active ? 1 : 0.62)
                   .child(
                     program.tint
                       ? svg(program.icon).size(13).text_color(ink)
@@ -713,6 +673,16 @@ export class DeckTitlebarTabs {
                   .child(deckIcon("x", 11)),
               ),
             ),
+        )
+        .when(showRightDivider, (el) =>
+          el.child(
+            div()
+              .w(1)
+              .h(14)
+              .mb(7)
+              .flex_none()
+              .bg(pal.hairlineSoft),
+          ),
         );
     };
 
@@ -750,12 +720,14 @@ export class DeckTitlebarTabs {
             .h(22)
             .px(7)
             .items_center()
-            .overflow_hidden()
+            .bg(withAlpha(t.surface, "aa"))
+            .border_1()
+            .border_color(pal.hairline)
             .font_family(monoFont())
             .text_size(10)
             .font_bold()
             .text_color(t.accent)
-            .hover((s) => s.text_color(t.foreground))
+            .hover((s) => s.bg(withAlpha(t.surface, "ee")).text_color(pal.ink))
             .cursor_pointer()
             .accessibility_label(`${hidden.length} more tabs`)
             .tooltip(`${hidden.length} more tabs`)
@@ -770,23 +742,7 @@ export class DeckTitlebarTabs {
                 props: { modal: "hidden-tabs", hidden },
               }),
             )
-            .child(
-              renderChamferFrame({
-                cutX: 14,
-                cutY: 26,
-                fillFrom: withAlpha(t.raised, "ee"),
-                borderCol: withAlpha(t.accent, "88"),
-                accentCol: t.accent,
-                checkerCol: DECK_TEXTURE.SUBTLE,
-              }),
-            )
-            .child(
-              div()
-                .relative()
-                .child(
-                  side === "left" ? `‹ ${hidden.length}` : `${hidden.length} ›`,
-                ),
-            ),
+            .child(side === "left" ? `‹ ${hidden.length}` : `${hidden.length} ›`),
         );
 
     const rect = PathBuilder.fill()
@@ -833,38 +789,29 @@ export class DeckTitlebarTabs {
         .flex_none()
         .items_center()
         .overflow_hidden()
+        .bg(on ? withAlpha(t.surface, "cc") : withAlpha(t.surface, "33"))
+        .border_1()
+        .border_color(on ? pal.hairline : pal.hairlineSoft)
         .accessibility_label(label)
         .when(!panelLabels, (el) => el.tooltip(label))
         .font_family(monoFont())
         .text_size(9.5)
         .font_bold()
-        .text_color(on ? t.foreground : t.muted)
-        .hover((s) => s.text_color(t.foreground))
+        .text_color(on ? pal.ink : t.muted)
+        .hover((s) =>
+          s
+            .bg(withAlpha(t.surface, on ? "ee" : "88"))
+            .border_color(pal.hairline)
+            .text_color(pal.ink),
+        )
         .cursor_pointer()
         .on_mouse_down("left", stop)
         .on_click((_e, cx) => this.choosePanel(space, on ? null : id, cx))
-        .child(
-          renderChamferFrame({
-            cutX: 8,
-            cutY: 26,
-            fillFrom: on
-              ? withAlpha(t.accent, "28")
-              : withAlpha(t.surface, "cc"),
-            fillTo: withAlpha(t.background, "aa"),
-            borderCol: on ? t.accent : withAlpha(t.border, "99"),
-            accentCol: on ? t.accent : withAlpha(t.accent, "55"),
-            leftRailCol: on ? t.accent : null,
-            checkerCol: on ? DECK_TEXTURE.PANEL : DECK_TEXTURE.SUBTLE,
-          }),
+        .when(on, (el) =>
+          el.child(div().absolute().top(0).left(0).right(0).h(2).bg(t.accent)),
         )
-        .child(
-          div()
-            .relative()
-            .child(deckIcon(iconName, 12).text_color(on ? t.accent : t.muted)),
-        )
-        .when(panelLabels, (el) =>
-          el.child(div().relative().child(label.toUpperCase())),
-        );
+        .child(deckIcon(iconName, 12).text_color(on ? t.accent : t.muted))
+        .when(panelLabels, (el) => el.child(label.toUpperCase()));
     };
 
     const windowIcon = (name) =>
@@ -879,8 +826,8 @@ export class DeckTitlebarTabs {
       .pl(left)
       .pr(right)
       .overflow_hidden()
-      .child(renderCheckerOverlay(DECK_TEXTURE.CHROME))
-      .child(renderGradientOverlay(180, "#ffffff06", "#00000000"))
+      .bg(t.chrome)
+      .child(renderGrainOverlay(0.22))
       .on_size_change(({ width }, cx) => {
         if (width === this.rowWidth) return;
         this.rowWidth = width;

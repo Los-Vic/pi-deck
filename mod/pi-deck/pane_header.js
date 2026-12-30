@@ -7,13 +7,11 @@ import { h_flex } from "gpui-base";
 import { panes, props, run, shared, theme, home } from "herdr";
 import { motionPolicy } from "./deck_model.js";
 import {
-  DECK_TEXTURE,
   withAlpha,
   monoFont,
+  deckPalette,
   deckIcon,
-  renderCheckerOverlay,
-  renderGradientOverlay,
-  renderChamferFrame,
+  renderGrainOverlay,
   programInk,
   luminanceHex,
 } from "./chrome_primitives.js";
@@ -49,11 +47,12 @@ export class DeckPaneHeader {
       .flex_none()
       .items_center()
       .justify_center()
-      .overflow_hidden()
+      .opacity(0.58)
       .text_color(danger ? t.dim : t.muted)
       .hover((s) =>
         s
-          .bg(danger ? withAlpha(t.ansi1, "32") : withAlpha(t.accent, "20"))
+          .opacity(1)
+          .bg(danger ? withAlpha(t.ansi1, "28") : t.hover)
           .text_color(danger ? t.ansi1 : t.foreground),
       )
       .cursor_pointer()
@@ -63,17 +62,7 @@ export class DeckPaneHeader {
         cx.stop_propagation();
         run(command, args);
       })
-      .child(
-        renderChamferFrame({
-          cutX: 14,
-          cutY: 22,
-          fillFrom: withAlpha(t.surface, "cc"),
-          borderCol: withAlpha(t.border, "99"),
-          accentCol: danger ? withAlpha(t.ansi1, "88") : withAlpha(t.accent, "77"),
-          specularRim: false,
-        }),
-      )
-      .child(div().relative().child(deckIcon(iconName, 12)));
+      .child(deckIcon(iconName, 12));
   }
 
   render() {
@@ -83,6 +72,7 @@ export class DeckPaneHeader {
     if (!p) return div();
 
     const base = theme();
+    const pal = deckPalette(base);
     const canSpin = motionPolicy(shared("pi-deck.motion")).spin;
     const background = p.program_background;
     const t = background ? programInk(base, background) : base;
@@ -101,7 +91,7 @@ export class DeckPaneHeader {
     const pic = programIcon(
       p.program,
       13,
-      p.focused ? t.foreground : t.dim,
+      p.focused ? (background ? t.foreground : pal.ink) : t.dim,
     );
     const st = p.status;
     const cwdText = formatPaneFolder(p.cwd);
@@ -120,40 +110,24 @@ export class DeckPaneHeader {
       .gap(7)
       .items_center()
       .overflow_hidden()
-      .when(!background, (el) => el.bg(t.background))
-      .border_b(1)
-      .border_color(
-        p.focused
-          ? withAlpha(base.border, "cc")
-          : withAlpha(base.border, "66"),
+      .when(!background, (el) =>
+        el.bg(p.focused ? withAlpha(base.surface, "55") : t.background),
       )
+      .border_b(1)
+      .border_color(p.focused ? pal.hairline : pal.hairlineSoft)
       .font_family(monoFont())
       .text_size(11)
-      .when(darkBg, (el) =>
-        el.child(
-          renderCheckerOverlay(
-            p.focused ? DECK_TEXTURE.SUBTLE : DECK_TEXTURE.CHROME,
-          ),
-        ),
-      )
+      .when(darkBg, (el) => el.child(renderGrainOverlay(0.16)))
       .when(p.focused && !background, (el) =>
-        el
-          .child(
-            renderGradientOverlay(
-              90,
-              withAlpha(accentBar, "14"),
-              "#00000000",
-            ),
-          )
-          .child(
-            div()
-              .absolute()
-              .top(0)
-              .bottom(0)
-              .left(0)
-              .w(2.5)
-              .bg(accentBar),
-          ),
+        el.child(
+          div()
+            .absolute()
+            .top(0)
+            .bottom(0)
+            .left(0)
+            .w(2)
+            .bg(accentBar),
+        ),
       )
       .on_hover((hovered, cx) => {
         if (this.hovered !== hovered) {
@@ -167,7 +141,7 @@ export class DeckPaneHeader {
           div()
             .relative()
             .flex_none()
-            .opacity(p.focused || background ? 1 : 0.6)
+            .opacity(p.focused || background ? 1 : 0.58)
             .child(pic),
         ),
       )
@@ -178,7 +152,7 @@ export class DeckPaneHeader {
           .truncate()
           .max_w(240)
           .font_bold()
-          .text_color(p.focused ? t.foreground : t.muted)
+          .text_color(p.focused ? (background ? t.foreground : pal.ink) : t.muted)
           .child(name),
       )
       .when(Boolean(p.terminal), (el) =>
@@ -186,13 +160,8 @@ export class DeckPaneHeader {
           div()
             .relative()
             .flex_none()
-            .px(4)
-            .py(0.5)
-            .bg(withAlpha(base.surface, darkBg ? "cc" : "33"))
-            .border_l(1.5)
-            .border_color(p.focused ? accentBar : withAlpha(t.dim, "88"))
-            .text_size(9)
-            .font_bold()
+            .text_size(9.5)
+            .font_semibold()
             .text_color(p.focused ? accentBar : t.dim)
             .child(p.terminal),
         ),

@@ -2473,18 +2473,18 @@ export function computeDarkCockpitState(tel, workers = [], now = Date.now()) {
   if (hasAlertWorker) {
     return {
       mode: "alert",
-      sectionRestOpacity: 0.96,
+      sectionRestOpacity: 0.98,
       activeBorderBoost: 1.0,
-      calmBorderAlpha: "88",
+      calmBorderAlpha: "92",
       reason: "worker_alert",
     };
   }
   if (tel?.cockpit?.pendingAsk) {
     return {
       mode: "alert",
-      sectionRestOpacity: 0.96,
+      sectionRestOpacity: 0.98,
       activeBorderBoost: 1.0,
-      calmBorderAlpha: "88",
+      calmBorderAlpha: "92",
       reason: "pending_ask",
     };
   }
@@ -2492,9 +2492,9 @@ export function computeDarkCockpitState(tel, workers = [], now = Date.now()) {
   if (tel?.stale === true || freshness.stale) {
     return {
       mode: "alert",
-      sectionRestOpacity: 0.96,
+      sectionRestOpacity: 0.98,
       activeBorderBoost: 1.0,
-      calmBorderAlpha: "88",
+      calmBorderAlpha: "92",
       reason: "telemetry_stale",
     };
   }
@@ -2504,9 +2504,9 @@ export function computeDarkCockpitState(tel, workers = [], now = Date.now()) {
   if (ctxPct !== null && ctxPct >= 85) {
     return {
       mode: "alert",
-      sectionRestOpacity: 0.96,
+      sectionRestOpacity: 0.98,
       activeBorderBoost: 1.0,
-      calmBorderAlpha: "88",
+      calmBorderAlpha: "92",
       reason: "context_danger",
     };
   }
@@ -2516,7 +2516,7 @@ export function computeDarkCockpitState(tel, workers = [], now = Date.now()) {
       mode: "engaged",
       sectionRestOpacity: 1.0,
       activeBorderBoost: 0.92,
-      calmBorderAlpha: "70",
+      calmBorderAlpha: "66",
       reason: "compacting",
     };
   }
@@ -2525,7 +2525,7 @@ export function computeDarkCockpitState(tel, workers = [], now = Date.now()) {
       mode: "engaged",
       sectionRestOpacity: 1.0,
       activeBorderBoost: 0.92,
-      calmBorderAlpha: "70",
+      calmBorderAlpha: "66",
       reason: "main_working",
     };
   }
@@ -2534,16 +2534,16 @@ export function computeDarkCockpitState(tel, workers = [], now = Date.now()) {
       mode: "engaged",
       sectionRestOpacity: 1.0,
       activeBorderBoost: 0.92,
-      calmBorderAlpha: "70",
+      calmBorderAlpha: "66",
       reason: "worker_working",
     };
   }
 
   return {
     mode: "cruise",
-    sectionRestOpacity: 0.88,
-    activeBorderBoost: 0.65,
-    calmBorderAlpha: "48",
+    sectionRestOpacity: 0.80,
+    activeBorderBoost: 0.50,
+    calmBorderAlpha: "36",
     reason: "calm",
   };
 }

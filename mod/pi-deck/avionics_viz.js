@@ -1,12 +1,15 @@
 import { div, svg, PathBuilder, Background } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import {
-  DECK_TEXTURE,
   withAlpha,
   monoFont,
+  displayFont,
+  deckPalette,
   buildStrokePath,
   renderGradientOverlay,
-  renderChamferFrame,
+  renderOpticalGlow,
+  renderInvertedPlate,
+  renderSlashOverlay,
 } from "./chrome_primitives.js";
 import {
   sampleArcPoints,
@@ -137,7 +140,7 @@ function buildAvionicsTrackPaths(w, h, cx, cy, arcR, innerR, startDeg, totalSwee
       h,
     );
     return {
-      trackPath: trackPts.length >= 2 ? buildStrokePath(trackPts, 4.4, false) : null,
+      trackPath: trackPts.length >= 2 ? buildStrokePath(trackPts, 3.6, false) : null,
       innerPath: innerPts.length >= 2 ? buildStrokePath(innerPts, 1.1, false, [3, 3]) : null,
     };
   });
@@ -163,8 +166,8 @@ function buildAvionicsValuePaths(w, h, cx, cy, arcR, startDeg, totalSweep, pctKe
       h,
     );
     return {
-      glowPath: valPts.length >= 2 ? buildStrokePath(valPts, 10.0, false) : null,
-      valPath: valPts.length >= 2 ? buildStrokePath(valPts, 4.2, false) : null,
+      glowPath: valPts.length >= 2 ? buildStrokePath(valPts, 8.8, false) : null,
+      valPath: valPts.length >= 2 ? buildStrokePath(valPts, 3.6, false) : null,
       tipPath: tipPts.length >= 2 ? buildStrokePath(tipPts, 1.75, false) : null,
     };
   });
@@ -187,6 +190,7 @@ export function renderAvionicsGauge(
   opts = {},
 ) {
   const canPaint = Boolean(globalThis.window?.paint_path);
+  const pal = deckPalette(t);
   const w = 84;
   const h = 82;
   const cx = 42;
@@ -250,6 +254,18 @@ export function renderAvionicsGauge(
     .w(w)
     .h(h)
     .flex_none()
+    // Soft optical radial glow behind reactor ring
+    .child(
+      renderOpticalGlow(t, {
+        tone: isCompactState ? "cool" : clampedPct >= 85 ? "alert" : "accent",
+        opacity: isCompactState ? 0.52 : isWorking ? 0.44 : 0.16,
+        size: 96,
+        left: cx - 48,
+        top: cy - 48,
+        pulse: (isWorking || isCompactState) && motion.ambient,
+        period: isCompactState ? 1100 : 2400,
+      }),
+    )
     // Outer gyroscope SVG tick ring aligned to exact (cx, cy) center
     .child(
       svg("mods/pi-deck/icons/reactor-ticks.svg")
@@ -257,7 +273,7 @@ export function renderAvionicsGauge(
         .left(cx - 39)
         .top(cy - 39)
         .size(78)
-        .text_color(withAlpha(ringColor, isCompactState ? "bb" : isWorking ? "88" : "3d"))
+        .text_color(withAlpha(ringColor, isCompactState ? "bb" : isWorking ? "78" : "2c"))
         .when(motion.spin && (isWorking || isCompactState || motion.ambient), (s) =>
           s.spin(isCompactState ? 2200 : isWorking ? 4500 : 18000),
         ),
@@ -331,20 +347,20 @@ export function renderAvionicsGauge(
             .gap(0.5)
             .child(
               div()
-                .font_family(monoFont())
-                .text_size(ts.hero)
-                .line_height(1.05)
-                .font_extrabold()
-                .text_color(pct !== null && pct !== undefined ? t.foreground : t.dim)
+                .font_family(displayFont())
+                .text_size(Math.max(19, ts.hero + 4))
+                .line_height(1.0)
+                .font_weight(800)
+                .text_color(pct !== null && pct !== undefined ? pal.ink : t.dim)
                 .child(pctNum),
             )
             .when(pct !== null && pct !== undefined, (el) =>
               el.child(
                 div()
                   .font_family(monoFont())
-                  .text_size(ts.micro)
-                  .font_bold()
-                  .text_color(ringColor)
+                  .text_size(8.5)
+                  .font_weight(400)
+                  .text_color(withAlpha(ringColor, "cc"))
                   .child("%"),
               ),
             ),
@@ -361,22 +377,23 @@ export function renderAvionicsGauge(
           .justify_center()
           .child(
             div()
-              .px(3)
-              .bg(withAlpha(compactAccent, "2e"))
-              .border_1()
-              .border_color(withAlpha(compactAccent, "bb"))
-              .font_family(monoFont())
-              .text_size(ts.micro)
-              .font_bold()
-              .text_color(compactAccent)
               .when(motion.ambient, (b) =>
                 b.loop("opacity", { from: 0.45, to: 1.0, period: 700, easing: "ease-in-out" }),
               )
-              .child(isCompactActive ? "COMPACT" : "FLUSH"),
+              .child(
+                renderInvertedPlate({
+                  label: isCompactActive ? "COMPACT" : "FLUSH",
+                  bg: compactAccent,
+                  fg: pal.inkOnPlate,
+                  size: 8.5,
+                  px: 4,
+                  py: 0.5,
+                }),
+              ),
           ),
       ),
     )
-    // Bottom docked token capacity plate (two-tone split)
+    // Minimalist de-boxed bottom token readout
     .child(
       h_flex()
         .absolute()
@@ -386,16 +403,11 @@ export function renderAvionicsGauge(
         .justify_center()
         .child(
           h_flex()
-            .px(4)
-            .py(0.5)
-            .bg(withAlpha(t.background, "d8"))
-            .border_t(1)
-            .border_color(withAlpha(ringColor, isCompactState ? "aa" : "55"))
             .font_family(monoFont())
             .text_size(ts.micro)
             .font_medium()
             .items_center()
-            .child(div().text_color(t.foreground).child(tokensText))
+            .child(div().text_color(pal.ink).child(tokensText))
             .child(div().text_color(t.dim).child("/"))
             .child(div().text_color(t.muted).child(winText)),
         ),
@@ -435,6 +447,7 @@ export function renderOscilloscopeVisor({
   visorWidth = 220,
 }) {
   const canPaint = Boolean(globalThis.window?.paint_path);
+  const pal = deckPalette(t);
   const motion = mp ?? motionPolicy("full");
   const safeVisorW =
     typeof visorWidth === "number" && Number.isFinite(visorWidth) && visorWidth > 40
@@ -475,7 +488,7 @@ export function renderOscilloscopeVisor({
     idle: t.accent,
   };
   const waveCol = modeColorMap[wave.mode] || (isWorking ? t.working : t.accent);
-  const altCol = wave.mode === "blocked" ? t.warning || t.ansi3 || t.blocked : t.ansi6 || t.accent;
+  const altCol = wave.mode === "blocked" ? t.warning || t.ansi3 || t.blocked : pal.cool;
 
   const activeTools = Array.isArray(effectiveCockpit?.activeTools)
     ? effectiveCockpit.activeTools.filter(Boolean)
@@ -585,32 +598,56 @@ export function renderOscilloscopeVisor({
     ? Math.max(4, Math.min(34, Math.round((lastCoord[1] / 100) * 42)))
     : 20;
 
-  // Constrain scanner sweep inside chamfered bounds to prevent corner bleed
-  const visorCutX = 2.8;
-  const visorIxPct = Math.max(0.28, Math.min(1.2, visorCutX * 0.065));
-  const visorRightCutPct = Math.min(45, visorCutX + visorIxPct);
-  const innerTrackW = Math.max(40, safeVisorW * (1 - (visorIxPct + visorRightCutPct) / 100));
+  // Constrain scanner sweep inside recessed CRT glass well
+  const innerTrackW = Math.max(40, safeVisorW - 2);
   const sweepW = Math.min(28, Math.max(14, Math.round(innerTrackW * 0.2)));
   const sweepRange = computeScannerRange(innerTrackW, sweepW, 2, 2);
   const showScanSweep = (isWorking || wave.mode === "compacting" || wave.mode === "blocked") && motion.ambient;
+  const isAlertWave = wave.mode === "blocked" || wave.mode === "compacting";
+  const showPlayhead = primaryPts.length > 0 && (isWorking || isAlertWave);
+  const bloomTone =
+    wave.mode === "blocked"
+      ? "alert"
+      : wave.mode === "tool" || wave.mode === "compacting"
+        ? "cool"
+        : "accent";
 
   return div()
     .relative()
     .w_full()
     .h(42)
     .overflow_hidden()
+    .bg(pal.wellBg)
+    .border_1()
+    .border_color(pal.hairline)
     .tooltip(tipTxt)
+    // Recessed optical CRT glass rim: top inset shadow + bottom highlight
+    .child(div().absolute().top(0).left(0).right(0).h(1).bg("#00000088"))
+    .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#ffffff12"))
+    // Crisp 3px micro corner ticks (top-left & bottom-right)
     .child(
-      renderChamferFrame({
-        cutX: visorCutX,
-        cutY: 16,
-        fillFrom: withAlpha(t.background, "f4"),
-        fillTo: withAlpha(t.surface, "dd"),
-        fillAngle: 180,
-        borderCol: withAlpha(t.border, "bb"),
-        accentCol: hasWaveSignal ? waveCol : withAlpha(t.accent, "77"),
-        checkerCol: DECK_TEXTURE.PANEL,
-      }),
+      div()
+        .absolute()
+        .top(0)
+        .left(0)
+        .size(3)
+        .border_t(1)
+        .border_l(1)
+        .border_color(withAlpha(waveCol, "66")),
+    )
+    .child(
+      div()
+        .absolute()
+        .bottom(0)
+        .right(0)
+        .size(3)
+        .border_b(1)
+        .border_r(1)
+        .border_color(withAlpha(waveCol, "66")),
+    )
+    // Whisper-light diagonal hatch ONLY in blocked or compacting mode
+    .when(isAlertWave, (el) =>
+      el.child(renderSlashOverlay(withAlpha(waveCol, "10"), 1.2, 9)),
     )
     // Graticule time-base divisions
     .child(div().absolute().top(0).bottom(0).left("25%").w(1).bg(withAlpha(t.border, "22")))
@@ -624,15 +661,15 @@ export function renderOscilloscopeVisor({
           .inset_0(),
       ),
     )
-    // Subtle vertical scan sweep beam clipped to chamfered inset
+    // Subtle vertical scan sweep beam clipped to glass well inset
     .when(showScanSweep, (el) =>
       el.child(
         div()
           .absolute()
-          .top(0)
-          .bottom(0)
-          .left(`${visorIxPct.toFixed(2)}%`)
-          .right(`${visorRightCutPct.toFixed(2)}%`)
+          .top(1)
+          .bottom(1)
+          .left(1)
+          .right(1)
           .overflow_hidden()
           .child(
             div()
@@ -655,11 +692,11 @@ export function renderOscilloscopeVisor({
       el.child(globalThis.window.paint_path(areaPath, fillBg).absolute().inset_0()),
     )
     .children(stemEls)
-    // Secondary harmonic trace at 35% opacity
+    // Secondary harmonic trace at 40% opacity (cool contrast against warm primary)
     .when(Boolean(harmonicStroke), (el) =>
       el.child(
         globalThis.window
-          .paint_path(harmonicStroke, withAlpha(altCol, "59"))
+          .paint_path(harmonicStroke, withAlpha(altCol, "66"))
           .absolute()
           .inset_0(),
       ),
@@ -675,8 +712,20 @@ export function renderOscilloscopeVisor({
     .when(Boolean(crestStroke), (el) =>
       el.child(globalThis.window.paint_path(crestStroke, lineBg).absolute().inset_0()),
     )
+    // Playhead phosphor bloom
+    .when(isWorking || isAlertWave, (el) =>
+      el.child(
+        renderOpticalGlow(t, {
+          tone: bloomTone,
+          opacity: 0.34,
+          size: 44,
+          right: -12,
+          top: playheadTop - 22,
+        }),
+      ),
+    )
     // Dual-layer live playhead reticle at rightmost sample point
-    .when(primaryPts.length > 0 && (isWorking || wave.mode === "compacting" || wave.mode === "blocked"), (el) =>
+    .when(showPlayhead, (el) =>
       el.child(
         div()
           .absolute()
@@ -724,7 +773,7 @@ export function renderOscilloscopeVisor({
             .font_family(monoFont())
             .text_size(ts.micro)
             .font_bold()
-            .text_color(t.foreground)
+            .text_color(pal.ink)
             .child(`${turns}T`),
         )
         .when(toolCalls > 0 || extraToolCount > 1, (el) =>
@@ -734,7 +783,7 @@ export function renderOscilloscopeVisor({
               .items_center()
               .font_family(monoFont())
               .text_size(ts.micro)
-              .child(div().text_color(withAlpha(waveCol, "aa")).child("//"))
+              .child(div().text_color(withAlpha(pal.steel, "88")).child("//"))
               .when(toolCalls > 0, (tc) =>
                 tc.child(div().text_color(t.muted).child(`${toolCalls} OPS`)),
               )
