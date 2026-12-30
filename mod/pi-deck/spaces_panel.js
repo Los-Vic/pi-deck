@@ -86,12 +86,12 @@ export const PALETTE = [
 export const DEFAULT_COLOR = PALETTE[0][0];
 
 const STRONG = {
-  ansi6: "#68b893",
-  ansi3: "#d47458",
-  ansi4: "#789fd4",
-  ansi5: "#9270cc",
-  ansi2: "#7fa882",
-  ansi1: "#c96878",
+  ansi6: "#829e93",
+  ansi3: "#d69f5e",
+  ansi4: "#988eb0",
+  ansi5: "#9967a6",
+  ansi2: "#82a683",
+  ansi1: "#cc666c",
 };
 
 const lettersOn = () => layoutOptions().space_marks === "letter";

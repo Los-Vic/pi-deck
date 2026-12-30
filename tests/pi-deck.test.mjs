@@ -2121,6 +2121,8 @@ test("detectDeckThemeVariant detects vermilion vs amethyst by RGB semantics", ()
   assert.equal(detectDeckThemeVariant("#e06c4e"), "vermilion");
   assert.equal(detectDeckThemeVariant("#f53"), "vermilion");
   assert.equal(detectDeckThemeVariant("#d47458cc"), "vermilion");
+  assert.equal(detectDeckThemeVariant("#9967a6"), "amethyst");
+  assert.equal(detectDeckThemeVariant("#8266ae"), "amethyst");
   assert.equal(detectDeckThemeVariant("#9b72cf"), "amethyst");
   assert.equal(detectDeckThemeVariant("#789fd4"), "amethyst");
   assert.equal(detectDeckThemeVariant("#888888"), "amethyst");

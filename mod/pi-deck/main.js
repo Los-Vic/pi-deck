@@ -6605,7 +6605,7 @@ export default class PiDeck extends View {
                     div()
                       .size(5)
                       .rounded_full()
-                      .bg(themeVariant === "vermilion" ? "#df6848" : "#9270cc"),
+                      .bg(themeVariant === "vermilion" ? "#df6848" : "#9967a6"),
                   ),
               ),
           )

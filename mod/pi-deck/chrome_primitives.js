@@ -88,14 +88,14 @@ export function deckPalette(t) {
   const isAmethyst = variant === "amethyst";
   return {
     variant,
-    ink: isAmethyst ? "#dcd6ec" : "#ded8cc",
-    inkOnPlate: isAmethyst ? "#100d17" : "#111113",
-    plateBg: isAmethyst ? "#d3cce6" : "#d8d2c6",
-    cool: t?.ansi6 || (isAmethyst ? "#69aeb9" : "#7d9c91"),
-    steel: t?.ansi4 || (isAmethyst ? "#789fd4" : "#989da6"),
+    ink: isAmethyst ? "#dfd6d8" : "#ded8cc",
+    inkOnPlate: isAmethyst ? "#141115" : "#111113",
+    plateBg: isAmethyst ? "#d9cfd1" : "#d8d2c6",
+    cool: t?.ansi6 || (isAmethyst ? "#829e93" : "#7d9c91"),
+    steel: t?.ansi4 || (isAmethyst ? "#988eb0" : "#989da6"),
     hairline: withAlpha(t?.border, "58"),
     hairlineSoft: withAlpha(t?.border, "30"),
-    wellBg: isAmethyst ? "#0b0910" : "#0b0b0c",
+    wellBg: isAmethyst ? "#0c0a0d" : "#0b0b0c",
   };
 }
 
