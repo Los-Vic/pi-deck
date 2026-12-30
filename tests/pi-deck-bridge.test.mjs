@@ -80,7 +80,7 @@ const {
 const { CostLedgerStore, MAX_COST_LEDGER_ENTRIES } = await import(
   pathToFileURL(path.join(extDir, "cost-ledger.ts")).href
 );
-const { HarnessStore } = await import(pathToFileURL(path.join(extDir, "harness-store.ts")).href);
+const { HarnessStore, isPreFlightDispatchRejection } = await import(pathToFileURL(path.join(extDir, "harness-store.ts")).href);
 const {
   CockpitEditor,
   CockpitUiController,
@@ -2534,6 +2534,94 @@ try {
       if (prevParent === undefined) delete process.env.HC_PARENT_TERMINAL_ID;
       else process.env.HC_PARENT_TERMINAL_ID = prevParent;
     }
+  });
+
+  await test("HarnessStore drops pre-flight rejected dispatches while keeping real runtime launch errors", () => {
+    assert.equal(
+      isPreFlightDispatchRejection('批量派单冲突：单例角色 "implementer"（singleton: true）在同一批次中最多只能出现 1 次。'),
+      true,
+    );
+    assert.equal(
+      isPreFlightDispatchRejection('终端 "impl" (t6b) 正在执行任务（working），已拒绝覆盖发送。'),
+      true,
+    );
+    assert.equal(isPreFlightDispatchRejection("hc run failed: connection refused"), false);
+
+    const store = new HarnessStore();
+    // 1. Pre-flight batch singleton rejection before any terminal address is assigned -> dropped cleanly
+    store.onDispatchStart(
+      "call-preflight",
+      {
+        workers: [
+          { role: "implementer", task: "part 1", title: "w1" },
+          { role: "implementer", task: "part 2", title: "w2" },
+          { role: "implementer", task: "part 3", title: "w3" },
+        ],
+      },
+      parentCwd,
+      true,
+    );
+    assert.equal(store.snapshot().length, 3);
+    const res1 = store.onDispatchEnd(
+      "call-preflight",
+      {
+        content: [
+          {
+            type: "text",
+            text: '批量派单冲突：单例角色 "implementer"（singleton: true）在同一批次中最多只能出现 1 次。',
+          },
+        ],
+      },
+      true,
+      5,
+      parentCwd,
+      true,
+    );
+    assert.equal(res1.changed, true);
+    assert.equal(store.snapshot().length, 0);
+
+    // 2. Real launch/runtime error -> still recorded as error
+    store.onDispatchStart(
+      "call-runtime-err",
+      { role: "implementer", task: "real fail", title: "real-fail" },
+      parentCwd,
+      true,
+    );
+    store.onDispatchEnd(
+      "call-runtime-err",
+      { content: [{ type: "text", text: "hc run failed: exit code 1" }] },
+      true,
+      1200,
+      parentCwd,
+      true,
+    );
+    assert.equal(store.snapshot().length, 1);
+    assert.equal(store.snapshot()[0].status, "error");
+    assert.equal(store.snapshot()[0].title, "real-fail");
+
+    // 3. Error after a terminal address was already assigned -> kept even if message looks like conflict
+    store.onDispatchStart(
+      "call-started-err",
+      { role: "scout", task: "started fail", title: "started-fail" },
+      parentCwd,
+      true,
+    );
+    store.onDispatchUpdate("call-started-err", {
+      details: { phase: "running", terminals: [{ role: "scout", terminal: "scout", address: "t99" }] },
+    });
+    store.onDispatchEnd(
+      "call-started-err",
+      { content: [{ type: "text", text: '终端 "scout" (t99) 正在执行任务（working）' }] },
+      true,
+      500,
+      parentCwd,
+      true,
+    );
+    assert.equal(store.snapshot().length, 2);
+    const startedRec = store.snapshot().find((w) => w.callId === "call-started-err");
+    assert.ok(startedRec);
+    assert.equal(startedRec.status, "error");
+    assert.equal(startedRec.address, "t99");
   });
 
   console.log(results.join("\n"));

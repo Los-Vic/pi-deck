@@ -216,6 +216,32 @@ function runCommandText(cmd: string, args: string[], timeout = 2500): Promise<{ 
   });
 }
 
+const PREFLIGHT_DISPATCH_REJECTION_PATTERNS: readonly RegExp[] = [
+  /批量派单冲突/,
+  /正在执行任务（working）/,
+  /非法终端名/,
+  /未找到角色/,
+  /提示词文件不存在/,
+  /不能同时传入\s*`workers`/,
+  /`workers`\s*必须为非空数组/,
+  /请提供顶层\s*`role`\s*与\s*`task`/,
+  /缺少\s*\$HC_TERMINAL_ID/,
+  /禁止嵌套派发|allowNestedDispatch/i,
+  /Validation failed for tool\s+"herdr_dispatch"/i,
+  /Invalid arguments/i,
+];
+
+/**
+ * Returns true when `herdr_dispatch` failed during pre-flight parameter/rule validation
+ * before any worker terminal was launched, so placeholder entries should not pollute
+ * HARNESS trace/archive history as phantom `0:00` error runs.
+ */
+export function isPreFlightDispatchRejection(errText: string): boolean {
+  const s = typeof errText === "string" ? errText.trim() : "";
+  if (!s) return false;
+  return PREFLIGHT_DISPATCH_REJECTION_PATTERNS.some((re) => re.test(s));
+}
+
 export class HarnessStore {
   private readonly selfRole: string | null;
   private readonly parentAddress: string | null;
@@ -617,9 +643,21 @@ export class HarnessStore {
       const errText = result && typeof result === "object"
         ? extractTextFromMessageContent((result as { content?: unknown }).content)
         : String(result ?? "Dispatch failed");
-      for (const id of ids) {
-        const rec = this.workers.find((w) => w.id === id);
-        if (!rec) continue;
+      const matchedRecs = ids
+        .map((id) => this.workers.find((w) => w.id === id))
+        .filter((w): w is WorkerRecord => Boolean(w));
+      const anyStarted = matchedRecs.some((w) => Boolean(w.address));
+
+      if (!anyStarted && isPreFlightDispatchRejection(errText)) {
+        const idSet = new Set(ids);
+        const before = this.workers.length;
+        this.workers = this.workers.filter((w) => !idSet.has(w.id));
+        const removed = before - this.workers.length;
+        if (removed > 0) this.dirtyForPersist = true;
+        return { changed: removed > 0, combinedReports: "", writableWorkers: [] };
+      }
+
+      for (const rec of matchedRecs) {
         rec.status = "error";
         rec.livePane = false;
         rec.finishedAt = now;
@@ -627,7 +665,7 @@ export class HarnessStore {
         rec.reportText = errText;
       }
       this.dirtyForPersist = true;
-      return { changed: ids.length > 0, combinedReports: "", writableWorkers: [] };
+      return { changed: matchedRecs.length > 0, combinedReports: "", writableWorkers: [] };
     }
 
     const rawWorkers = Array.isArray(detailsObj.workers)
