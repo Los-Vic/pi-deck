@@ -29,6 +29,7 @@ import {
   renderLensActionButton,
   wrapHoverLens,
 } from "./lens_primitives.js";
+import { motionPolicy, standbyBreathSpec } from "./deck_model.js";
 
 function stopProp(_e, cx) {
   cx?.stop_propagation?.();
@@ -437,19 +438,25 @@ export function renderSidebarTop(t, narrow, mac, width) {
     onMouseDown: stopProp,
     onClick: () => run("app.settings"),
     children: [
-      div()
-        .size(4.5)
-        .flex_none()
-        .rounded_full()
-        .bg(info.dotCol)
-        .when(info.anyWorking && !info.anyBlocked, (dot) =>
-          dot.loop("opacity", {
-            from: 0.35,
-            to: 1.0,
-            period: 1100,
-            easing: "ease-in-out",
-          }),
-        ),
+      (() => {
+        const mp = motionPolicy(shared("pi-deck.motion"));
+        const dotLoop =
+          info.anyWorking && !info.anyBlocked
+            ? mp.ambient
+              ? { from: 0.35, to: 1.0, period: 1100, easing: "ease-in-out" }
+              : standbyBreathSpec(mp, "footerDot")
+            : !info.anyBlocked
+              ? standbyBreathSpec(mp, "footerDot")
+              : mp.ambient
+                ? { from: 0.3, to: 1.0, period: 700, easing: "ease-in-out" }
+                : null;
+        return div()
+          .size(4.5)
+          .flex_none()
+          .rounded_full()
+          .bg(info.dotCol)
+          .when(Boolean(dotLoop), (dot) => dot.loop("opacity", dotLoop));
+      })(),
       div()
         .flex_none()
         .font_family(monoFont())

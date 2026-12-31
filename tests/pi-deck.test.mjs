@@ -61,6 +61,8 @@ const {
   resolveMotionMode,
   nextMotionMode,
   motionPolicy,
+  standbyBreathSpec,
+  standbySpinMs,
   phaseFramesSpec,
   buildMechaRelayFrames,
   buildMonolithicFcsSeamGeometry,
@@ -1977,11 +1979,74 @@ test("resolveMotionMode, nextMotionMode and motionPolicy gate animation channels
   assert.equal(nextMotionMode("off"), "full");
 
   assert.equal(motionPolicy("full").ambient, true);
+  assert.equal(motionPolicy("full").standby, "full");
+  assert.equal(motionPolicy("full").idleSpin, true);
   assert.equal(motionPolicy("full").spring, true);
   assert.equal(motionPolicy("subtle").ambient, false);
+  assert.equal(motionPolicy("subtle").standby, "subtle");
+  assert.equal(motionPolicy("subtle").idleSpin, false);
   assert.equal(motionPolicy("subtle").spring, true);
   assert.equal(motionPolicy("off").enabled, false);
+  assert.equal(motionPolicy("off").standby, "off");
+  assert.equal(motionPolicy("off").idleSpin, false);
   assert.equal(motionPolicy("off").spring, false);
+});
+
+test("standbyBreathSpec and standbySpinMs stratify FULL, SUBTLE, and OFF persistent breathing", () => {
+  const fullMp = motionPolicy("full");
+  const subtleMp = motionPolicy("subtle");
+  const offMp = motionPolicy("off");
+
+  // FULL enables all 12 persistent standby channels with strict LoopPolicy keys
+  const fullKinds = [
+    "gyroGlow",
+    "reticleBreath",
+    "needleGlow",
+    "leftRail",
+    "modelBlade",
+    "scopeProbe",
+    "prismRim",
+    "spaceBus",
+    "footerDot",
+    "motionKey",
+    "rulerWidth",
+    "rulerOpacity",
+  ];
+  for (const kind of fullKinds) {
+    const spec = standbyBreathSpec(fullMp, kind);
+    assert.ok(spec, `FULL should enable ${kind}`);
+    assert.deepEqual(Object.keys(spec).sort(), ["easing", "from", "period", "to"]);
+    assert.ok(spec.to > spec.from, `${kind} should swing upward`);
+    assert.ok(spec.period >= 1000, `${kind} period should be calm`);
+  }
+
+  // SUBTLE keeps restrained core anchors (slower & lower amplitude) and drops peripheral loops
+  const fullGlow = standbyBreathSpec(fullMp, "gyroGlow");
+  const subtleGlow = standbyBreathSpec(subtleMp, "gyroGlow");
+  assert.ok(subtleGlow);
+  assert.ok(subtleGlow.period > fullGlow.period);
+  assert.ok(subtleGlow.to - subtleGlow.from < fullGlow.to - fullGlow.from);
+  assert.equal(standbyBreathSpec(subtleMp, "scopeProbe"), null);
+  assert.equal(standbyBreathSpec(subtleMp, "prismRim"), null);
+  assert.equal(standbyBreathSpec(subtleMp, "rulerWidth"), null);
+  assert.equal(standbyBreathSpec(subtleMp, "rulerOpacity"), null);
+  assert.ok(standbyBreathSpec(subtleMp, "leftRail"));
+  assert.ok(standbyBreathSpec(subtleMp, "spaceBus"));
+  assert.ok(standbyBreathSpec(subtleMp, "motionKey"));
+
+  // OFF disables every channel completely
+  for (const kind of fullKinds) {
+    assert.equal(standbyBreathSpec(offMp, kind), null);
+  }
+  assert.equal(standbyBreathSpec(fullMp, "unknownKind"), null);
+
+  // Reticle spin: FULL spins slowly when idle and faster when working; SUBTLE spins only when working; OFF never spins
+  assert.equal(standbySpinMs(fullMp, "reticle", false), 30000);
+  assert.equal(standbySpinMs(fullMp, "reticle", true), 11000);
+  assert.equal(standbySpinMs(subtleMp, "reticle", false), null);
+  assert.equal(standbySpinMs(subtleMp, "reticle", true), 15000);
+  assert.equal(standbySpinMs(offMp, "reticle", false), null);
+  assert.equal(standbySpinMs(offMp, "reticle", true), null);
 });
 
 test("phaseFramesSpec differentiates tool, streaming, blocked, and thinking phases", () => {

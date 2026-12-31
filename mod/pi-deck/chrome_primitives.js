@@ -166,8 +166,29 @@ export function renderOpticalGlow(t, opts = {}) {
   const tone = opts?.tone ?? "accent";
   const opacity = typeof opts?.opacity === "number" ? opts.opacity : 0.32;
   const size = opts?.size ?? 140;
-  const pulse = Boolean(opts?.pulse);
-  const period = opts?.period ?? 2400;
+  const rawPulse = opts?.pulse;
+  const pulseSpec =
+    rawPulse && typeof rawPulse === "object"
+      ? {
+          from:
+            typeof rawPulse.from === "number"
+              ? rawPulse.from
+              : Math.max(0.04, Number((opacity * 0.55).toFixed(3))),
+          to: typeof rawPulse.to === "number" ? rawPulse.to : opacity,
+          period: rawPulse.period ?? opts?.period ?? 2400,
+          easing: rawPulse.easing ?? "ease-in-out",
+        }
+      : rawPulse
+        ? {
+            from:
+              typeof opts?.minOpacity === "number"
+                ? opts.minOpacity
+                : Math.max(0.04, Number((opacity * 0.55).toFixed(3))),
+            to: opacity,
+            period: opts?.period ?? 2400,
+            easing: "ease-in-out",
+          }
+        : null;
 
   let texture = "radial-glow-vermilion.png";
   if (tone === "alert") {
@@ -184,14 +205,7 @@ export function renderOpticalGlow(t, opts = {}) {
     .when(opts?.top !== null && opts?.top !== undefined, (el) => el.top(opts.top))
     .when(opts?.right !== null && opts?.right !== undefined, (el) => el.right(opts.right))
     .when(opts?.bottom !== null && opts?.bottom !== undefined, (el) => el.bottom(opts.bottom))
-    .when(pulse, (el) =>
-      el.loop("opacity", {
-        from: Math.max(0.04, Number((opacity * 0.55).toFixed(3))),
-        to: opacity,
-        period,
-        easing: "ease-in-out",
-      }),
-    );
+    .when(Boolean(pulseSpec), (el) => el.loop("opacity", pulseSpec));
 }
 
 export function renderInvertedPlate({
@@ -451,17 +465,26 @@ export function renderChamferFrame({
     .when(Boolean(cornerTopLeft), (el) =>
       el.child(globalThis.window.paint_path(cornerTopLeft, accentCol).absolute().inset_0()),
     )
-    .when(Boolean(leftEmitterRail), (el) =>
-      el.child(
+    .when(Boolean(leftEmitterRail), (el) => {
+      const railLoop =
+        leftRailPulse && typeof leftRailPulse === "object"
+          ? {
+              from: leftRailPulse.from ?? 0.45,
+              to: leftRailPulse.to ?? 1.0,
+              period: leftRailPulse.period ?? 1300,
+              easing: leftRailPulse.easing ?? "ease-in-out",
+            }
+          : leftRailPulse
+            ? { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }
+            : null;
+      return el.child(
         globalThis.window
           .paint_path(leftEmitterRail, leftRailCol)
           .absolute()
           .inset_0()
-          .when(leftRailPulse, (r) =>
-            r.loop("opacity", { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }),
-          ),
-      ),
-    );
+          .when(Boolean(railLoop), (r) => r.loop("opacity", railLoop)),
+      );
+    });
 }
 
 export function renderHazardChevronStrip({
@@ -745,17 +768,26 @@ export function renderCarbonCockpitFrame({
     .when(Boolean(bevelTopRight), (el) =>
       el.child(globalThis.window.paint_path(bevelTopRight, accentCol).absolute().inset_0()),
     )
-    .when(Boolean(leftEmitterRail), (el) =>
-      el.child(
+    .when(Boolean(leftEmitterRail), (el) => {
+      const railLoop =
+        leftRailPulse && typeof leftRailPulse === "object"
+          ? {
+              from: leftRailPulse.from ?? 0.45,
+              to: leftRailPulse.to ?? 1.0,
+              period: leftRailPulse.period ?? 1300,
+              easing: leftRailPulse.easing ?? "ease-in-out",
+            }
+          : leftRailPulse
+            ? { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }
+            : null;
+      return el.child(
         globalThis.window
           .paint_path(leftEmitterRail, leftRailCol)
           .absolute()
           .inset_0()
-          .when(leftRailPulse, (r) =>
-            r.loop("opacity", { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }),
-          ),
-      ),
-    )
+          .when(Boolean(railLoop), (r) => r.loop("opacity", railLoop)),
+      );
+    })
     // Crisp top-left CNC corner micro-fastener dot
     .child(div().absolute().top(5).left(5).size(2.5).rounded_full().bg(fastenerCol));
 }

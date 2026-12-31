@@ -70,6 +70,7 @@ export function renderSectorCartridgeShell({
   borderCol = "#ffffff1c",
   spineCol = "#e35d3c",
   active = false,
+  busBreath = null,
   canPaint = true,
 } = {}) {
   const cx = clamp(cutX, 2, 45);
@@ -94,7 +95,18 @@ export function renderSectorCartridgeShell({
           .bg(active ? "#ffffff30" : "#ffffff18"),
       )
       .when(active, (el) =>
-        el.child(div().absolute().left(0).right(0).bottom(0).h(2).bg(spineCol)),
+        el
+          .child(
+            div()
+              .absolute()
+              .left(0)
+              .right(0)
+              .bottom(2)
+              .h(3)
+              .bg(withAlpha(spineCol, busBreath ? "78" : "32"))
+              .when(Boolean(busBreath), (g) => g.loop("opacity", busBreath)),
+          )
+          .child(div().absolute().left(0).right(0).bottom(0).h(2).bg(spineCol)),
       );
   }
 
@@ -136,7 +148,7 @@ export function renderSectorCartridgeShell({
     )
     // Bold 4px left solid color spine
     .child(div().absolute().left(0).top(0).bottom(0).w(4).bg(spineCol))
-    // Active bottom 2px bus-bar glow
+    // Active bottom 2px bus-bar + breathing optical halo
     .when(active, (el) =>
       el
         .child(
@@ -145,10 +157,27 @@ export function renderSectorCartridgeShell({
             .left(0)
             .right(0)
             .bottom(2)
-            .h(2)
-            .bg(withAlpha(spineCol, "32")),
+            .h(3)
+            .bg(withAlpha(spineCol, busBreath ? "80" : "32"))
+            .when(Boolean(busBreath), (g) => g.loop("opacity", busBreath)),
         )
-        .child(div().absolute().left(0).right(0).bottom(0).h(2).bg(spineCol)),
+        .child(
+          div()
+            .absolute()
+            .left(0)
+            .right(0)
+            .bottom(0)
+            .h(2)
+            .bg(spineCol)
+            .when(Boolean(busBreath), (b) =>
+              b.loop("opacity", {
+                from: Math.max(0.45, Number(((busBreath.from ?? 0.2) + 0.35).toFixed(2))),
+                to: 1.0,
+                period: busBreath.period ?? 3700,
+                easing: busBreath.easing ?? "ease-in-out",
+              }),
+            ),
+        ),
     );
 }
 

@@ -40,6 +40,7 @@ import {
   wrapHoverLens,
 } from "./lens_primitives.js";
 import { renderSectorCartridgeShell } from "./mecha_shapes.js";
+import { motionPolicy, standbyBreathSpec } from "./deck_model.js";
 
 const canPaint = typeof PathBuilder?.stroke === "function";
 
@@ -1017,16 +1018,20 @@ export class DeckSpaceList {
       .overflow_hidden()
       .cursor_pointer()
       .child(
-        renderSectorCartridgeShell({
-          cutX: 12,
-          cutY: 32,
-          fillFrom: on ? "#202533" : isHovered ? "#181d29" : "#12151e",
-          fillTo: on ? "#131722" : isHovered ? "#0d1018" : "#090b10",
-          borderCol: on ? "#ffffff4c" : isHovered ? "#ffffff34" : "#ffffff18",
-          spineCol: fill,
-          active: on,
-          canPaint,
-        }),
+        (() => {
+          const mp = motionPolicy(shared("pi-deck.motion"));
+          return renderSectorCartridgeShell({
+            cutX: 12,
+            cutY: 32,
+            fillFrom: on ? "#202533" : isHovered ? "#181d29" : "#12151e",
+            fillTo: on ? "#131722" : isHovered ? "#0d1018" : "#090b10",
+            borderCol: on ? "#ffffff4c" : isHovered ? "#ffffff34" : "#ffffff18",
+            spineCol: fill,
+            active: on,
+            busBreath: on ? standbyBreathSpec(mp, "spaceBus") : null,
+            canPaint,
+          });
+        })(),
       )
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.45))
       .on_hover((over, cx) => {
@@ -1102,8 +1107,9 @@ export class DeckSpaceList {
           .child(displayName || String(slotNum)),
       )
       // Dark Cockpit 3.5px LED cleanly inside top-right chamfered shoulder (unlit when idle)
-      .when(Boolean(dotCol), (el) =>
-        el.child(
+      .when(Boolean(dotCol), (el) => {
+        const mp = motionPolicy(shared("pi-deck.motion"));
+        return el.child(
           div()
             .absolute()
             .top(4)
@@ -1111,7 +1117,7 @@ export class DeckSpaceList {
             .size(3.5)
             .rounded_full()
             .bg(dotCol)
-            .when(activity === "working" || activity === "blocked", (led) =>
+            .when((activity === "working" || activity === "blocked") && mp.ambient, (led) =>
               led.loop("opacity", {
                 from: 0.35,
                 to: 1.0,
@@ -1119,8 +1125,8 @@ export class DeckSpaceList {
                 easing: "ease-in-out",
               }),
             ),
-        ),
-      )
+        );
+      })
       // Bottom git delta tooth notches seated cleanly above the 2px bottom bus bar
       .when(hasGitDelta, (el) =>
         el.child(
@@ -1212,8 +1218,9 @@ export class DeckSpaceList {
                     .opacity(w.active ? 1 : 0.72),
           ),
       )
-      .when(Boolean(dotCol), (el) =>
-        el.child(
+      .when(Boolean(dotCol), (el) => {
+        const mp = motionPolicy(shared("pi-deck.motion"));
+        return el.child(
           div()
             .absolute()
             .top(3)
@@ -1221,7 +1228,7 @@ export class DeckSpaceList {
             .size(3.5)
             .rounded_full()
             .bg(dotCol)
-            .when(activity === "working", (led) =>
+            .when(activity === "working" && mp.ambient, (led) =>
               led.loop("opacity", {
                 from: 0.35,
                 to: 1.0,
@@ -1229,8 +1236,8 @@ export class DeckSpaceList {
                 easing: "ease-in-out",
               }),
             ),
-        ),
-      );
+        );
+      });
 
     return railCell(
       wrapHoverLens({

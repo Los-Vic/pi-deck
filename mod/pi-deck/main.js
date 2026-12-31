@@ -117,6 +117,7 @@ import {
   resolveMotionMode,
   nextMotionMode,
   motionPolicy,
+  standbyBreathSpec,
   phaseFramesSpec,
   computeScannerRange,
   computePhaseAmbientKind,
@@ -2772,8 +2773,16 @@ export default class PiDeck extends View {
               ? t.blocked
               : isWorking
                 ? t.working
-                : withAlpha(t.accent, "d8"),
-          leftRailPulse: (isWorking || darkState.mode === "alert") && mp.ambient,
+                : withAlpha(t.accent, "e8"),
+          leftRailPulse:
+            (isWorking || darkState.mode === "alert") && mp.ambient
+              ? {
+                  from: 0.4,
+                  to: 1.0,
+                  period: darkState.mode === "alert" ? 720 : 1200,
+                  easing: "ease-in-out",
+                }
+              : standbyBreathSpec(mp, "leftRail"),
           slashCol:
             ambientKind === "danger" || ambientKind === "blocked" || pendingAsk
               ? withAlpha(t.ansi1, "14")
@@ -2840,11 +2849,23 @@ export default class PiDeck extends View {
                 ? tierItems.find((x) => x.cmdName === armedTierCmd) ?? null
                 : null;
               const hasDetentPopover = tierItems.length > 0 || hasPromptBar || isWorking;
+              const bladeIdleBreath = standbyBreathSpec(mp, "modelBlade");
               const modelLedCol = pendingAsk
                 ? t.blocked
                 : isWorking
                   ? t.working
-                  : "#4f5766";
+                  : bladeIdleBreath
+                    ? withAlpha(t.accent, "cc")
+                    : "#4f5766";
+              const modelBladeLoop =
+                (isWorking || Boolean(pendingAsk)) && mp.ambient
+                  ? {
+                      from: 0.3,
+                      to: 1.0,
+                      period: pendingAsk ? 720 : 950,
+                      easing: "ease-in-out",
+                    }
+                  : bladeIdleBreath;
               const isPinnedNow = Boolean(this.pinnedId && this.targetId === this.pinnedId);
               const compactAction = (cx) => {
                 if (!this.targetId) return;
@@ -2890,13 +2911,8 @@ export default class PiDeck extends View {
                     .bottom(0)
                     .w(3)
                     .bg(modelLedCol)
-                    .when((isWorking || Boolean(pendingAsk)) && mp.ambient, (d) =>
-                      d.loop("opacity", {
-                        from: 0.3,
-                        to: 1.0,
-                        period: pendingAsk ? 720 : 950,
-                        easing: "ease-in-out",
-                      }),
+                    .when(Boolean(modelBladeLoop), (d) =>
+                      d.loop("opacity", modelBladeLoop),
                     ),
                 )
                 .child(
@@ -7922,7 +7938,19 @@ export default class PiDeck extends View {
       // Ultra-minimal utility strip (18px right-aligned micro-instrument bar in sidebar mode)
       .child(
         (() => {
-          const makeUtilKey = ({ id, label, icon, active = false, accentCol, eyebrow, title, badge, onClick }) =>
+          const makeUtilKey = ({
+            id,
+            label,
+            icon,
+            active = false,
+            accentCol,
+            eyebrow,
+            title,
+            badge,
+            body,
+            labelLoop = null,
+            onClick,
+          }) =>
             wrapHoverLens({
               id: `${id}-lens`,
               anchor: "top_left",
@@ -7945,6 +7973,7 @@ export default class PiDeck extends View {
                       .font_bold()
                       .line_height(1.0)
                       .text_color(active ? (accentCol || t.accent) : t.muted)
+                      .when(Boolean(labelLoop), (el) => el.loop("opacity", labelLoop))
                       .child(label),
               }),
               content: renderOpticalLensShell({
@@ -7953,10 +7982,20 @@ export default class PiDeck extends View {
                 eyebrow,
                 title,
                 badge,
+                body,
                 t,
                 pal,
               }),
             });
+
+          const rulerWidthLoop = standbyBreathSpec(mp, "rulerWidth");
+          const rulerOpacityLoop = standbyBreathSpec(mp, "rulerOpacity");
+          const rulerCol =
+            darkState.mode === "alert"
+              ? t.blocked
+              : mp.mode === "full"
+                ? t.accent
+                : stateToneCol;
 
           return h_flex()
             .id("deck-utility-strip")
@@ -7970,16 +8009,22 @@ export default class PiDeck extends View {
             .border_b(1)
             .border_color("#ffffff0c")
             .overflow_hidden()
-            .when(!isSidebar || darkState.mode === "alert", (bar) =>
-              bar.child(
-                div()
-                  .absolute()
-                  .bottom(0)
-                  .left(6)
-                  .w(16)
-                  .h(1)
-                  .bg(stateToneCol),
-              ),
+            // Precision 1.5px optical datum breath ruler (expands width + opacity in FULL mode)
+            .child(
+              div()
+                .id("deck-optical-breath-ruler")
+                .absolute()
+                .bottom(0)
+                .left(6)
+                .w(rulerWidthLoop ? rulerWidthLoop.from : mp.mode === "subtle" ? 16 : 12)
+                .h(rulerWidthLoop ? 1.5 : 1)
+                .when(Boolean(rulerWidthLoop), (r) => r.loop("width", rulerWidthLoop))
+                .child(
+                  div()
+                    .size_full()
+                    .bg(mp.mode === "off" ? withAlpha(rulerCol, "66") : rulerCol)
+                    .when(Boolean(rulerOpacityLoop), (r) => r.loop("opacity", rulerOpacityLoop)),
+                ),
             )
             .when(!isSidebar, (bar) =>
               bar
@@ -8059,10 +8104,30 @@ export default class PiDeck extends View {
               makeUtilKey({
                 id: "deck-motion-toggle",
                 label: motionGlyph,
-                active: mp.mode === "full",
+                active: mp.mode !== "off",
+                accentCol:
+                  mp.mode === "full"
+                    ? t.accent
+                    : mp.mode === "subtle"
+                      ? pal.cool
+                      : t.muted,
+                labelLoop: standbyBreathSpec(mp, "motionKey"),
                 eyebrow: "PREFS // MOTION",
                 title: `Motion: ${mp.mode.toUpperCase()}`,
                 badge: "CYCLE",
+                body: [
+                  div()
+                    .font_family(monoFont())
+                    .text_size(9)
+                    .text_color(t.muted)
+                    .child(
+                      mp.mode === "full"
+                        ? "FULL · All cockpit breathing, gyro patrol & optical ruler"
+                        : mp.mode === "subtle"
+                          ? "SUBTLE · Slow core anchors only (quiet focus)"
+                          : "OFF · Zero animations (completely static)",
+                    ),
+                ],
                 onClick: (_e, cx) => this.cycleMotionMode(cx),
               }),
             )

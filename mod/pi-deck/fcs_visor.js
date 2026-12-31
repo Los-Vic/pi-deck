@@ -29,6 +29,8 @@ import {
   buildWingPhaseLogicTrace,
   computeTtftHealthCells,
   motionPolicy,
+  standbyBreathSpec,
+  standbySpinMs,
 } from "./deck_model.js";
 
 const GYRO_PATH_CACHE_MAX = 64;
@@ -866,8 +868,12 @@ function renderTxSpeedMountainChannel({
               .inset_0(),
           ),
         )
-        .when(series.hasSignal && lastPt !== null, (el) =>
-          el.child(
+        .when(series.hasSignal && lastPt !== null, (el) => {
+          const probeBreath =
+            isLive && isWorking && motion.ambient
+              ? { from: 0.2, to: 0.95, period: 900, easing: "ease-in-out" }
+              : standbyBreathSpec(motion, "scopeProbe");
+          return el.child(
             div()
               .absolute()
               .right(2)
@@ -876,19 +882,42 @@ function renderTxSpeedMountainChannel({
               .flex()
               .items_center()
               .justify_center()
-              .when(isLive && isWorking && motion.ambient, (d) =>
+              .when(Boolean(probeBreath), (d) =>
                 d.child(
                   div()
                     .absolute()
                     .inset_0()
                     .rounded_full()
-                    .bg(withAlpha(accentCol, "66"))
-                    .loop("opacity", { from: 0.2, to: 0.95, period: 900, easing: "ease-in-out" }),
+                    .bg(withAlpha(accentCol, isLive ? "78" : "58"))
+                    .loop("opacity", probeBreath),
                 ),
               )
               .child(div().size(2.5).rounded_full().bg(isLive ? "#ffffff" : accentCol)),
-          ),
-        ),
+          );
+        })
+        .when(!series.hasSignal, (el) => {
+          const idleProbe = standbyBreathSpec(motion, "scopeProbe");
+          if (!idleProbe) return el;
+          return el.child(
+            div()
+              .absolute()
+              .right(3)
+              .bottom(5)
+              .size(7)
+              .flex()
+              .items_center()
+              .justify_center()
+              .child(
+                div()
+                  .absolute()
+                  .inset_0()
+                  .rounded_full()
+                  .bg(withAlpha(accentCol, "5c"))
+                  .loop("opacity", idleProbe),
+              )
+              .child(div().size(2).rounded_full().bg(withAlpha(accentCol, "cc"))),
+          );
+        }),
     )
     // Top-right micro bare number (NO words)
     .child(
@@ -1097,8 +1126,12 @@ function renderPhaseLogicAnalyzerChannel({
         )
         .filter(Boolean),
     )
-    .when(trace.hasSignal, (el) =>
-      el.child(
+    .when(trace.hasSignal, (el) => {
+      const probeBreath =
+        isWorking && motion.ambient
+          ? { from: 0.2, to: 0.95, period: 900, easing: "ease-in-out" }
+          : standbyBreathSpec(motion, "scopeProbe");
+      return el.child(
         div()
           .absolute()
           .right(2)
@@ -1107,19 +1140,43 @@ function renderPhaseLogicAnalyzerChannel({
           .flex()
           .items_center()
           .justify_center()
-          .when(isWorking && motion.ambient, (d) =>
+          .when(Boolean(probeBreath), (d) =>
             d.child(
               div()
                 .absolute()
                 .inset_0()
                 .rounded_full()
-                .bg(withAlpha(lastCol, "66"))
-                .loop("opacity", { from: 0.2, to: 0.95, period: 900, easing: "ease-in-out" }),
+                .bg(withAlpha(lastCol, isWorking ? "78" : "58"))
+                .loop("opacity", probeBreath),
             ),
           )
           .child(div().size(2.5).rounded_full().bg(isWorking ? "#ffffff" : lastCol)),
-      ),
-    );
+      );
+    })
+    .when(!trace.hasSignal, (el) => {
+      const idleProbe = standbyBreathSpec(motion, "scopeProbe");
+      if (!idleProbe) return el;
+      const idleCol = pal?.cool || t.accent;
+      return el.child(
+        div()
+          .absolute()
+          .right(3)
+          .bottom(5)
+          .size(7)
+          .flex()
+          .items_center()
+          .justify_center()
+          .child(
+            div()
+              .absolute()
+              .inset_0()
+              .rounded_full()
+              .bg(withAlpha(idleCol, "5c"))
+              .loop("opacity", idleProbe),
+          )
+          .child(div().size(2).rounded_full().bg(withAlpha(idleCol, "cc"))),
+      );
+    });
 }
 
 /**
@@ -2108,20 +2165,30 @@ export function renderMonolithicFcsVisor({
               .border_r(1.2)
               .border_color(cornerCol),
           )
-          // Subtle centered optical reticle watermark backdrop (`0.08` idle / `0.14` working)
+          // Centered optical reticle watermark backdrop (breathing + slow gyro patrol)
           .child(
-            div()
-              .absolute()
-              .inset_0()
-              .flex()
-              .items_center()
-              .justify_center()
-              .opacity(isWorking ? 0.14 : 0.08)
-              .child(
-                svg("mods/pi-deck/icons/reticle-watermark.svg")
-                  .size(watermarkSize)
-                  .text_color(isWorking ? activeColor : "#cbd5e1"),
-              ),
+            (() => {
+              const reticleBreath = isWorking
+                ? motion.ambient
+                  ? { from: 0.1, to: 0.26, period: 2200, easing: "ease-in-out" }
+                  : standbyBreathSpec(motion, "reticleBreath")
+                : standbyBreathSpec(motion, "reticleBreath");
+              const reticleSpin = standbySpinMs(motion, "reticle", isWorking);
+              return div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(isWorking ? 0.16 : 0.11)
+                .when(Boolean(reticleBreath), (el) => el.loop("opacity", reticleBreath))
+                .child(
+                  svg("mods/pi-deck/icons/reticle-watermark.svg")
+                    .size(watermarkSize)
+                    .text_color(isWorking ? activeColor : "#cbd5e1")
+                    .when(Boolean(reticleSpin), (s) => s.spin(reticleSpin)),
+                );
+            })(),
           )
           // Centered Enlarged 4-Ring Isotropic Mecha Gyro Assembly
           .child(
@@ -2145,15 +2212,30 @@ export function renderMonolithicFcsVisor({
                     ),
                   )
                   .child(
-                    renderOpticalGlow(t, {
-                      tone: isCompactState ? "cool" : isCritTone ? "alert" : "accent",
-                      opacity: isWorking ? 0.3 : 0.12,
-                      size: Math.round(gyroGeo.outerR * 2.0),
-                      left: Math.round(gyroGeo.cx - gyroGeo.outerR),
-                      top: Math.round(gyroGeo.cy - gyroGeo.outerR),
-                      pulse: (isWorking || isCompactState) && motion.ambient,
-                      period: isCompactState ? 1100 : 2300,
-                    }),
+                    (() => {
+                      const idleGlowSpec = standbyBreathSpec(motion, "gyroGlow");
+                      const activeGlowSpec =
+                        (isWorking || isCompactState) && motion.ambient
+                          ? {
+                              from: isCompactState ? 0.2 : 0.18,
+                              to: isCompactState ? 0.48 : 0.4,
+                              period: isCompactState ? 1100 : 1900,
+                              easing: "ease-in-out",
+                            }
+                          : idleGlowSpec;
+                      return renderOpticalGlow(t, {
+                        tone: isCompactState ? "cool" : isCritTone ? "alert" : "accent",
+                        opacity: isWorking
+                          ? 0.36
+                          : activeGlowSpec
+                            ? activeGlowSpec.to
+                            : 0.14,
+                        size: Math.round(gyroGeo.outerR * 2.05),
+                        left: Math.round(gyroGeo.cx - gyroGeo.outerR * 1.025),
+                        top: Math.round(gyroGeo.cy - gyroGeo.outerR * 1.025),
+                        pulse: activeGlowSpec,
+                      });
+                    })(),
                   )
                   .when(Boolean(canPaint && staticPaths), (el) =>
                     el
@@ -2357,22 +2439,19 @@ export function renderMonolithicFcsVisor({
                             .inset_0(),
                         ),
                       )
-                      .when(Boolean(needleGlowPath), (sub) =>
-                        sub.child(
+                      .when(Boolean(needleGlowPath), (sub) => {
+                        const needleBreath =
+                          isWorking && motion.ambient
+                            ? { from: 0.45, to: 1.0, period: 1100, easing: "ease-in-out" }
+                            : standbyBreathSpec(motion, "needleGlow");
+                        return sub.child(
                           globalThis.window
-                            .paint_path(needleGlowPath, withAlpha(activeColor, "66"))
+                            .paint_path(needleGlowPath, withAlpha(activeColor, isWorking ? "78" : "88"))
                             .absolute()
                             .inset_0()
-                            .when(isWorking && motion.ambient, (g) =>
-                              g.loop("opacity", {
-                                from: 0.45,
-                                to: 1.0,
-                                period: 1100,
-                                easing: "ease-in-out",
-                              }),
-                            ),
-                        ),
-                      )
+                            .when(Boolean(needleBreath), (g) => g.loop("opacity", needleBreath)),
+                        );
+                      })
                       .when(Boolean(needleCorePath), (sub) =>
                         sub.child(
                           globalThis.window
@@ -2918,31 +2997,47 @@ export function renderMonolithicFcsVisor({
       )
       // ═══ Bottom 2.5px Tri-Color Phase Spectrum Prism Rim ══════════════════
       .child(
-        h_flex()
-          .id("deck-turn-phase-spectrum")
-          .w_full()
-          .h(2.5)
-          .gap(1)
-          .bg("#040507")
-          .overflow_hidden()
-          .when(
-            Boolean(
-              phaseSpectrum?.hasData &&
-                Array.isArray(phaseSpectrum.segments) &&
-                phaseSpectrum.segments.length > 0,
-            ),
-            (el) =>
+        (() => {
+          const hasSpectrum = Boolean(
+            phaseSpectrum?.hasData &&
+              Array.isArray(phaseSpectrum.segments) &&
+              phaseSpectrum.segments.length > 0,
+          );
+          const prismBreath = standbyBreathSpec(motion, "prismRim");
+          return h_flex()
+            .id("deck-turn-phase-spectrum")
+            .w_full()
+            .h(2.5)
+            .gap(1)
+            .bg("#040507")
+            .overflow_hidden()
+            .when(hasSpectrum, (el) =>
               el
-                .opacity(isWorking || isAlertWave ? 1.0 : 0.42)
+                .opacity(isWorking || isAlertWave ? 1.0 : 0.48)
+                .when(!isWorking && !isAlertWave && Boolean(prismBreath), (r) =>
+                  r.loop("opacity", prismBreath),
+                )
                 .children(
                   phaseSpectrum.segments.map((seg) =>
                     div()
                       .h_full()
                       .w(`${seg.pct}%`)
-                      .bg(withAlpha(segColor(seg.key), isWorking ? "ee" : "aa")),
+                      .bg(withAlpha(segColor(seg.key), isWorking ? "ee" : "cc")),
                   ),
                 ),
-          ),
+            )
+            .when(!hasSpectrum && Boolean(prismBreath), (el) =>
+              el
+                .justify_center()
+                .child(
+                  div()
+                    .w("56%")
+                    .h_full()
+                    .bg(withAlpha(activeColor, "70"))
+                    .loop("opacity", prismBreath),
+                ),
+            );
+        })(),
       ),
   });
 }
