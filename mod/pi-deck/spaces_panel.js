@@ -680,8 +680,9 @@ export class DeckSpaceList {
       activity !== "idle" ? activity.toUpperCase() : w.active ? "ACTIVE" : "SPACE";
     const eyebrow = `${hostTag} // ${statusTag}`;
     const badge = tabCount > 0 ? `${tabCount}T` : w.active ? "ON" : null;
-    const worktrees = this.collectWorktrees(w, g, sp, ps);
-    const tabsList = Array.isArray(w.tabs) ? w.tabs : [];
+    const isHovered = this.hoveredId === w.id;
+    const worktrees = isHovered ? this.collectWorktrees(w, g, sp, ps) : [];
+    const tabsList = isHovered && Array.isArray(w.tabs) ? w.tabs : [];
 
     const body = [];
 

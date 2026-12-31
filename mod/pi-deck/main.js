@@ -685,6 +685,7 @@ export default class PiDeck extends View {
     this.touchedActorFilter = "all";
     this.touchedShowAll = false;
     this._loupeFetchedKeys = new Set();
+    this._loupePreviewCache = new Map();
     this.panelFocus = cx.focus_handle();
     this.cleaningWorkers = false;
     this.archiveShowAll = false;
@@ -5240,15 +5241,29 @@ export default class PiDeck extends View {
       ? String(file.workerRole || "SUB").toUpperCase()
       : "MAIN";
     const fullPath = file.relPath || file.displayLabel || name;
-    const patchText = this.resolveTouchedLoupePatch(file);
-    const previewRows = (() => {
-      if (!patchText || !patchText.trim()) return [];
-      const parsed = parseUnifiedDiff(patchText, { maxLines: 64, maxLineChars: 140 });
-      const skipRe = /^(index |new file mode |deleted file mode |similarity index |rename from |rename to )/;
-      return parsed.rows
-        .filter((row) => row.kind !== "file" && !skipRe.test(String(row.text || "")))
-        .slice(0, 10);
-    })();
+    const isPreviewActive = this.hoveredTouchedKey === file.key;
+    let previewRows = [];
+    if (isPreviewActive) {
+      const patchText = this.resolveTouchedLoupePatch(file);
+      if (patchText && patchText.trim()) {
+        const cacheKey = `${file.key}|${patchText.length}|${patchText.slice(0, 48)}|${patchText.slice(-48)}`;
+        const cache = this._loupePreviewCache ?? (this._loupePreviewCache = new Map());
+        if (cache.has(cacheKey)) {
+          previewRows = cache.get(cacheKey);
+        } else {
+          const parsed = parseUnifiedDiff(patchText, { maxLines: 64, maxLineChars: 140 });
+          const skipRe = /^(index |new file mode |deleted file mode |similarity index |rename from |rename to )/;
+          previewRows = parsed.rows
+            .filter((row) => row.kind !== "file" && !skipRe.test(String(row.text || "")))
+            .slice(0, 10);
+          if (cache.size >= 48) {
+            const oldest = cache.keys().next().value;
+            if (oldest !== undefined) cache.delete(oldest);
+          }
+          cache.set(cacheKey, previewRows);
+        }
+      }
+    }
 
     const headerTitle = file.editCount > 1 ? `${name} ×${file.editCount}` : name;
 
@@ -8602,6 +8617,12 @@ export default class PiDeck extends View {
                                           .border_color(withAlpha(markColor, "ee")),
                                       )
                                       .on_hover((over, cx) => {
+                                        const prev = this.hoveredTouchedKey;
+                                        const next = over ? f.key : prev === f.key ? null : prev;
+                                        if (next !== prev) {
+                                          this.hoveredTouchedKey = next;
+                                          cx.notify();
+                                        }
                                         if (over) this.maybeHydrateLoupePatch(f, cx);
                                       })
                                       .on_mouse_down("left", stop)
@@ -8707,7 +8728,7 @@ export default class PiDeck extends View {
                                         .items_center()
                                         .overflow_hidden()
                                         .children(
-                                          overflowFiles.slice(0, 24).map((f) => {
+                                          overflowFiles.slice(0, 14).map((f) => {
                                             const markColor =
                                               f.mark === "N"
                                                 ? t.ansi2
@@ -8738,6 +8759,12 @@ export default class PiDeck extends View {
                                             )
                                               .hover((s) => s.opacity(0.85))
                                               .on_hover((over, cx) => {
+                                                const prev = this.hoveredTouchedKey;
+                                                const next = over ? f.key : prev === f.key ? null : prev;
+                                                if (next !== prev) {
+                                                  this.hoveredTouchedKey = next;
+                                                  cx.notify();
+                                                }
                                                 if (over) this.maybeHydrateLoupePatch(f, cx);
                                               })
                                               .on_mouse_down("left", stop)
