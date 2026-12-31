@@ -51,6 +51,25 @@ function getCachedArcEntry(key, buildFn) {
   return built;
 }
 
+const WAVEFORM_PATH_CACHE_MAX = 48;
+const waveformPathCache = new Map();
+
+function getCachedWaveformEntry(key, buildFn) {
+  if (waveformPathCache.has(key)) {
+    const hit = waveformPathCache.get(key);
+    waveformPathCache.delete(key);
+    waveformPathCache.set(key, hit);
+    return hit;
+  }
+  const built = buildFn();
+  if (waveformPathCache.size >= WAVEFORM_PATH_CACHE_MAX) {
+    const oldestKey = waveformPathCache.keys().next().value;
+    if (oldestKey !== undefined) waveformPathCache.delete(oldestKey);
+  }
+  waveformPathCache.set(key, built);
+  return built;
+}
+
 export function statusBadgeColor(status, t) {
   if (status === "working") return t.working;
   if (status === "blocked") return t.blocked;
@@ -1336,54 +1355,78 @@ export function renderOscilloscopeVisor({
 
   const visorH = 42;
   if (canPaint && primaryPts.length >= 2) {
-    const coords = primaryPts.map((v, i) => [
-      (i / (primaryPts.length - 1)) * 100,
-      92 - v * 52,
-    ]);
-    lastCoord = coords[coords.length - 1];
-
-    areaPath = appendBezierWave(PathBuilder.fill(), coords)
-      .line_to("100%", "100%")
-      .line_to("0%", "100%")
-      .close()
-      .build();
-
-    glowStroke = appendBezierWave(PathBuilder.stroke(4.5), coords).build();
-    crestStroke = appendBezierWave(PathBuilder.stroke(1.8), coords).build();
-
-    if (secondaryPts.length >= 2) {
-      const secCoords = secondaryPts.map((v, i) => [
-        (i / (secondaryPts.length - 1)) * 100,
-        92 - v * 46,
+    const pKey = primaryPts.map((v) => v.toFixed(3)).join(",");
+    const sKey = secondaryPts.length >= 2 ? secondaryPts.map((v) => v.toFixed(3)).join(",") : "";
+    const wfKey = `bz|${hasWaveSignal ? 1 : 0}|${pKey}|${sKey}`;
+    const cached = getCachedWaveformEntry(wfKey, () => {
+      const coords = primaryPts.map((v, i) => [
+        (i / (primaryPts.length - 1)) * 100,
+        92 - v * 52,
       ]);
-      harmonicStroke = appendBezierWave(PathBuilder.stroke(1.2), secCoords).build();
-    }
+      const lCoord = coords[coords.length - 1];
 
-    let gridPb = PathBuilder.stroke(1.0);
-    if (typeof gridPb.dash_array === "function") gridPb = gridPb.dash_array([3, 4]);
-    midGridStroke = gridPb.move_to("0%", "66%").line_to("100%", "66%").build();
+      const aPath = appendBezierWave(PathBuilder.fill(), coords)
+        .line_to("100%", "100%")
+        .line_to("0%", "100%")
+        .close()
+        .build();
 
-    // Discrete vertical spectrum stems under the Bezier wave
-    if (hasWaveSignal) {
-      for (let i = 1; i < coords.length - 1; i++) {
-        const [x, y] = coords[i];
-        const stem = buildStrokePath(
-          [
-            [`${x.toFixed(1)}%`, `${y.toFixed(1)}%`],
-            [`${x.toFixed(1)}%`, "96%"],
-          ],
-          1.0,
-          false,
-        );
-        if (stem) {
-          stemEls.push(
-            globalThis.window
-              .paint_path(stem, withAlpha(waveCol, "26"))
-              .absolute()
-              .inset_0(),
+      const gStroke = appendBezierWave(PathBuilder.stroke(4.5), coords).build();
+      const cStroke = appendBezierWave(PathBuilder.stroke(1.8), coords).build();
+
+      let hStroke = null;
+      if (secondaryPts.length >= 2) {
+        const secCoords = secondaryPts.map((v, i) => [
+          (i / (secondaryPts.length - 1)) * 100,
+          92 - v * 46,
+        ]);
+        hStroke = appendBezierWave(PathBuilder.stroke(1.2), secCoords).build();
+      }
+
+      let gridPb = PathBuilder.stroke(1.0);
+      if (typeof gridPb.dash_array === "function") gridPb = gridPb.dash_array([3, 4]);
+      const mGridStroke = gridPb.move_to("0%", "66%").line_to("100%", "66%").build();
+
+      const sPaths = [];
+      if (hasWaveSignal) {
+        for (let i = 1; i < coords.length - 1; i++) {
+          const [x, y] = coords[i];
+          const stem = buildStrokePath(
+            [
+              [`${x.toFixed(1)}%`, `${y.toFixed(1)}%`],
+              [`${x.toFixed(1)}%`, "96%"],
+            ],
+            1.0,
+            false,
           );
+          if (stem) sPaths.push(stem);
         }
       }
+      return {
+        areaPath: aPath,
+        glowStroke: gStroke,
+        crestStroke: cStroke,
+        harmonicStroke: hStroke,
+        midGridStroke: mGridStroke,
+        lastCoord: lCoord,
+        stemPaths: sPaths,
+      };
+    });
+
+    areaPath = cached.areaPath;
+    glowStroke = cached.glowStroke;
+    crestStroke = cached.crestStroke;
+    harmonicStroke = cached.harmonicStroke;
+    midGridStroke = cached.midGridStroke;
+    lastCoord = cached.lastCoord;
+
+    for (const stem of cached.stemPaths) {
+      stemEls.push(
+        globalThis.window
+          .paint_path(stem, withAlpha(waveCol, "26"))
+          .absolute()
+          .inset_0(),
+      );
     }
   }
 

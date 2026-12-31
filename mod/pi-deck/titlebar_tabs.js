@@ -24,7 +24,6 @@ import {
   monoFont,
   deckPalette,
   deckIcon,
-  renderGrainOverlay,
   renderTopChamferTab,
   inkOn,
   mixHex,
@@ -112,9 +111,11 @@ export class DeckTitlebarTabs {
     this.selectedIndex = -1;
     this.shape = "";
     this.sidebarMode = undefined;
+    this.closed = false;
   }
 
   dispose() {
+    this.closed = true;
     this.measuring?.cancel?.();
     this.measuring = null;
   }
@@ -827,9 +828,8 @@ export class DeckTitlebarTabs {
       .pr(right)
       .overflow_hidden()
       .bg(t.chrome)
-      .child(renderGrainOverlay(0.22))
       .on_size_change(({ width }, cx) => {
-        if (width === this.rowWidth) return;
+        if (this.closed || Math.abs((this.rowWidth ?? 0) - width) < 1) return;
         this.rowWidth = width;
         cx.notify();
       })

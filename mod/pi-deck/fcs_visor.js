@@ -65,6 +65,34 @@ function buildDashedPolyline(points, width = 1.0, dash = [3, 4]) {
   return pb.build();
 }
 
+function buildBatchedPolygonFill(polys) {
+  if (!Array.isArray(polys) || polys.length === 0) return null;
+  let pb = null;
+  for (const pts of polys) {
+    if (!Array.isArray(pts) || pts.length < 3) continue;
+    pb = (pb || PathBuilder.fill()).move_to(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      pb = pb.line_to(pts[i][0], pts[i][1]);
+    }
+    pb = pb.close();
+  }
+  return pb ? pb.build() : null;
+}
+
+function buildBatchedStrokePath(polylines, width, closed = false) {
+  if (!Array.isArray(polylines) || polylines.length === 0) return null;
+  let pb = null;
+  for (const pts of polylines) {
+    if (!Array.isArray(pts) || pts.length < 2) continue;
+    pb = (pb || PathBuilder.stroke(width)).move_to(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      pb = pb.line_to(pts[i][0], pts[i][1]);
+    }
+    if (closed) pb = pb.close();
+  }
+  return pb ? pb.build() : null;
+}
+
 function formatCompactDuration(ms) {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
   const totalSec = Math.floor(ms / 1000);
@@ -420,38 +448,44 @@ function buildMonumentalGyroStaticPaths({ compactAtPct = null, visorWidth = 260,
       tapeClearPx,
     });
     const coreShieldPath = buildPolygonFill(geo.coreShieldPoly);
-    const compassTickPaths = geo.compassTicks
-      .map((tk) => ({
-        isMajor: tk.isMajor,
-        path: buildStrokePath(tk.pts, tk.isMajor ? 1.0 : 0.65, false),
-      }))
-      .filter((tk) => Boolean(tk.path));
-    const compassOuterPaths = geo.compassOuterArcs
-      .map((pts) => buildStrokePath(pts, 0.85, false))
-      .filter(Boolean);
-    const compassSubPaths = geo.compassSubArcs
-      .map((pts) => buildStrokePath(pts, 0.65, false))
-      .filter(Boolean);
-    const lockClawPaths = geo.lockClaws.map((cl) => ({
-      deg: cl.deg,
-      fillPath: buildPolygonFill(cl.poly),
-      strokePath: buildStrokePath(cl.poly, 0.75, true),
-      notchPath: buildStrokePath(cl.notchPts, 1.15, false),
-    }));
-    const segmentPaths = geo.segments.map((seg) => ({
-      index: seg.index,
-      coarse: seg.coarse,
-      fillPath: buildPolygonFill(seg.poly),
-      strokePath: buildStrokePath(seg.poly, 0.75, true),
-    }));
-    const fuelSocketPaths = geo.fuelSegments.map((fs) => ({
-      index: fs.index,
-      trackFillPath: buildPolygonFill(fs.trackPoly),
-      trackStrokePath: buildStrokePath(fs.trackPoly, 0.65, true),
-    }));
-    const bezelArcPaths = geo.bezelArcs
-      .map((pts) => buildStrokePath(pts, 1.05, false))
-      .filter(Boolean);
+    const compassMajorTickPath = buildBatchedStrokePath(
+      geo.compassTicks.filter((tk) => tk.isMajor).map((tk) => tk.pts),
+      1.0,
+      false,
+    );
+    const compassMinorTickPath = buildBatchedStrokePath(
+      geo.compassTicks.filter((tk) => !tk.isMajor).map((tk) => tk.pts),
+      0.65,
+      false,
+    );
+    const compassOuterPath = buildBatchedStrokePath(geo.compassOuterArcs, 0.85, false);
+    const compassSubPath = buildBatchedStrokePath(geo.compassSubArcs, 0.65, false);
+    const lockClawFillPath = buildBatchedPolygonFill(geo.lockClaws.map((cl) => cl.poly));
+    const lockClawStrokePath = buildBatchedStrokePath(
+      geo.lockClaws.map((cl) => cl.poly),
+      0.75,
+      true,
+    );
+    const lockClawNotchPath = buildBatchedStrokePath(
+      geo.lockClaws.map((cl) => cl.notchPts),
+      1.15,
+      false,
+    );
+    const segmentSocketFillPath = buildBatchedPolygonFill(geo.segments.map((seg) => seg.poly));
+    const segmentSocketStrokePath = buildBatchedStrokePath(
+      geo.segments.map((seg) => seg.poly),
+      0.75,
+      true,
+    );
+    const fuelSocketFillPath = buildBatchedPolygonFill(
+      geo.fuelSegments.map((fs) => fs.trackPoly),
+    );
+    const fuelSocketStrokePath = buildBatchedStrokePath(
+      geo.fuelSegments.map((fs) => fs.trackPoly),
+      0.65,
+      true,
+    );
+    const bezelArcPath = buildBatchedStrokePath(geo.bezelArcs, 1.05, false);
     const innerLensPath = buildStrokePath(geo.innerLensArc, 0.85, false);
     const splitGatePath = buildStrokePath(geo.splitGatePts, 1.45, false);
     const tickPaths = geo.ticks.map((tk) => ({
@@ -462,9 +496,11 @@ function buildMonumentalGyroStaticPaths({ compactAtPct = null, visorWidth = 260,
         false,
       ),
     }));
-    const minorTickPaths = geo.minorTicks
-      .map((tk) => buildStrokePath(tk.pts, 0.85, false))
-      .filter(Boolean);
+    const minorTickPath = buildBatchedStrokePath(
+      geo.minorTicks.map((tk) => tk.pts),
+      0.85,
+      false,
+    );
     const compactionGatePath = geo.compactionGate
       ? buildStrokePath(geo.compactionGate.pts, 1.8, false)
       : null;
@@ -472,17 +508,22 @@ function buildMonumentalGyroStaticPaths({ compactAtPct = null, visorWidth = 260,
     return {
       geo,
       coreShieldPath,
-      compassTickPaths,
-      compassOuterPaths,
-      compassSubPaths,
-      lockClawPaths,
-      segmentPaths,
-      fuelSocketPaths,
-      bezelArcPaths,
+      compassMajorTickPath,
+      compassMinorTickPath,
+      compassOuterPath,
+      compassSubPath,
+      lockClawFillPath,
+      lockClawStrokePath,
+      lockClawNotchPath,
+      segmentSocketFillPath,
+      segmentSocketStrokePath,
+      fuelSocketFillPath,
+      fuelSocketStrokePath,
+      bezelArcPath,
       innerLensPath,
       splitGatePath,
       tickPaths,
-      minorTickPaths,
+      minorTickPath,
       compactionGatePath,
     };
   });
@@ -832,7 +873,7 @@ function renderTxSpeedMountainChannel({
   let faintGridPaths = [];
   let baseRailPath = null;
   let lastPt = null;
-  const dropTicks = [];
+  let dropTicks = [];
 
   if (canPaint) {
     midRailPath = buildDashedPolyline(
@@ -895,59 +936,69 @@ function renderTxSpeedMountainChannel({
     );
 
     if (series.hasSignal) {
-      const n = series.normalized.length;
-      const coords =
-        n === 1
-          ? [
-              [1.5, baselinePct - series.normalized[0] * rangePct],
-              [96.5, baselinePct - series.normalized[0] * rangePct],
-            ]
-          : series.normalized.map((v, i) => [
-              1.5 + (i / (n - 1)) * 95.0,
-              baselinePct - v * rangePct,
-            ]);
-      lastPt = coords[coords.length - 1];
-      let polyArea = PathBuilder.fill().move_to(
-        `${coords[0][0].toFixed(1)}%`,
-        `${baselinePct.toFixed(1)}%`,
-      );
-      let polyLine = PathBuilder.stroke(1.5).move_to(
-        `${coords[0][0].toFixed(1)}%`,
-        `${coords[0][1].toFixed(1)}%`,
-      );
-      let polyGlow = PathBuilder.stroke(3.4).move_to(
-        `${coords[0][0].toFixed(1)}%`,
-        `${coords[0][1].toFixed(1)}%`,
-      );
-      for (let i = 0; i < coords.length; i++) {
-        const [x, y] = coords[i];
-        polyArea = polyArea.line_to(`${x.toFixed(1)}%`, `${y.toFixed(1)}%`);
-        if (i > 0) {
-          polyLine = polyLine.line_to(`${x.toFixed(1)}%`, `${y.toFixed(1)}%`);
-          polyGlow = polyGlow.line_to(`${x.toFixed(1)}%`, `${y.toFixed(1)}%`);
-        }
-      }
-      areaPath = polyArea
-        .line_to(`${coords[coords.length - 1][0].toFixed(1)}%`, `${baselinePct.toFixed(1)}%`)
-        .close()
-        .build();
-      glowPath = polyGlow.build();
-      linePath = polyLine.build();
-
-      const step = Math.max(1, Math.ceil(coords.length / 10));
-      for (let i = 0; i < coords.length; i += step) {
-        const [x, y] = coords[i];
-        if (baselinePct - y < 5) continue;
-        const p = buildStrokePath(
-          [
-            [`${x.toFixed(1)}%`, `${y.toFixed(1)}%`],
-            [`${x.toFixed(1)}%`, `${baselinePct.toFixed(1)}%`],
-          ],
-          0.7,
-          false,
+      const wfKey = `wf|${baselinePct}|${rangePct}|${series.normalized.map((v) => v.toFixed(3)).join(",")}`;
+      const cached = getCachedGyroEntry(wfKey, () => {
+        const n = series.normalized.length;
+        const coords =
+          n === 1
+            ? [
+                [1.5, baselinePct - series.normalized[0] * rangePct],
+                [96.5, baselinePct - series.normalized[0] * rangePct],
+              ]
+            : series.normalized.map((v, i) => [
+                1.5 + (i / (n - 1)) * 95.0,
+                baselinePct - v * rangePct,
+              ]);
+        const pt = coords[coords.length - 1];
+        let polyArea = PathBuilder.fill().move_to(
+          `${coords[0][0].toFixed(1)}%`,
+          `${baselinePct.toFixed(1)}%`,
         );
-        if (p) dropTicks.push(p);
-      }
+        let polyLine = PathBuilder.stroke(1.5).move_to(
+          `${coords[0][0].toFixed(1)}%`,
+          `${coords[0][1].toFixed(1)}%`,
+        );
+        let polyGlow = PathBuilder.stroke(3.4).move_to(
+          `${coords[0][0].toFixed(1)}%`,
+          `${coords[0][1].toFixed(1)}%`,
+        );
+        for (let i = 0; i < coords.length; i++) {
+          const [x, y] = coords[i];
+          polyArea = polyArea.line_to(`${x.toFixed(1)}%`, `${y.toFixed(1)}%`);
+          if (i > 0) {
+            polyLine = polyLine.line_to(`${x.toFixed(1)}%`, `${y.toFixed(1)}%`);
+            polyGlow = polyGlow.line_to(`${x.toFixed(1)}%`, `${y.toFixed(1)}%`);
+          }
+        }
+        const aPath = polyArea
+          .line_to(`${coords[coords.length - 1][0].toFixed(1)}%`, `${baselinePct.toFixed(1)}%`)
+          .close()
+          .build();
+        const gPath = polyGlow.build();
+        const lPath = polyLine.build();
+
+        const ticks = [];
+        const step = Math.max(1, Math.ceil(coords.length / 10));
+        for (let i = 0; i < coords.length; i += step) {
+          const [x, y] = coords[i];
+          if (baselinePct - y < 5) continue;
+          const p = buildStrokePath(
+            [
+              [`${x.toFixed(1)}%`, `${y.toFixed(1)}%`],
+              [`${x.toFixed(1)}%`, `${baselinePct.toFixed(1)}%`],
+            ],
+            0.7,
+            false,
+          );
+          if (p) ticks.push(p);
+        }
+        return { areaPath: aPath, glowPath: gPath, linePath: lPath, dropTicks: ticks, lastPt: pt };
+      });
+      areaPath = cached.areaPath;
+      glowPath = cached.glowPath;
+      linePath = cached.linePath;
+      dropTicks = cached.dropTicks;
+      lastPt = cached.lastPt;
     }
   }
 
@@ -1017,7 +1068,7 @@ function renderTxSpeedMountainChannel({
           const probeBreath =
             isLive && isWorking && motion.ambient
               ? { from: 0.2, to: 0.95, period: 900, easing: "ease-in-out" }
-              : standbyBreathSpec(motion, "scopeProbe");
+              : null;
           return el.child(
             div()
               .absolute()
@@ -1040,10 +1091,8 @@ function renderTxSpeedMountainChannel({
               .child(div().size(2.5).rounded_full().bg(isLive ? "#ffffff" : accentCol)),
           );
         })
-        .when(!series.hasSignal, (el) => {
-          const idleProbe = standbyBreathSpec(motion, "scopeProbe");
-          if (!idleProbe) return el;
-          return el.child(
+        .when(!series.hasSignal, (el) =>
+          el.child(
             div()
               .absolute()
               .right(3)
@@ -1057,12 +1106,11 @@ function renderTxSpeedMountainChannel({
                   .absolute()
                   .inset_0()
                   .rounded_full()
-                  .bg(withAlpha(accentCol, "5c"))
-                  .loop("opacity", idleProbe),
+                  .bg(withAlpha(accentCol, "38")),
               )
-              .child(div().size(2).rounded_full().bg(withAlpha(accentCol, "cc"))),
-          );
-        }),
+              .child(div().size(2).rounded_full().bg(withAlpha(accentCol, "aa"))),
+          ),
+        ),
     );
 }
 
@@ -1261,7 +1309,7 @@ function renderPhaseLogicAnalyzerChannel({
       const probeBreath =
         isWorking && motion.ambient
           ? { from: 0.2, to: 0.95, period: 900, easing: "ease-in-out" }
-          : standbyBreathSpec(motion, "scopeProbe");
+          : null;
       return el.child(
         div()
           .absolute()
@@ -1285,8 +1333,6 @@ function renderPhaseLogicAnalyzerChannel({
       );
     })
     .when(!trace.hasSignal, (el) => {
-      const idleProbe = standbyBreathSpec(motion, "scopeProbe");
-      if (!idleProbe) return el;
       const idleCol = pal?.cool || t.accent;
       return el.child(
         div()
@@ -1302,10 +1348,9 @@ function renderPhaseLogicAnalyzerChannel({
               .absolute()
               .inset_0()
               .rounded_full()
-              .bg(withAlpha(idleCol, "5c"))
-              .loop("opacity", idleProbe),
+              .bg(withAlpha(idleCol, "38")),
           )
-          .child(div().size(2).rounded_full().bg(withAlpha(idleCol, "cc"))),
+          .child(div().size(2).rounded_full().bg(withAlpha(idleCol, "aa"))),
       );
     });
 }
@@ -1781,9 +1826,41 @@ export function renderMonolithicFcsVisor({
   const heroTopOffset = Math.round(gyroGeo.cy - heroFontSize * 0.56);
   const coreHitR = Math.round(gyroGeo.outerR);
 
-  // ── 3. Floating Optical Lenses (HoverCard contents) ───────────────────────
-  const ctxToneCol = isCritTone ? alertCol : isElevTone ? t.working : pal.cool;
-  const ctxLens = renderOpticalLensShell({
+  // ── 3. Floating Optical Lenses (HoverCard contents, lazy-on-hover) ────────
+  const wrapLazyLens = ({
+    id,
+    trigger,
+    buildContent,
+    anchor = "top_left",
+    openDelay = 120,
+    closeDelay = 220,
+  }) => {
+    const hovered = !deck || deck._hoveredVisorLens === id;
+    const wiredTrigger =
+      deck && typeof trigger?.on_hover === "function"
+        ? trigger.on_hover((over, cx) => {
+            if (deck.closed) return;
+            const prev = deck._hoveredVisorLens ?? null;
+            const next = over ? id : prev === id ? null : prev;
+            if (next !== prev) {
+              deck._hoveredVisorLens = next;
+              cx.notify();
+            }
+          })
+        : trigger;
+    return wrapHoverLens({
+      id,
+      anchor,
+      openDelay,
+      closeDelay,
+      trigger: wiredTrigger,
+      content: hovered ? buildContent() : div(),
+    });
+  };
+
+  const buildCtxLens = () => {
+    const ctxToneCol = isCritTone ? alertCol : isElevTone ? t.working : pal.cool;
+    return renderOpticalLensShell({
     width: 280,
     accentCol: ctxToneCol,
     eyebrow: "CONTEXT // COMPACTION",
@@ -1835,7 +1912,8 @@ export function renderMonolithicFcsVisor({
           pal,
         })
       : null,
-  });
+    });
+  };
 
   const buildThrptLens = () => renderOpticalLensShell({
     width: 272,
@@ -1901,11 +1979,12 @@ export function renderMonolithicFcsVisor({
     ],
   });
 
-  const recentPhaseSegs = Array.isArray(phaseLogicTrace?.segments)
-    ? phaseLogicTrace.segments.slice(-6)
-    : [];
   const latestPhaseLabel = String(phaseLogicTrace?.latestPhase || "idle").toUpperCase();
-  const phaseLens = renderOpticalLensShell({
+  const buildPhaseLens = () => {
+    const recentPhaseSegs = Array.isArray(phaseLogicTrace?.segments)
+      ? phaseLogicTrace.segments.slice(-6)
+      : [];
+    return renderOpticalLensShell({
     width: 280,
     accentCol:
       latestPhaseLabel === "BLOCKED"
@@ -2022,12 +2101,14 @@ export function renderMonolithicFcsVisor({
             )
         : null,
     ],
-  });
+    });
+  };
 
-  const costDisplayText = totalCostText ? `${costInt}${costDec}` : "$0.00";
   const costShortDisplay =
     totalCostText && costInt !== "—" ? `${costInt}${costDec}` : "$0.00";
-  const burnLens = renderOpticalLensShell({
+  const buildBurnLens = () => {
+    const costDisplayText = totalCostText ? `${costInt}${costDec}` : "$0.00";
+    return renderOpticalLensShell({
     width: 268,
     accentCol: t.accent,
     eyebrow: "COST // SESSION BURN",
@@ -2094,10 +2175,12 @@ export function renderMonolithicFcsVisor({
           pal,
         })
       : null,
-  });
+    });
+  };
 
-  const cacheDisplayText = cachePct !== null ? `${cacheParts.num}${cacheParts.unit}` : "--%";
-  const buildCacheLens = () => renderOpticalLensShell({
+  const buildCacheLens = () => {
+    const cacheDisplayText = cachePct !== null ? `${cacheParts.num}${cacheParts.unit}` : "--%";
+    return renderOpticalLensShell({
     width: 264,
     accentCol: cacheBarCol || pal.cool,
     eyebrow: "CACHE // LATENCY",
@@ -2172,13 +2255,15 @@ export function renderMonolithicFcsVisor({
             .child(String(cacheTooltip))
         : null,
     ],
-  });
+    });
+  };
 
-  const errorRatePct =
-    resolvedToolCalls > 0
-      ? Math.round((resolvedToolErrors / resolvedToolCalls) * 100)
-      : 0;
-  const toolLens = renderOpticalLensShell({
+  const buildToolLens = () => {
+    const errorRatePct =
+      resolvedToolCalls > 0
+        ? Math.round((resolvedToolErrors / resolvedToolCalls) * 100)
+        : 0;
+    return renderOpticalLensShell({
     width: 264,
     accentCol: resolvedToolErrors > 0 ? alertCol : pal.cool,
     eyebrow: "TOOLS // FIREPOWER",
@@ -2222,16 +2307,18 @@ export function renderMonolithicFcsVisor({
           ),
         ),
     ],
-  });
+    });
+  };
 
-  const freshnessStateLabel = freshness?.stale
-    ? `STALE ${freshness.label || ""}`.trim()
-    : freshness?.label
-      ? `LIVE · ${freshness.label}`
-      : isWorking
-        ? "ACTIVE"
-        : "READY";
-  const turnLens = renderOpticalLensShell({
+  const buildTurnLens = () => {
+    const freshnessStateLabel = freshness?.stale
+      ? `STALE ${freshness.label || ""}`.trim()
+      : freshness?.label
+        ? `LIVE · ${freshness.label}`
+        : isWorking
+          ? "ACTIVE"
+          : "READY";
+    return renderOpticalLensShell({
     width: 256,
     accentCol: freshness?.stale ? t.ansi3 : isWorking ? t.accent : pal.steel,
     eyebrow: "CHRONO // FRESHNESS",
@@ -2262,7 +2349,8 @@ export function renderMonolithicFcsVisor({
           ),
         ),
     ],
-  });
+    });
+  };
 
   // ── 4. Assemble 3-Tier Monumental Mecha Core MFD ──────────────────────────
 
@@ -2499,125 +2587,124 @@ export function renderMonolithicFcsVisor({
                   )
                   .when(Boolean(canPaint && staticPaths), (el) =>
                     el
-                      // Ring 0: Delicate double-arc aviation compass bezel + 60-tooth ticks + fine cardinal notches
-                      .children(
-                        staticPaths.compassOuterPaths.map((p) =>
+                      // Ring 0: Delicate double-arc aviation compass bezel + 60-tooth ticks + fine cardinal notches (batched)
+                      .when(Boolean(staticPaths.compassOuterPath), (sub) =>
+                        sub.child(
                           globalThis.window
                             .paint_path(
-                              p,
+                              staticPaths.compassOuterPath,
                               isWorking
-                                ? withAlpha(activeColor, "66")
-                                : "#ffffff28",
+                                ? withAlpha(activeColor, "54")
+                                : "#ffffff20",
                             )
                             .absolute()
                             .inset_0(),
                         ),
                       )
-                      .children(
-                        staticPaths.compassSubPaths.map((p) =>
+                      .when(Boolean(staticPaths.compassSubPath), (sub) =>
+                        sub.child(
                           globalThis.window
-                            .paint_path(p, "#ffffff14")
+                            .paint_path(staticPaths.compassSubPath, "#ffffff10")
                             .absolute()
                             .inset_0(),
                         ),
                       )
-                      .children(
-                        staticPaths.compassTickPaths.map((tk) =>
+                      .when(Boolean(staticPaths.compassMinorTickPath), (sub) =>
+                        sub.child(
                           globalThis.window
                             .paint_path(
-                              tk.path,
-                              tk.isMajor
-                                ? withAlpha("#cbd5e1", isWorking ? "98" : "58")
-                                : withAlpha("#ffffff", isWorking ? "30" : "1e"),
+                              staticPaths.compassMinorTickPath,
+                              withAlpha("#ffffff", isWorking ? "26" : "17"),
                             )
                             .absolute()
                             .inset_0(),
                         ),
                       )
-                      .children(
-                        staticPaths.lockClawPaths
-                          .map((cl) =>
-                            cl.fillPath
-                              ? globalThis.window
-                                  .paint_path(
-                                    cl.fillPath,
-                                    withAlpha(clawCol, isWorking ? "70" : "2c"),
-                                  )
-                                  .absolute()
-                                  .inset_0()
-                              : null,
-                          )
-                          .filter(Boolean),
+                      .when(Boolean(staticPaths.compassMajorTickPath), (sub) =>
+                        sub.child(
+                          globalThis.window
+                            .paint_path(
+                              staticPaths.compassMajorTickPath,
+                              withAlpha("#cbd5e1", isWorking ? "7a" : "46"),
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
                       )
-                      .children(
-                        staticPaths.lockClawPaths
-                          .map((cl) =>
-                            cl.strokePath
-                              ? globalThis.window
-                                  .paint_path(cl.strokePath, withAlpha(clawCol, isWorking ? "c8" : "5c"))
-                                  .absolute()
-                                  .inset_0()
-                              : null,
-                          )
-                          .filter(Boolean),
+                      .when(Boolean(staticPaths.lockClawFillPath), (sub) =>
+                        sub.child(
+                          globalThis.window
+                            .paint_path(
+                              staticPaths.lockClawFillPath,
+                              withAlpha(clawCol, isWorking ? "70" : "2c"),
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
                       )
-                      .children(
-                        staticPaths.lockClawPaths
-                          .map((cl) =>
-                            cl.notchPath
-                              ? globalThis.window
-                                  .paint_path(cl.notchPath, withAlpha(clawCol, isWorking ? "dc" : "6e"))
-                                  .absolute()
-                                  .inset_0()
-                              : null,
-                          )
-                          .filter(Boolean),
+                      .when(Boolean(staticPaths.lockClawStrokePath), (sub) =>
+                        sub.child(
+                          globalThis.window
+                            .paint_path(
+                              staticPaths.lockClawStrokePath,
+                              withAlpha(clawCol, isWorking ? "c8" : "50"),
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                      )
+                      .when(Boolean(staticPaths.lockClawNotchPath), (sub) =>
+                        sub.child(
+                          globalThis.window
+                            .paint_path(
+                              staticPaths.lockClawNotchPath,
+                              withAlpha(clawCol, isWorking ? "dc" : "60"),
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
                       )
                       // Ring 1: Interrupted ballistic compass bezel + inner lens ring
-                      .children(
-                        staticPaths.bezelArcPaths.map((p) =>
-                          globalThis.window.paint_path(p, "#ffffff2c").absolute().inset_0(),
+                      .when(Boolean(staticPaths.bezelArcPath), (sub) =>
+                        sub.child(
+                          globalThis.window
+                            .paint_path(staticPaths.bezelArcPath, "#ffffff23")
+                            .absolute()
+                            .inset_0(),
                         ),
                       )
                       .when(Boolean(staticPaths.innerLensPath), (sub) =>
                         sub.child(
                           globalThis.window
-                            .paint_path(staticPaths.innerLensPath, "#ffffff14")
+                            .paint_path(staticPaths.innerLensPath, "#ffffff10")
                             .absolute()
                             .inset_0(),
                         ),
                       )
-                      // Ring 2 sockets: 32 radial trapezoid armor power plates
-                      .children(
-                        staticPaths.segmentPaths
-                          .map((sp) =>
-                            sp.fillPath
-                              ? globalThis.window
-                                  .paint_path(sp.fillPath, sp.coarse ? "#191316e0" : "#13151be0")
-                                  .absolute()
-                                  .inset_0()
-                              : null,
-                          )
-                          .filter(Boolean),
+                      // Ring 2 sockets: 32 radial trapezoid armor power plates (batched into 2 paths)
+                      .when(Boolean(staticPaths.segmentSocketFillPath), (sub) =>
+                        sub.child(
+                          globalThis.window
+                            .paint_path(staticPaths.segmentSocketFillPath, "#14151ce0")
+                            .absolute()
+                            .inset_0(),
+                        ),
                       )
-                      .children(
-                        staticPaths.segmentPaths
-                          .map((sp) =>
-                            sp.strokePath
-                              ? globalThis.window
-                                  .paint_path(sp.strokePath, "#ffffff1a")
-                                  .absolute()
-                                  .inset_0()
-                              : null,
-                          )
-                          .filter(Boolean),
+                      .when(Boolean(staticPaths.segmentSocketStrokePath), (sub) =>
+                        sub.child(
+                          globalThis.window
+                            .paint_path(staticPaths.segmentSocketStrokePath, "#ffffff14")
+                            .absolute()
+                            .inset_0(),
+                        ),
                       )
-                      // Ring 2 lit armor segments
+                      // Ring 2 lit armor segments (grouped by exact fill color string)
                       .children(
-                        staticPaths.segmentPaths
-                          .map((sp, i) => {
-                            const seg = gyroGeo.segments[i];
-                            if (!sp.fillPath || !seg || !seg.lit || seg.fillRatio < 0.14) return null;
+                        (() => {
+                          const fullByColor = new Map();
+                          const partialEls = [];
+                          for (const seg of gyroGeo.segments) {
+                            if (!seg || !seg.lit || seg.fillRatio < 0.14) continue;
                             const segBg = isCompactActive
                               ? t.working
                               : seg.zone === "critical"
@@ -2625,61 +2712,91 @@ export function renderMonolithicFcsVisor({
                                 : seg.zone === "elevated"
                                   ? t.working
                                   : nominalBg;
-                            const op = seg.fillRatio >= 0.99 ? 1.0 : Math.max(0.4, seg.fillRatio);
-                            return globalThis.window
-                              .paint_path(sp.fillPath, segBg)
-                              .absolute()
-                              .inset_0()
-                              .when(op < 0.99, (p) => p.opacity(op));
-                          })
-                          .filter(Boolean),
+                            if (seg.fillRatio >= 0.99) {
+                              let arr = fullByColor.get(segBg);
+                              if (!arr) {
+                                arr = [];
+                                fullByColor.set(segBg, arr);
+                              }
+                              arr.push(seg.poly);
+                            } else {
+                              const p = buildPolygonFill(seg.poly);
+                              if (p) {
+                                partialEls.push(
+                                  globalThis.window
+                                    .paint_path(p, segBg)
+                                    .absolute()
+                                    .inset_0()
+                                    .opacity(Math.max(0.4, seg.fillRatio)),
+                                );
+                              }
+                            }
+                          }
+                          const els = [];
+                          for (const [color, polys] of fullByColor) {
+                            const batched = buildBatchedPolygonFill(polys);
+                            if (batched) {
+                              els.push(
+                                globalThis.window
+                                  .paint_path(batched, color)
+                                  .absolute()
+                                  .inset_0(),
+                              );
+                            }
+                          }
+                          return els.concat(partialEls);
+                        })(),
                       )
-                      // Ring 3 sockets: 12 concentric curved TO CMP depleting fuel plates
+                      // Ring 3 sockets: 12 concentric curved TO CMP depleting fuel plates (batched into 2 paths)
+                      .when(Boolean(staticPaths.fuelSocketFillPath), (sub) =>
+                        sub.child(
+                          globalThis.window
+                            .paint_path(staticPaths.fuelSocketFillPath, "#0d0f15e4")
+                            .absolute()
+                            .inset_0(),
+                        ),
+                      )
+                      .when(Boolean(staticPaths.fuelSocketStrokePath), (sub) =>
+                        sub.child(
+                          globalThis.window
+                            .paint_path(
+                              staticPaths.fuelSocketStrokePath,
+                              isOverGate ? withAlpha(alertCol, "2e") : "#ffffff11",
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                      )
+                      // Ring 3 lit & draining TO CMP fuel cells (grouped by exact color string)
                       .children(
-                        staticPaths.fuelSocketPaths
-                          .map((fs) =>
-                            fs.trackFillPath
-                              ? globalThis.window
-                                  .paint_path(fs.trackFillPath, "#0d0f15e4")
+                        (() => {
+                          const byColor = new Map();
+                          for (const fs of gyroGeo.fuelSegments) {
+                            if (!fs.full && !fs.partial) continue;
+                            const poly = fs.full ? fs.trackPoly : fs.fillPoly;
+                            if (!poly) continue;
+                            let arr = byColor.get(fuelColor);
+                            if (!arr) {
+                              arr = [];
+                              byColor.set(fuelColor, arr);
+                            }
+                            arr.push(poly);
+                          }
+                          const els = [];
+                          for (const [color, polys] of byColor) {
+                            const batched = buildBatchedPolygonFill(polys);
+                            if (batched) {
+                              els.push(
+                                globalThis.window
+                                  .paint_path(batched, color)
                                   .absolute()
                                   .inset_0()
-                              : null,
-                          )
-                          .filter(Boolean),
-                      )
-                      .children(
-                        staticPaths.fuelSocketPaths
-                          .map((fs) =>
-                            fs.trackStrokePath
-                              ? globalThis.window
-                                  .paint_path(
-                                    fs.trackStrokePath,
-                                    isOverGate ? withAlpha(alertCol, "38") : "#ffffff16",
-                                  )
-                                  .absolute()
-                                  .inset_0()
-                              : null,
-                          )
-                          .filter(Boolean),
-                      )
-                      // Ring 3 lit & draining TO CMP fuel cells
-                      .children(
-                        gyroGeo.fuelSegments
-                          .map((fs, i) => {
-                            if (!fs.full && !fs.partial) return null;
-                            const fillPath = fs.full
-                              ? staticPaths.fuelSocketPaths[i]?.trackFillPath
-                              : fs.fillPoly
-                                ? buildPolygonFill(fs.fillPoly)
-                                : null;
-                            if (!fillPath) return null;
-                            return globalThis.window
-                              .paint_path(fillPath, fuelColor)
-                              .absolute()
-                              .inset_0()
-                              .when(!hasPct, (p) => p.opacity(0.45));
-                          })
-                          .filter(Boolean),
+                                  .when(!hasPct, (p) => p.opacity(0.45)),
+                              );
+                            }
+                          }
+                          return els;
+                        })(),
                       )
                       .when(Boolean(staticPaths.splitGatePath), (sub) =>
                         sub.child(
@@ -2689,10 +2806,10 @@ export function renderMonolithicFcsVisor({
                             .inset_0(),
                         ),
                       )
-                      .children(
-                        staticPaths.minorTickPaths.map((p) =>
+                      .when(Boolean(staticPaths.minorTickPath), (sub) =>
+                        sub.child(
                           globalThis.window
-                            .paint_path(p, withAlpha(t.muted, "48"))
+                            .paint_path(staticPaths.minorTickPath, withAlpha(t.muted, "38"))
                             .absolute()
                             .inset_0(),
                         ),
@@ -2855,7 +2972,7 @@ export function renderMonolithicFcsVisor({
                       .w(coreHitR * 2)
                       .h(coreHitR * 2)
                       .child(
-                        wrapHoverLens({
+                        wrapLazyLens({
                           id: "deck-visor-lens-ctx",
                           anchor: "top_left",
                           trigger: div()
@@ -2863,7 +2980,7 @@ export function renderMonolithicFcsVisor({
                             .w_full()
                             .h_full()
                             .cursor_pointer(),
-                          content: ctxLens,
+                          buildContent: buildCtxLens,
                         }),
                       ),
                   ),
@@ -2901,7 +3018,7 @@ export function renderMonolithicFcsVisor({
                       period: isAlertWave ? 680 : 950,
                       easing: "ease-in-out",
                     }
-                  : standbyBreathSpec(motion, "chinLed");
+                  : null;
               const chinBudgetText =
                 fuelValText && fuelValText !== "—" ? String(fuelValText) : "READY";
               const showMicroBeat = motion.mode === "full" && motion.frames;
@@ -2990,7 +3107,7 @@ export function renderMonolithicFcsVisor({
               .bottom(0)
               .w(tapeW)
               .child(
-                wrapHoverLens({
+                wrapLazyLens({
                   id: "deck-visor-lens-tape-tx",
                   anchor: "top_left",
                   trigger: div()
@@ -3024,7 +3141,7 @@ export function renderMonolithicFcsVisor({
                         vernierCol: pal.steel,
                       }),
                     ),
-                  content: buildThrptLens(),
+                  buildContent: buildThrptLens,
                 }),
               ),
           )
@@ -3037,7 +3154,7 @@ export function renderMonolithicFcsVisor({
               .bottom(0)
               .w(tapeW)
               .child(
-                wrapHoverLens({
+                wrapLazyLens({
                   id: "deck-visor-lens-tape-cache",
                   anchor: "top_left",
                   trigger: div()
@@ -3063,7 +3180,7 @@ export function renderMonolithicFcsVisor({
                         vernierCol: pal.cool,
                       }),
                     ),
-                  content: buildCacheLens(),
+                  buildContent: buildCacheLens,
                 }),
               ),
           ),
@@ -3090,7 +3207,7 @@ export function renderMonolithicFcsVisor({
                   .min_w(0)
                   .h_full()
                   .child(
-                    wrapHoverLens({
+                    wrapLazyLens({
                       id: "deck-visor-lens-tx",
                       anchor: "top_left",
                       trigger: v_flex()
@@ -3160,7 +3277,7 @@ export function renderMonolithicFcsVisor({
                               }),
                             ),
                         ),
-                      content: buildThrptLens(),
+                      buildContent: buildThrptLens,
                     }),
                   ),
               )
@@ -3194,7 +3311,7 @@ export function renderMonolithicFcsVisor({
                                 : latestPhaseLabel === "COMPACTING"
                                   ? t.warning || t.ansi3 || t.working
                                   : "#5e6573";
-                      return wrapHoverLens({
+                      return wrapLazyLens({
                         id: "deck-visor-lens-phase",
                         anchor: "top_left",
                         trigger: v_flex()
@@ -3258,7 +3375,7 @@ export function renderMonolithicFcsVisor({
                                 }),
                               ),
                           ),
-                        content: phaseLens,
+                        buildContent: buildPhaseLens,
                       });
                     })(),
                   ),
@@ -3324,61 +3441,11 @@ export function renderMonolithicFcsVisor({
                 }
               }
 
-              const fmtDutyPct = (ms) =>
-                totalMs > 0 ? `${Math.round((ms / totalMs) * 100)}%` : "0%";
-              const dutyLens = renderOpticalLensShell({
-                width: 264,
-                accentCol: isWorking ? t.working : pal.cool,
-                eyebrow: "TELEMETRY // DUTY CYCLE",
-                title: hasDutyData ? formatCompactDuration(totalMs) : "STANDBY",
-                badge: isWorking ? "LIVE" : "IDLE",
-                t,
-                pal,
-                body: [
-                  h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .text_size(9)
-                    .child(
-                      div()
-                        .text_color(t.accent)
-                        .font_bold()
-                        .child(`THINK ${fmtDutyPct(thinkSeg.ms)}`),
-                    )
-                    .child(div().text_color(pal.ink).child(formatDutyDuration(thinkSeg.ms))),
-                  h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .text_size(9)
-                    .child(
-                      div()
-                        .text_color(pal.cool || t.ansi6)
-                        .font_bold()
-                        .child(`TOOL ${fmtDutyPct(toolSeg.ms)}`),
-                    )
-                    .child(div().text_color(pal.ink).child(formatDutyDuration(toolSeg.ms))),
-                  h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .text_size(9)
-                    .child(
-                      div()
-                        .text_color(t.ansi3 || t.working)
-                        .font_bold()
-                        .child(`STREAM ${fmtDutyPct(streamSeg.ms)}`),
-                    )
-                    .child(div().text_color(pal.ink).child(formatDutyDuration(streamSeg.ms))),
-                ],
-              });
-
               return div()
                 .w_full()
                 .mt(6)
                 .child(
-                  wrapHoverLens({
+                  wrapLazyLens({
                     id: "deck-duty-matrix-lens",
                     anchor: "top_left",
                     openDelay: 120,
@@ -3386,7 +3453,7 @@ export function renderMonolithicFcsVisor({
                     trigger: h_flex()
                       .id("deck-duty-cycle-matrix")
                       .w_full()
-                      .h(8)
+                      .h(7)
                       .px(4)
                       .items_center()
                       .gap(1.5)
@@ -3396,9 +3463,59 @@ export function renderMonolithicFcsVisor({
                       .cursor_pointer()
                       .hover((h) => h.border_color("#ffffff26"))
                       .children(
-                        cellCols.map((col) => div().flex_1().h(4).bg(col)),
+                        cellCols.map((col) => div().flex_1().h(3).bg(col)),
                       ),
-                    content: dutyLens,
+                    buildContent: () => {
+                      const fmtDutyPct = (ms) =>
+                        totalMs > 0 ? `${Math.round((ms / totalMs) * 100)}%` : "0%";
+                      return renderOpticalLensShell({
+                        width: 264,
+                        accentCol: isWorking ? t.working : pal.cool,
+                        eyebrow: "TELEMETRY // DUTY CYCLE",
+                        title: hasDutyData ? formatCompactDuration(totalMs) : "STANDBY",
+                        badge: isWorking ? "LIVE" : "IDLE",
+                        t,
+                        pal,
+                        body: [
+                          h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .text_size(9)
+                            .child(
+                              div()
+                                .text_color(t.accent)
+                                .font_bold()
+                                .child(`THINK ${fmtDutyPct(thinkSeg.ms)}`),
+                            )
+                            .child(div().text_color(pal.ink).child(formatDutyDuration(thinkSeg.ms))),
+                          h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .text_size(9)
+                            .child(
+                              div()
+                                .text_color(pal.cool || t.ansi6)
+                                .font_bold()
+                                .child(`TOOL ${fmtDutyPct(toolSeg.ms)}`),
+                            )
+                            .child(div().text_color(pal.ink).child(formatDutyDuration(toolSeg.ms))),
+                          h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .text_size(9)
+                            .child(
+                              div()
+                                .text_color(t.ansi3 || t.working)
+                                .font_bold()
+                                .child(`STREAM ${fmtDutyPct(streamSeg.ms)}`),
+                            )
+                            .child(div().text_color(pal.ink).child(formatDutyDuration(streamSeg.ms))),
+                        ],
+                      });
+                    },
                   }),
                 );
             })(),
@@ -3408,7 +3525,7 @@ export function renderMonolithicFcsVisor({
             h_flex()
               .w_full()
               .h(tier3H)
-              .mt(8)
+              .mt(10)
               .bg("#06080d")
               .border_1()
               .border_color("#ffffff12")
@@ -3419,7 +3536,7 @@ export function renderMonolithicFcsVisor({
                   .min_w(0)
                   .h_full()
                   .child(
-                    wrapHoverLens({
+                    wrapLazyLens({
                       id: "deck-visor-lens-burn",
                       anchor: "top_left",
                       trigger: v_flex()
@@ -3489,7 +3606,7 @@ export function renderMonolithicFcsVisor({
                             .text_color(withAlpha(t.accent, resolvedCostNum > 0 ? "bb" : "44"))
                             .child("◢"),
                         ),
-                      content: burnLens,
+                      buildContent: buildBurnLens,
                     }),
                   ),
               )
@@ -3502,7 +3619,7 @@ export function renderMonolithicFcsVisor({
                   .border_l(1)
                   .border_color("#ffffff10")
                   .child(
-                    wrapHoverLens({
+                    wrapLazyLens({
                       id: "deck-visor-lens-cache",
                       anchor: "top_left",
                       trigger: v_flex()
@@ -3558,7 +3675,7 @@ export function renderMonolithicFcsVisor({
                                 .child(ttftBareText),
                             ),
                         ),
-                      content: buildCacheLens(),
+                      buildContent: buildCacheLens,
                     }),
                   ),
               )
@@ -3571,7 +3688,7 @@ export function renderMonolithicFcsVisor({
                   .border_l(1)
                   .border_color("#ffffff10")
                   .child(
-                    wrapHoverLens({
+                    wrapLazyLens({
                       id: "deck-visor-lens-tools",
                       anchor: "top_left",
                       trigger: v_flex()
@@ -3644,7 +3761,7 @@ export function renderMonolithicFcsVisor({
                               ),
                             ),
                         ),
-                      content: toolLens,
+                      buildContent: buildToolLens,
                     }),
                   ),
               )
@@ -3657,7 +3774,7 @@ export function renderMonolithicFcsVisor({
                   .border_l(1)
                   .border_color("#ffffff10")
                   .child(
-                    wrapHoverLens({
+                    wrapLazyLens({
                       id: "deck-visor-lens-turn",
                       anchor: "top_left",
                       trigger: v_flex()
@@ -3713,7 +3830,7 @@ export function renderMonolithicFcsVisor({
                               el.child(div().size(3.5).flex_none().rounded_full().bg(t.ansi3)),
                             ),
                         ),
-                      content: turnLens,
+                      buildContent: buildTurnLens,
                     }),
                   ),
               ),

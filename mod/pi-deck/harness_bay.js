@@ -113,6 +113,48 @@ function renderMetricPill(label, col, bgCol = "#0c0f15") {
 }
 
 /**
+ * Lazy-on-hover wrapper around `wrapHoverLens` so optical lens trees are
+ * only built when their trigger is hovered (`deck._hoveredHarnessLens === id`).
+ */
+function wrapLazyHarnessLens(
+  deck,
+  {
+    id,
+    trigger,
+    buildContent,
+    anchor = "top_left",
+    openDelay = 120,
+    closeDelay = 220,
+    wrapTrigger = false,
+  },
+) {
+  const hovered = !deck || deck._hoveredHarnessLens === id;
+  let wiredTrigger = trigger;
+  if (deck && trigger) {
+    const onHover = (isHovered, cx) => {
+      if (deck.closed) return;
+      const prev = deck._hoveredHarnessLens;
+      const next = isHovered ? id : prev === id ? null : prev;
+      if (next !== prev) {
+        deck._hoveredHarnessLens = next;
+        cx.notify();
+      }
+    };
+    wiredTrigger = wrapTrigger
+      ? div().id(`${id}-hit`).w_full().on_hover(onHover).child(trigger)
+      : trigger.on_hover(onHover);
+  }
+  return wrapHoverLens({
+    id,
+    anchor,
+    openDelay,
+    closeDelay,
+    trigger: wiredTrigger,
+    content: hovered ? buildContent() : div(),
+  });
+}
+
+/**
  * Unified Floating Worker Optical Lens (replaces native tooltips & LOCK // strip).
  */
 function renderWorkerOpticalLens({
@@ -401,56 +443,57 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
     if (isObj && roleItem.writable) hintParts.push("RW");
     if (isObj && roleItem.permission) hintParts.push(String(roleItem.permission));
 
-    const roleLens = renderOpticalLensShell({
-      width: 260,
-      accentCol: activeCol,
-      eyebrow: "ROLE // DISPATCH",
-      title: String(roleId).toUpperCase(),
-      badge: isBlocked
-        ? `!${stats.blocked} BLK`
-        : hasLive
-          ? `${stats.live} LIVE`
-          : "READY",
-      t,
-      pal,
-      body: [
-        h_flex()
-          .w_full()
-          .gap(4)
-          .flex_wrap()
-          .child(renderMetricPill(`LIVE ${stats.live}`, hasLive ? activeCol : "#767e8c"))
-          .child(renderMetricPill(`DONE ${stats.settled}`, stats.settled > 0 ? pal.cool : "#767e8c"))
-          .when(stats.blocked > 0, (el) =>
-            el.child(renderMetricPill(`BLK ${stats.blocked}`, t.blocked)),
-          ),
-        hintParts.length > 0
-          ? div()
-              .font_family(monoFont())
-              .text_size(8.5)
-              .text_color("#9ea4b0")
-              .child(hintParts.join(" · "))
-          : null,
-        isObj && roleItem.description
-          ? div()
-              .text_size(8.5)
-              .line_height(1.25)
-              .text_color("#7d8592")
-              .child(clampText(roleItem.description, 160))
-          : null,
-      ],
-      footer: renderLensActionButton({
-        id: `deck-role-lens-btn-${roleId}`,
-        label: "DISPATCH ▸",
-        accentCol: roleCol,
-        primary: true,
-        onClick: (_e, cx) => {
-          deck.openRoleDispatchModal(roleId, deck.targetId);
-          cx?.notify();
-        },
+    const buildRoleLens = () =>
+      renderOpticalLensShell({
+        width: 260,
+        accentCol: activeCol,
+        eyebrow: "ROLE // DISPATCH",
+        title: String(roleId).toUpperCase(),
+        badge: isBlocked
+          ? `!${stats.blocked} BLK`
+          : hasLive
+            ? `${stats.live} LIVE`
+            : "READY",
         t,
         pal,
-      }),
-    });
+        body: [
+          h_flex()
+            .w_full()
+            .gap(4)
+            .flex_wrap()
+            .child(renderMetricPill(`LIVE ${stats.live}`, hasLive ? activeCol : "#767e8c"))
+            .child(renderMetricPill(`DONE ${stats.settled}`, stats.settled > 0 ? pal.cool : "#767e8c"))
+            .when(stats.blocked > 0, (el) =>
+              el.child(renderMetricPill(`BLK ${stats.blocked}`, t.blocked)),
+            ),
+          hintParts.length > 0
+            ? div()
+                .font_family(monoFont())
+                .text_size(8.5)
+                .text_color("#9ea4b0")
+                .child(hintParts.join(" · "))
+            : null,
+          isObj && roleItem.description
+            ? div()
+                .text_size(8.5)
+                .line_height(1.25)
+                .text_color("#7d8592")
+                .child(clampText(roleItem.description, 160))
+            : null,
+        ],
+        footer: renderLensActionButton({
+          id: `deck-role-lens-btn-${roleId}`,
+          label: "DISPATCH ▸",
+          accentCol: roleCol,
+          primary: true,
+          onClick: (_e, cx) => {
+            deck.openRoleDispatchModal(roleId, deck.targetId);
+            cx?.notify();
+          },
+          t,
+          pal,
+        }),
+      });
 
     const pod = v_flex()
       .id(`deck-role-bay-${roleId}`)
@@ -615,11 +658,12 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
       .flex_1()
       .min_w(0)
       .child(
-        wrapHoverLens({
+        wrapLazyHarnessLens(deck, {
           id: `deck-role-lens-${roleId}`,
           anchor: "top_left",
           trigger: pod,
-          content: roleLens,
+          wrapTrigger: true,
+          buildContent: buildRoleLens,
         }),
       );
   };
@@ -769,15 +813,16 @@ function renderLiveArmorKeycap({
         ? pal.steel
         : t.working;
 
-  const lens = renderWorkerOpticalLens({
-    deck,
-    w,
-    allWorkers,
-    mainTouched,
-    now,
-    t,
-    pal,
-  });
+  const buildLens = () =>
+    renderWorkerOpticalLens({
+      deck,
+      w,
+      allWorkers,
+      mainTouched,
+      now,
+      t,
+      pal,
+    });
 
   const pod = h_flex()
     .id(`deck-worker-${key}`)
@@ -899,11 +944,11 @@ function renderLiveArmorKeycap({
     .flex_1()
     .min_w(0)
     .child(
-      wrapHoverLens({
+      wrapLazyHarnessLens(deck, {
         id: `deck-live-lens-${key}`,
         anchor: "top_left",
         trigger: pod,
-        content: lens,
+        buildContent: buildLens,
       }),
     );
 }
@@ -1002,15 +1047,16 @@ function renderMagazineBlock({
         ? "#ffffff22"
         : "#ffffff18";
 
-  const lens = renderWorkerOpticalLens({
-    deck,
-    w,
-    allWorkers,
-    mainTouched,
-    now,
-    t,
-    pal,
-  });
+  const buildLens = () =>
+    renderWorkerOpticalLens({
+      deck,
+      w,
+      allWorkers,
+      mainTouched,
+      now,
+      t,
+      pal,
+    });
 
   const block = div()
     .id(`deck-settled-${key}`)
@@ -1083,11 +1129,11 @@ function renderMagazineBlock({
       ),
     );
 
-  return wrapHoverLens({
+  return wrapLazyHarnessLens(deck, {
     id: `deck-mag-lens-${key}`,
     anchor: "top_left",
     trigger: block,
-    content: lens,
+    buildContent: buildLens,
   });
 }
 
@@ -1291,6 +1337,7 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
             .right(32)
             .overflow_hidden()
             .on_size_change((sz, cx) => {
+              if (deck.closed) return;
               const w = toLayoutPx(sz.width);
               if (Math.abs((deck.seqTrackWidth ?? 0) - w) >= 4) {
                 deck.seqTrackWidth = w;
@@ -1505,19 +1552,21 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
               );
 
             if (!workerObj) return rowEl;
-            return wrapHoverLens({
+            return wrapLazyHarnessLens(deck, {
               id: `deck-seq-lens-${laneKey}`,
               anchor: "top_left",
               trigger: rowEl,
-              content: renderWorkerOpticalLens({
-                deck,
-                w: workerObj,
-                allWorkers: workers,
-                mainTouched: deck.currentTelemetry()?.touched ?? null,
-                now,
-                t,
-                pal,
-              }),
+              wrapTrigger: true,
+              buildContent: () =>
+                renderWorkerOpticalLens({
+                  deck,
+                  w: workerObj,
+                  allWorkers: workers,
+                  mainTouched: deck.currentTelemetry()?.touched ?? null,
+                  now,
+                  t,
+                  pal,
+                }),
             });
           }),
         ),
@@ -1646,7 +1695,7 @@ export function renderHarnessOpticalBay({
 
   // Compact icon keycaps on right end of magazine row
   const seqToggleKey = canShowSeq
-    ? wrapHoverLens({
+    ? wrapLazyHarnessLens(deck, {
         id: "deck-seq-toggle-lens",
         anchor: "top_left",
         trigger: renderKeycap({
@@ -1672,25 +1721,26 @@ export function renderHarnessOpticalBay({
             .text_color(viewMode === "seq" ? pal.inkOnPlate : "#9ea4b0")
             .child("◫"),
         }),
-        content: renderOpticalLensShell({
-          width: 220,
-          accentCol: chamberAccent,
-          eyebrow: "VIEW // SEQUENCER",
-          title: viewMode === "seq" ? "CHRONO SEQ ACTIVE" : "TOGGLE CHRONO SEQ",
-          badge: `${workers.length} RUNS`,
-          t,
-          pal,
-          body: div()
-            .text_size(8.5)
-            .line_height(1.25)
-            .text_color("#9ea4b0")
-            .child("Switch between compact dock view and parallel timeline lanes."),
-        }),
+        buildContent: () =>
+          renderOpticalLensShell({
+            width: 220,
+            accentCol: chamberAccent,
+            eyebrow: "VIEW // SEQUENCER",
+            title: viewMode === "seq" ? "CHRONO SEQ ACTIVE" : "TOGGLE CHRONO SEQ",
+            badge: `${workers.length} RUNS`,
+            t,
+            pal,
+            body: div()
+              .text_size(8.5)
+              .line_height(1.25)
+              .text_color("#9ea4b0")
+              .child("Switch between compact dock view and parallel timeline lanes."),
+          }),
       })
     : null;
 
   const purgeKey = cleanableAddrs.length > 0
-    ? wrapHoverLens({
+    ? wrapLazyHarnessLens(deck, {
         id: "deck-purge-lens",
         anchor: "top_left",
         trigger: renderKeycap({
@@ -1712,33 +1762,34 @@ export function renderHarnessOpticalBay({
             .text_color(t.ansi1)
             .child(deck.cleaningWorkers ? "…" : "✕"),
         }),
-        content: renderOpticalLensShell({
-          width: 240,
-          accentCol: t.ansi1,
-          eyebrow: "CLEANUP // PANES",
-          title: `PURGE ${cleanableAddrs.length} SETTLED`,
-          badge: "RO",
-          t,
-          pal,
-          body: div()
-            .text_size(8.5)
-            .line_height(1.25)
-            .text_color("#9ea4b0")
-            .child(`Close ${cleanableAddrs.length} settled read-only worker pane(s).`),
-          footer: renderLensActionButton({
-            id: "deck-lens-btn-purge",
-            label: "PURGE",
-            danger: true,
-            onClick: (_ev, cx) => deck.cleanSettledWorkers(cleanableAddrs, cx),
+        buildContent: () =>
+          renderOpticalLensShell({
+            width: 240,
+            accentCol: t.ansi1,
+            eyebrow: "CLEANUP // PANES",
+            title: `PURGE ${cleanableAddrs.length} SETTLED`,
+            badge: "RO",
             t,
             pal,
+            body: div()
+              .text_size(8.5)
+              .line_height(1.25)
+              .text_color("#9ea4b0")
+              .child(`Close ${cleanableAddrs.length} settled read-only worker pane(s).`),
+            footer: renderLensActionButton({
+              id: "deck-lens-btn-purge",
+              label: "PURGE",
+              danger: true,
+              onClick: (_ev, cx) => deck.cleanSettledWorkers(cleanableAddrs, cx),
+              t,
+              pal,
+            }),
           }),
-        }),
       })
     : null;
 
   const abortSwarmKey = hasLiveInproc
-    ? wrapHoverLens({
+    ? wrapLazyHarnessLens(deck, {
         id: "deck-abort-swarm-lens",
         anchor: "top_left",
         trigger: renderKeycap({
@@ -1760,28 +1811,29 @@ export function renderHarnessOpticalBay({
             .text_color(t.ansi1)
             .child("◼"),
         }),
-        content: renderOpticalLensShell({
-          width: 230,
-          accentCol: t.ansi1,
-          eyebrow: "SWARM // CONTROL",
-          title: "ABORT INPROC SWARM",
-          badge: `${swarmSummary.inprocCount} LIVE`,
-          t,
-          pal,
-          body: div()
-            .text_size(8.5)
-            .line_height(1.25)
-            .text_color("#9ea4b0")
-            .child("Send soft-abort (abort_turn) to active inproc workers."),
-          footer: renderLensActionButton({
-            id: "deck-lens-btn-abort-swarm",
-            label: "ABORT ◼",
-            danger: true,
-            onClick: (_e, cx) => deck.abortMainTurn(cx),
+        buildContent: () =>
+          renderOpticalLensShell({
+            width: 230,
+            accentCol: t.ansi1,
+            eyebrow: "SWARM // CONTROL",
+            title: "ABORT INPROC SWARM",
+            badge: `${swarmSummary.inprocCount} LIVE`,
             t,
             pal,
+            body: div()
+              .text_size(8.5)
+              .line_height(1.25)
+              .text_color("#9ea4b0")
+              .child("Send soft-abort (abort_turn) to active inproc workers."),
+            footer: renderLensActionButton({
+              id: "deck-lens-btn-abort-swarm",
+              label: "ABORT ◼",
+              danger: true,
+              onClick: (_e, cx) => deck.abortMainTurn(cx),
+              t,
+              pal,
+            }),
           }),
-        }),
       })
     : null;
 

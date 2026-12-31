@@ -263,6 +263,24 @@ export function buildStrokePath(points, strokeW, closed = false, dashArray = nul
   return lruSet(_pathCache, key, pb.build());
 }
 
+export function buildBatchedStrokePath(polylines, strokeW, closed = false) {
+  if (!Array.isArray(polylines) || polylines.length === 0) return null;
+  const valid = polylines.filter((pts) => Array.isArray(pts) && pts.length >= 2);
+  if (valid.length === 0) return null;
+  const key = `bs|${strokeW}|${closed ? 1 : 0}|${valid.map((pts) => pts.map((p) => `${p[0]},${p[1]}`).join(";")).join("|")}`;
+  const hit = lruGet(_pathCache, key);
+  if (hit !== undefined) return hit;
+  let pb = PathBuilder.stroke(strokeW);
+  for (const pts of valid) {
+    pb = pb.move_to(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      pb = pb.line_to(pts[i][0], pts[i][1]);
+    }
+    if (closed) pb = pb.close();
+  }
+  return lruSet(_pathCache, key, pb.build());
+}
+
 export function buildChamferVertices(cutX = 4, cutY = 12, insetX = 0, insetY = 0) {
   const cx = Math.max(0, Math.min(45, cutX));
   const cy = Math.max(0, Math.min(45, cutY));
@@ -623,42 +641,42 @@ export function renderCarbonCockpitFrame({
 
   // Layer 4: CNC Machined Anodized Metal Bezel
   const polyStroke = buildStrokePath(verts, 1.2, true);
-  const topInnerGroove = buildStrokePath(
-    [
-      [`${(ix + 0.35).toFixed(2)}%`, `${(iy + 0.55).toFixed(2)}%`],
-      [`${Math.max(ix + 0.35, 100 - ix - cutX - 0.15).toFixed(2)}%`, `${(iy + 0.55).toFixed(2)}%`],
-    ],
-    1.0,
-    false,
-  );
-  const topCatchBevel = buildStrokePath([verts[0], verts[1]], 0.9, false);
-  const topCatchBevelBg = Background?.linear_gradient
-    ? getCachedLinearGradient(90, "#ffffff16", "#ffffff04", "oklab")
-    : "#ffffff16";
-  const bottomRim = buildStrokePath([verts[3], verts[4]], 0.8, false);
-  const bevelTopRight = accentCol ? buildStrokePath([verts[1], verts[2]], 1.5, false) : null;
   // RG Gundam armor panel line along right inner margin (45° dogleg seam)
   const panelTopY = Math.max(10, Math.min(20, iy + cutY + 7.5));
-  const panelGroove = buildStrokePath(
+  const darkGrooves = buildBatchedStrokePath(
     [
-      ["97.60%", `${panelTopY.toFixed(2)}%`],
-      ["97.60%", "50.00%"],
-      ["96.40%", "53.00%"],
-      ["96.40%", "84.00%"],
+      [
+        [`${(ix + 0.35).toFixed(2)}%`, `${(iy + 0.55).toFixed(2)}%`],
+        [`${Math.max(ix + 0.35, 100 - ix - cutX - 0.15).toFixed(2)}%`, `${(iy + 0.55).toFixed(2)}%`],
+      ],
+      [
+        ["97.60%", `${panelTopY.toFixed(2)}%`],
+        ["97.60%", "50.00%"],
+        ["96.40%", "53.00%"],
+        ["96.40%", "84.00%"],
+      ],
     ],
-    1.2,
+    1.1,
     false,
   );
-  const panelCatchlight = buildStrokePath(
+  const topCatchBevel = buildStrokePath([verts[0], verts[1]], 1.0, false);
+  const topCatchBevelBg = Background?.linear_gradient
+    ? getCachedLinearGradient(90, "#ffffff20", "#ffffff05", "oklab")
+    : "#ffffff20";
+  const highlightStrokes = buildBatchedStrokePath(
     [
-      ["97.95%", `${panelTopY.toFixed(2)}%`],
-      ["97.95%", "50.00%"],
-      ["96.75%", "53.00%"],
-      ["96.75%", "84.00%"],
+      [verts[3], verts[4]],
+      [
+        ["97.95%", `${panelTopY.toFixed(2)}%`],
+        ["97.95%", "50.00%"],
+        ["96.75%", "53.00%"],
+        ["96.75%", "84.00%"],
+      ],
     ],
-    0.7,
+    0.75,
     false,
   );
+  const bevelTopRight = accentCol ? buildStrokePath([verts[1], verts[2]], 1.6, false) : null;
   // Upper-right RG shoulder-armor companion decal stripe + micro inner accent tick
   const chamferX1 = 100 - ix - cutX;
   const chamferY1 = iy;
@@ -744,20 +762,14 @@ export function renderCarbonCockpitFrame({
     .when(Boolean(polyStroke), (el) =>
       el.child(globalThis.window.paint_path(polyStroke, borderCol).absolute().inset_0()),
     )
-    .when(Boolean(topInnerGroove), (el) =>
-      el.child(globalThis.window.paint_path(topInnerGroove, "#000000cc").absolute().inset_0()),
+    .when(Boolean(darkGrooves), (el) =>
+      el.child(globalThis.window.paint_path(darkGrooves, "#000000cc").absolute().inset_0()),
     )
     .when(Boolean(topCatchBevel), (el) =>
       el.child(globalThis.window.paint_path(topCatchBevel, topCatchBevelBg).absolute().inset_0()),
     )
-    .when(Boolean(bottomRim), (el) =>
-      el.child(globalThis.window.paint_path(bottomRim, "#ffffff0c").absolute().inset_0()),
-    )
-    .when(Boolean(panelGroove), (el) =>
-      el.child(globalThis.window.paint_path(panelGroove, "#000000cc").absolute().inset_0()),
-    )
-    .when(Boolean(panelCatchlight), (el) =>
-      el.child(globalThis.window.paint_path(panelCatchlight, "#ffffff12").absolute().inset_0()),
+    .when(Boolean(highlightStrokes), (el) =>
+      el.child(globalThis.window.paint_path(highlightStrokes, "#ffffff12").absolute().inset_0()),
     )
     .when(Boolean(companionStripe), (el) =>
       el.child(globalThis.window.paint_path(companionStripe, withAlpha("#ffffff", "2e")).absolute().inset_0()),
@@ -795,6 +807,358 @@ export function renderCarbonCockpitFrame({
 export const renderGlassCockpitFrame = renderCarbonCockpitFrame;
 
 /**
+ * Cohesive mecha armor panel frames for Bays 02 ("harness"), 03 ("neural"),
+ * and 04 ("workspace"), matching the 4-layer material vocabulary, opacity
+ * discipline, and CNC bezel quality of Bay 01's `renderCarbonCockpitFrame`.
+ */
+export function renderBayArmorFrame({
+  variant = "harness",
+  cutX,
+  cutY,
+  fillFrom,
+  fillTo,
+  borderCol,
+  accentCol = null,
+  leftRailCol = null,
+  leftRailPulse = false,
+  active = false,
+} = {}) {
+  const mode = variant === "neural" || variant === "workspace" ? variant : "harness";
+
+  const defaults =
+    mode === "neural"
+      ? { cutX: 3.4, cutY: 9.0, fillFrom: "#10141a", fillTo: "#07090e", gradAngle: 155, strokeW: 1.1 }
+      : mode === "workspace"
+        ? { cutX: 3.8, cutY: 5.2, fillFrom: "#121318", fillTo: "#06070b", gradAngle: 170, strokeW: 1.15 }
+        : { cutX: 3.8, cutY: 6.2, fillFrom: "#13151a", fillTo: "#08090d", gradAngle: 165, strokeW: 1.15 };
+
+  const resolvedCutX = Number.isFinite(cutX) ? cutX : defaults.cutX;
+  const resolvedCutY = Number.isFinite(cutY) ? cutY : defaults.cutY;
+  const resolvedFillFrom = fillFrom || defaults.fillFrom;
+  const resolvedFillTo = fillTo === undefined ? defaults.fillTo : fillTo;
+  const resolvedBorderCol = borderCol || "#ffffff1c";
+
+  if (!globalThis.window?.paint_path) {
+    return div()
+      .absolute()
+      .inset_0()
+      .bg(resolvedFillFrom)
+      .border_1()
+      .border_color(resolvedBorderCol);
+  }
+
+  const ix = 0.25;
+  const iy = 0.35;
+  const pctPt = (x, y) => [`${x.toFixed(2)}%`, `${y.toFixed(2)}%`];
+  const xLeft = ix;
+  const xRight = 100 - ix;
+  const yTop = iy;
+  const yBottom = 100 - iy;
+
+  const verts = buildChamferVertices(resolvedCutX, resolvedCutY, ix, iy);
+  const polyFill = buildPolygonFill(verts);
+
+  // Layer 1: Matte Composite Base Gradient
+  let fillBg = resolvedFillFrom;
+  if (resolvedFillTo && Background?.linear_gradient) {
+    fillBg = getCachedLinearGradient(defaults.gradAngle, resolvedFillFrom, resolvedFillTo, "oklab");
+  }
+
+  // Layer 2: Variant-Specific Surface Texture Stack
+  const textureBgs = [];
+  if (polyFill) {
+    if (mode === "harness") {
+      if (Background?.checkerboard) textureBgs.push(getCachedCheckerboard("#00000046", 4));
+      if (Background?.pattern_slash) {
+        textureBgs.push(getCachedPatternSlash("#ffffff0a", 1.2, 8));
+        textureBgs.push(getCachedPatternSlash("#0000002e", 1.0, 4));
+      }
+    } else if (mode === "neural") {
+      if (Background?.checkerboard) textureBgs.push(getCachedCheckerboard("#ffffff07", 2));
+      if (Background?.pattern_slash) textureBgs.push(getCachedPatternSlash("#0000002c", 1.0, 5));
+    } else {
+      if (Background?.pattern_slash) {
+        textureBgs.push(getCachedPatternSlash("#ffffff09", 2.0, 11));
+        textureBgs.push(getCachedPatternSlash("#00000036", 1.4, 11));
+      }
+      if (Background?.checkerboard) textureBgs.push(getCachedCheckerboard("#00000028", 5));
+    }
+  }
+
+  // Layer 2.5: Variant-Specific Paint / Livery Decals
+  const liveryLayers = [];
+  if (mode === "harness") {
+    // Upper-right stepped horizontal-to-diagonal ordnance wedge
+    const wedge = buildPolygonFill([
+      pctPt(64.0, yTop),
+      verts[1],
+      verts[2],
+      pctPt(xRight, 26.0),
+      pctPt(77.0, 26.0),
+      pctPt(64.0, 12.0),
+    ]);
+    const wedgeBg = accentCol ? withAlpha(accentCol, active ? "1c" : "0c") : "#ffffff0a";
+    const wedgeEdge = buildStrokePath(
+      [pctPt(64.0, yTop), pctPt(64.0, 12.0), pctPt(77.0, 26.0), pctPt(xRight, 26.0)],
+      1.4,
+      false,
+    );
+    const wedgeEdgeCol = accentCol ? withAlpha(accentCol, active ? "68" : "34") : "#ffffff1c";
+    const wedgeCompanion = buildStrokePath(
+      [pctPt(62.8, yTop), pctPt(62.8, 12.8), pctPt(76.2, 27.6), pctPt(xRight, 27.6)],
+      0.85,
+      false,
+    );
+    // Lower-left angled counter-chevron corner block
+    const counter = buildPolygonFill([
+      pctPt(xLeft, 76.0),
+      pctPt(19.0, 76.0),
+      pctPt(28.0, yBottom),
+      verts[4],
+      verts[5],
+    ]);
+    const counterBg = accentCol ? withAlpha(accentCol, active ? "18" : "09") : "#ffffff08";
+    const counterEdge = buildStrokePath(
+      [pctPt(xLeft, 76.0), pctPt(19.0, 76.0), pctPt(28.0, yBottom)],
+      1.1,
+      false,
+    );
+    const counterEdgeCol = accentCol ? withAlpha(accentCol, active ? "5c" : "2a") : "#ffffff18";
+
+    if (wedge) liveryLayers.push([wedge, wedgeBg]);
+    if (wedgeEdge) liveryLayers.push([wedgeEdge, wedgeEdgeCol]);
+    if (wedgeCompanion) liveryLayers.push([wedgeCompanion, "#ffffff0b"]);
+    if (counter) liveryLayers.push([counter, counterBg]);
+    if (counterEdge) liveryLayers.push([counterEdge, counterEdgeCol]);
+  } else if (mode === "neural") {
+    // Right-side stepped trapezoidal optical data-bus collar
+    const collar = buildPolygonFill([
+      pctPt(74.0, yTop),
+      verts[1],
+      verts[2],
+      verts[3],
+      pctPt(64.0, yBottom),
+      pctPt(64.0, 72.0),
+      pctPt(74.0, 52.0),
+    ]);
+    const collarBg = accentCol ? withAlpha(accentCol, active ? "1a" : "0a") : "#7d9c910c";
+    // Dual stepped optical telemetry traces
+    const trace1 = buildStrokePath(
+      [pctPt(58.0, 22.0), pctPt(72.0, 22.0), pctPt(78.0, 38.0), pctPt(xRight - 1.0, 38.0)],
+      1.3,
+      false,
+    );
+    const trace1Col = accentCol ? withAlpha(accentCol, active ? "60" : "2c") : "#7d9c9132";
+    const trace2 = buildStrokePath(
+      [pctPt(60.0, 27.5), pctPt(70.5, 27.5), pctPt(76.5, 43.5), pctPt(xRight - 1.0, 43.5)],
+      0.8,
+      false,
+    );
+    // Left-edge notched vertical cartridge index band
+    const indexBand = buildPolygonFill([
+      pctPt(xLeft, 16.0),
+      pctPt(3.2, 22.0),
+      pctPt(3.2, 66.0),
+      pctPt(xLeft, 72.0),
+    ]);
+    const indexBandBg = accentCol ? withAlpha(accentCol, active ? "1c" : "0a") : "#7d9c910c";
+
+    if (collar) liveryLayers.push([collar, collarBg]);
+    if (trace1) liveryLayers.push([trace1, trace1Col]);
+    if (trace2) liveryLayers.push([trace2, "#ffffff14"]);
+    if (indexBand) liveryLayers.push([indexBand, indexBandBg]);
+  } else {
+    // Lower-left to bottom-center angled cargo hull fascia
+    const fascia = buildPolygonFill([
+      pctPt(xLeft, 74.0),
+      pctPt(24.0, 74.0),
+      pctPt(52.0, yBottom),
+      verts[4],
+      verts[5],
+    ]);
+    const fasciaBg = accentCol ? withAlpha(accentCol, active ? "1a" : "0a") : "#d8d2c60c";
+    const fasciaEdge = buildStrokePath(
+      [pctPt(xLeft, 74.0), pctPt(24.0, 74.0), pctPt(52.0, yBottom)],
+      1.4,
+      false,
+    );
+    const fasciaEdgeCol = accentCol ? withAlpha(accentCol, active ? "5e" : "2a") : "#d8d2c624";
+    const fasciaCompanion = buildStrokePath(
+      [pctPt(xLeft, 76.2), pctPt(23.0, 76.2), pctPt(49.2, yBottom)],
+      0.8,
+      false,
+    );
+    // Upper-right stepped stenciled corner livery tab
+    const tab = buildPolygonFill([
+      pctPt(76.0, yTop),
+      verts[1],
+      verts[2],
+      pctPt(xRight, 14.0),
+      pctPt(82.5, 14.0),
+      pctPt(76.0, 4.5),
+    ]);
+    const tabBg = accentCol ? withAlpha(accentCol, active ? "16" : "09") : "#d8d2c609";
+    const tabEdge = buildStrokePath(
+      [pctPt(76.0, yTop), pctPt(76.0, 4.5), pctPt(82.5, 14.0), pctPt(xRight, 14.0)],
+      1.1,
+      false,
+    );
+    const tabEdgeCol = accentCol ? withAlpha(accentCol, active ? "52" : "24") : "#d8d2c61e";
+
+    if (fascia) liveryLayers.push([fascia, fasciaBg]);
+    if (fasciaEdge) liveryLayers.push([fasciaEdge, fasciaEdgeCol]);
+    if (fasciaCompanion) liveryLayers.push([fasciaCompanion, "#ffffff0c"]);
+    if (tab) liveryLayers.push([tab, tabBg]);
+    if (tabEdge) liveryLayers.push([tabEdge, tabEdgeCol]);
+  }
+
+  // Layer 4: CNC Bezel & Recessed Seams (batched dark grooves & highlight rims)
+  const polyStroke = buildStrokePath(verts, defaults.strokeW, true);
+  const topCatchBevel = buildStrokePath([verts[0], verts[1]], 1.0, false);
+  const topCatchBevelBg = Background?.linear_gradient
+    ? getCachedLinearGradient(90, "#ffffff20", "#ffffff05", "oklab")
+    : "#ffffff20";
+  const bevelTopRight = accentCol ? buildStrokePath([verts[1], verts[2]], 1.6, false) : null;
+  const bevelTopRightCol = accentCol ? withAlpha(accentCol, active ? "d8" : "58") : null;
+
+  const darkGroovePolylines = [
+    [
+      pctPt(ix + 0.35, iy + 0.55),
+      pctPt(Math.max(ix + 0.35, xRight - resolvedCutX - 0.15), iy + 0.55),
+    ],
+  ];
+  const highlightPolylines = [[verts[3], verts[4]]];
+  const accentSeamLayers = [];
+
+  if (mode === "harness") {
+    // Dual vertical hangar bulkhead rib seams (left x=2.2%, right x=97.8%)
+    darkGroovePolylines.push([pctPt(2.2, 14.0), pctPt(2.2, 82.0)]);
+    darkGroovePolylines.push([pctPt(97.8, 18.0), pctPt(97.8, 86.0)]);
+    highlightPolylines.push([pctPt(2.55, 14.0), pctPt(2.55, 82.0)]);
+    highlightPolylines.push([pctPt(98.15, 18.0), pctPt(98.15, 86.0)]);
+  } else if (mode === "neural") {
+    // Upper-right chamfer companion accent tick
+    const chamferX1 = xRight - resolvedCutX;
+    const chamferY1 = iy;
+    const chamferYScale = Math.max(0.4, Math.min(2.4, resolvedCutY / 2.6));
+    const tickDx = 1.5;
+    const tickDy = 0.85 * chamferYScale;
+    const companionTick = accentCol
+      ? buildStrokePath(
+          [
+            pctPt(Math.max(ix, chamferX1 - tickDx + resolvedCutX * 0.08), chamferY1 + tickDy + resolvedCutY * 0.08),
+            pctPt(Math.max(ix, chamferX1 - tickDx + resolvedCutX * 0.4), chamferY1 + tickDy + resolvedCutY * 0.4),
+          ],
+          1.3,
+          false,
+        )
+      : null;
+    if (companionTick) accentSeamLayers.push([companionTick, withAlpha(accentCol, active ? "99" : "44")]);
+    // Horizontal recessed bus seam groove near y=34% (right side x=66%..97%)
+    darkGroovePolylines.push([pctPt(66.0, 34.0), pctPt(97.0, 34.0)]);
+    highlightPolylines.push([pctPt(66.0, 35.2), pctPt(97.0, 35.2)]);
+  } else {
+    // Lower-right dogleg hull plate seam (x=97.2% -> 62% -> 95.8% -> 92%)
+    darkGroovePolylines.push([pctPt(97.2, 24.0), pctPt(97.2, 62.0), pctPt(95.8, 65.5), pctPt(95.8, 92.0)]);
+    highlightPolylines.push([pctPt(97.55, 24.0), pctPt(97.55, 62.0), pctPt(96.15, 65.5), pctPt(96.15, 92.0)]);
+  }
+
+  const darkGrooves = buildBatchedStrokePath(darkGroovePolylines, 1.05, false);
+  const highlightStrokes = buildBatchedStrokePath(highlightPolylines, 0.7, false);
+
+  const leftEmitterRail = leftRailCol
+    ? buildStrokePath([verts[4], verts[5], verts[0]], 1.6, false)
+    : null;
+  const fastenerCol = withAlpha(resolvedBorderCol, "66");
+
+  const dot = (vPos, hPos) => {
+    const d = div().absolute().size(2.5).rounded_full().bg(fastenerCol);
+    if (vPos === "top") d.top(5);
+    else d.bottom(5);
+    if (hPos === "left") d.left(5);
+    else d.right(hPos === "right-inset" ? 10 : 5);
+    return d;
+  };
+
+  const frame = div()
+    .absolute()
+    .inset_0()
+    // Layer 1: Base Gradient
+    .when(Boolean(polyFill), (el) =>
+      el.child(globalThis.window.paint_path(polyFill, fillBg).absolute().inset_0()),
+    );
+
+  // Layer 2: Surface Textures
+  for (const bg of textureBgs) {
+    frame.child(globalThis.window.paint_path(polyFill, bg).absolute().inset_0());
+  }
+
+  // Layer 2.5: Paint / Livery
+  for (const [path, paint] of liveryLayers) {
+    frame.child(globalThis.window.paint_path(path, paint).absolute().inset_0());
+  }
+
+  // Layer 4: CNC Bezel & Seams
+  frame
+    .when(Boolean(polyStroke), (el) =>
+      el.child(globalThis.window.paint_path(polyStroke, resolvedBorderCol).absolute().inset_0()),
+    )
+    .when(Boolean(darkGrooves), (el) =>
+      el.child(globalThis.window.paint_path(darkGrooves, "#000000cc").absolute().inset_0()),
+    )
+    .when(Boolean(topCatchBevel), (el) =>
+      el.child(globalThis.window.paint_path(topCatchBevel, topCatchBevelBg).absolute().inset_0()),
+    )
+    .when(Boolean(highlightStrokes), (el) =>
+      el.child(globalThis.window.paint_path(highlightStrokes, "#ffffff12").absolute().inset_0()),
+    );
+
+  for (const [path, paint] of accentSeamLayers) {
+    frame.child(globalThis.window.paint_path(path, paint).absolute().inset_0());
+  }
+
+  frame
+    .when(Boolean(bevelTopRight), (el) =>
+      el.child(globalThis.window.paint_path(bevelTopRight, bevelTopRightCol).absolute().inset_0()),
+    )
+    .when(Boolean(leftEmitterRail), (el) => {
+      const railLoop =
+        leftRailPulse && typeof leftRailPulse === "object"
+          ? {
+              from: leftRailPulse.from ?? 0.45,
+              to: leftRailPulse.to ?? 1.0,
+              period: leftRailPulse.period ?? 1300,
+              easing: leftRailPulse.easing ?? "ease-in-out",
+            }
+          : leftRailPulse
+            ? { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }
+            : null;
+      return el.child(
+        globalThis.window
+          .paint_path(leftEmitterRail, leftRailCol)
+          .absolute()
+          .inset_0()
+          .when(Boolean(railLoop), (r) => r.loop("opacity", railLoop)),
+      );
+    });
+
+  // CNC Corner Micro-Fastener Dots
+  if (mode === "harness") {
+    frame.child(dot("top", "left")).child(dot("bottom", "right"));
+  } else if (mode === "neural") {
+    frame.child(dot("top", "left")).child(dot("top", "right-inset"));
+  } else {
+    frame
+      .child(dot("top", "left"))
+      .child(dot("top", "right-inset"))
+      .child(dot("bottom", "left"))
+      .child(dot("bottom", "right"));
+  }
+
+  return frame;
+}
+
+/**
  * Dual-layer crisp foreground text with a hard 1px drop shadow for high contrast
  * over dark carbon/decal surfaces (zero GPUI text_shadow dependency).
  */
@@ -818,12 +1182,14 @@ export function renderCrispText({
         .absolute()
         .top(1)
         .left(1)
+        .right(-1)
         .font_family(f)
         .text_size(size)
         .line_height(lineHeight)
         .font_weight(weight)
         .text_color(shadowColor)
-        .when(truncate, (d) => d.w_full().truncate())
+        .when(truncate, (d) => d.truncate())
+        .when(!truncate, (d) => d.whitespace_nowrap())
         .child(s),
     )
     .child(
@@ -835,6 +1201,7 @@ export function renderCrispText({
         .font_weight(weight)
         .text_color(color)
         .when(truncate, (d) => d.w_full().truncate())
+        .when(!truncate, (d) => d.whitespace_nowrap())
         .child(s),
     );
 }

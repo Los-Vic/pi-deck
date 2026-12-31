@@ -11,9 +11,7 @@ import {
   monoFont,
   deckPalette,
   deckIcon,
-  renderGrainOverlay,
   programInk,
-  luminanceHex,
 } from "./chrome_primitives.js";
 
 function programIcon(p, size, color) {
@@ -76,7 +74,6 @@ export class DeckPaneHeader {
     const canSpin = motionPolicy(shared("pi-deck.motion")).spin;
     const background = p.program_background;
     const t = background ? programInk(base, background) : base;
-    const darkBg = !background || luminanceHex(background) < 0.25;
 
     const title =
       p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title)
@@ -117,7 +114,6 @@ export class DeckPaneHeader {
       .border_color(p.focused ? pal.hairline : pal.hairlineSoft)
       .font_family(monoFont())
       .text_size(11)
-      .when(darkBg, (el) => el.child(renderGrainOverlay(0.16)))
       .when(p.focused && !background, (el) =>
         el.child(
           div()

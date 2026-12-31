@@ -3135,6 +3135,212 @@ test("HARNESS // BAY 2.0: extractSwarmCommonPrefix, adaptive pod grid, tool badg
   assert.ok(Math.abs(rollup.subCost - 0.12) < 1e-9, "distinct inproc dispatches with same node name must sum costs");
 });
 
+test("renderCrispText prevents shadow layer wrapping with right(-1) and whitespace_nowrap/truncate", async () => {
+  const { registerHooks } = await import("node:module");
+  const gpuiKitStub =
+    "data:text/javascript," +
+    encodeURIComponent(
+      `const mk = (kind) => {
+        const node = {
+          kind,
+          calls: [],
+          children: [],
+          when(cond, fn) { if (cond) fn(proxy); return proxy; },
+          child(c) { node.children.push(c); return proxy; },
+        };
+        const proxy = new Proxy(node, {
+          get(target, prop) {
+            if (prop in target) return target[prop];
+            return (...args) => { target.calls.push([String(prop), ...args]); return proxy; };
+          },
+        });
+        return proxy;
+      };
+      export const div = () => mk("div");
+      export const image = () => mk("image");
+      export const svg = () => mk("svg");
+      export const PathBuilder = { fill: () => mk("path"), stroke: () => mk("path") };
+      export const Background = {};`,
+    );
+  const gpuiBaseStub =
+    "data:text/javascript," +
+    encodeURIComponent("export const h_flex = () => ({});");
+  const herdrStub =
+    "data:text/javascript," +
+    encodeURIComponent(
+      "export const layout = {}; export const layoutOptions = {}; export const run = () => {}; export const setShared = () => {}; export const settings = {}; export const shared = () => null; export const window = {};",
+    );
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "gpui-kit") return { url: gpuiKitStub, shortCircuit: true };
+      if (specifier === "gpui-base") return { url: gpuiBaseStub, shortCircuit: true };
+      if (specifier === "herdr") return { url: herdrStub, shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
+  let renderCrispText;
+  try {
+    const chromeUrl = new URL("../mod/pi-deck/chrome_primitives.js", import.meta.url).href;
+    ({ renderCrispText } = await import(chromeUrl));
+  } finally {
+    hooks.deregister();
+  }
+
+  const hasCall = (node, name, ...args) =>
+    node.calls.some(([n, ...a]) => n === name && a.length === args.length && a.every((v, i) => v === args[i]));
+
+  // Normal mode (truncate: false)
+  const normal = renderCrispText({ text: "13", font: "Mono", size: 28, color: "#fff" });
+  const [normalShadow, normalFg] = normal.children;
+  assert.ok(hasCall(normalShadow, "right", -1), "shadow layer must set right(-1)");
+  assert.ok(hasCall(normalShadow, "whitespace_nowrap"), "shadow layer must set whitespace_nowrap when truncate=false");
+  assert.ok(!hasCall(normalShadow, "truncate"), "shadow layer must not truncate when truncate=false");
+  assert.ok(hasCall(normalFg, "whitespace_nowrap"), "foreground layer must set whitespace_nowrap when truncate=false");
+  assert.ok(!hasCall(normalFg, "truncate"), "foreground layer must not truncate when truncate=false");
+
+  // Truncate mode (truncate: true)
+  const truncated = renderCrispText({ text: "LONG TEXT", font: "Mono", size: 12, color: "#fff", truncate: true });
+  const [truncShadow, truncFg] = truncated.children;
+  assert.ok(hasCall(truncShadow, "right", -1), "shadow layer must set right(-1) when truncate=true");
+  assert.ok(hasCall(truncShadow, "truncate"), "shadow layer must call truncate() when truncate=true");
+  assert.ok(!hasCall(truncShadow, "whitespace_nowrap"), "shadow layer must not set whitespace_nowrap when truncate=true");
+  assert.ok(hasCall(truncFg, "w_full"), "foreground layer must call w_full() when truncate=true");
+  assert.ok(hasCall(truncFg, "truncate"), "foreground layer must call truncate() when truncate=true");
+  assert.ok(!hasCall(truncFg, "whitespace_nowrap"), "foreground layer must not set whitespace_nowrap when truncate=true");
+});
+
+test("renderBayArmorFrame renders distinct harness/neural/workspace armor layers and fallback", async () => {
+  const { registerHooks } = await import("node:module");
+  const gpuiKitStub =
+    "data:text/javascript," +
+    encodeURIComponent(
+      `const mk = (kind) => {
+        const node = {
+          kind,
+          calls: [],
+          children: [],
+          when(cond, fn) { if (cond) fn(proxy); return proxy; },
+          child(c) { node.children.push(c); return proxy; },
+          build() { return { kind, calls: [...target.calls] }; },
+        };
+        const target = node;
+        const proxy = new Proxy(node, {
+          get(t, prop) {
+            if (prop in t) return t[prop];
+            return (...args) => { t.calls.push([String(prop), ...args]); return proxy; };
+          },
+        });
+        return proxy;
+      };
+      export const div = () => mk("div");
+      export const image = () => mk("image");
+      export const svg = () => mk("svg");
+      export const PathBuilder = { fill: () => mk("fill"), stroke: () => mk("stroke") };
+      export const Background = {
+        linear_gradient: (...args) => ({ type: "linear_gradient", args }),
+        pattern_slash: (...args) => ({ type: "pattern_slash", args }),
+        checkerboard: (...args) => ({ type: "checkerboard", args }),
+      };`,
+    );
+  const gpuiBaseStub =
+    "data:text/javascript," +
+    encodeURIComponent("export const h_flex = () => ({});");
+  const herdrStub =
+    "data:text/javascript," +
+    encodeURIComponent(
+      "export const layout = {}; export const layoutOptions = {}; export const run = () => {}; export const setShared = () => {}; export const settings = {}; export const shared = () => null; export const window = {};",
+    );
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "gpui-kit") return { url: gpuiKitStub, shortCircuit: true };
+      if (specifier === "gpui-base") return { url: gpuiBaseStub, shortCircuit: true };
+      if (specifier === "herdr") return { url: herdrStub, shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
+
+  const prevWindow = globalThis.window;
+  let renderBayArmorFrame;
+  try {
+    const chromeUrl = new URL("../mod/pi-deck/chrome_primitives.js?armor-test", import.meta.url).href;
+    ({ renderBayArmorFrame } = await import(chromeUrl));
+  } finally {
+    hooks.deregister();
+  }
+
+  try {
+    // Fallback mode (no paint_path)
+    globalThis.window = {};
+    for (const variant of ["harness", "neural", "workspace"]) {
+      const fb = renderBayArmorFrame({ variant, borderCol: "#ffffff22" });
+      assert.equal(fb.kind, "div");
+      assert.ok(fb.calls.some(([n]) => n === "border_1"), `${variant} fallback must set border_1`);
+      assert.ok(
+        fb.calls.some(([n, c]) => n === "border_color" && c === "#ffffff22"),
+        `${variant} fallback must apply borderCol`,
+      );
+      assert.equal(fb.children.length, 0, `${variant} fallback must not emit painted children`);
+    }
+
+    // Painted mode
+    const mkPainter = () => {
+      const painted = [];
+      const paint_path = (path, paint) => {
+        painted.push({ path, paint });
+        const n = {
+          kind: "painted",
+          calls: [],
+          when(cond, fn) { if (cond) fn(p); return p; },
+        };
+        const p = new Proxy(n, {
+          get(t, prop) {
+            if (prop in t) return t[prop];
+            return (...args) => { t.calls.push([String(prop), ...args]); return p; };
+          },
+        });
+        return p;
+      };
+      return { painted, paint_path };
+    };
+
+    const sigs = {};
+    for (const variant of ["harness", "neural", "workspace"]) {
+      const { painted, paint_path } = mkPainter();
+      globalThis.window = { paint_path };
+      const frame = renderBayArmorFrame({
+        variant,
+        borderCol: "#ffffff30",
+        accentCol: "#e35d3c",
+        leftRailCol: "#e35d3c",
+        leftRailPulse: variant === "harness",
+        active: true,
+      });
+      assert.ok(painted.length >= 12, `${variant} should emit full multi-layer stack`);
+      const bgKeys = painted
+        .filter((e) => e.paint && typeof e.paint === "object")
+        .map((e) => JSON.stringify(e.paint));
+      assert.ok(bgKeys.some((k) => k.includes("linear_gradient")), `${variant} must use linear_gradient base`);
+      assert.ok(bgKeys.some((k) => k.includes("checkerboard")), `${variant} must use checkerboard texture`);
+      assert.ok(bgKeys.some((k) => k.includes("pattern_slash")), `${variant} must use pattern_slash texture`);
+      const fasteners = frame.children.filter((c) => c?.kind === "div");
+      assert.equal(
+        fasteners.length,
+        variant === "workspace" ? 4 : 2,
+        `${variant} expected CNC corner micro-fastener count`,
+      );
+      sigs[variant] = JSON.stringify({ bgKeys, pathCount: painted.length, fasteners: fasteners.length });
+    }
+
+    assert.notEqual(sigs.harness, sigs.neural, "harness and neural must have distinct layer stacks");
+    assert.notEqual(sigs.harness, sigs.workspace, "harness and workspace must have distinct layer stacks");
+    assert.notEqual(sigs.neural, sigs.workspace, "neural and workspace must have distinct layer stacks");
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
 
 
 

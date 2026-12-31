@@ -42,6 +42,7 @@ import {
   renderSlashOverlay,
   renderChamferFrame,
   renderCarbonCockpitFrame,
+  renderBayArmorFrame,
   renderHazardChevronStrip,
   renderBottomChamferTrough,
   renderTopChamferTab,
@@ -635,7 +636,7 @@ export default class PiDeck extends View {
     // Main panel / floating window state
     this.folds = loadFolds();
     this._prevLiveWorkerCount = 0;
-    this.spacesList = new DeckSpaceList(cx, !checking());
+    this.spacesList = null;
     this.ledgerEntries = [];
     this.ledger24hTotal = null;
     this.ledgerLastReadAt = 0;
@@ -2722,6 +2723,7 @@ export default class PiDeck extends View {
     return div()
       .id("deck-cockpit-card")
       .on_size_change((sz, cx) => {
+        if (this.closed) return;
         const w = toLayoutPx(sz.width);
         if (Math.abs((this.cockpitWidth ?? 0) - w) >= 4) {
           this.cockpitWidth = w;
@@ -4255,6 +4257,7 @@ export default class PiDeck extends View {
               .right(34)
               .overflow_hidden()
               .on_size_change((sz, cx) => {
+                if (this.closed) return;
                 const w = toLayoutPx(sz.width);
                 if (Math.abs((this.seqTrackWidth ?? 0) - w) >= 4) {
                   this.seqTrackWidth = w;
@@ -5224,8 +5227,11 @@ export default class PiDeck extends View {
     const fullPath = file.relPath || file.displayLabel || name;
     const isPreviewActive =
       this.hoveredTouchedKey === file.key || this.lastHoveredTouchedKey === file.key;
+    if (!isPreviewActive) {
+      return div();
+    }
     let previewRows = [];
-    if (isPreviewActive) {
+    {
       const patchText = this.resolveTouchedLoupePatch(file);
       if (patchText && patchText.trim()) {
         const cacheKey = `${file.key}|${patchText.length}|${patchText.slice(0, 48)}|${patchText.slice(-48)}`;
@@ -6089,6 +6095,7 @@ export default class PiDeck extends View {
   renderMechaChassisFooter(targetId, t, minHeight = 80, opts = {}) {
     const clean = Boolean(opts?.clean);
     const compact = Boolean(opts?.compact);
+    const pal = deckPalette(t);
     const canPaint = typeof PathBuilder?.stroke === "function";
     const rawTarget = String(targetId || "").trim();
     const unitMatch = /^t([a-z0-9]+)$/i.exec(rawTarget);
@@ -6138,10 +6145,20 @@ export default class PiDeck extends View {
 
     const chassis = renderRecessedGlass({
       id: "deck-chassis-footer",
-      bg: clean ? "#07090e" : "#040507",
-      borderCol: clean ? "#ffffff14" : "#ffffff12",
+      bg: clean ? "#00000000" : "#040507",
+      borderCol: clean ? "#00000000" : "#ffffff12",
       children: [
-        renderSlashOverlay("#ffffff04", 1.0, 10),
+        clean
+          ? renderBayArmorFrame({
+              variant: "workspace",
+              fillFrom: "#111318",
+              fillTo: "#06080c",
+              borderCol: "#ffffff1c",
+              accentCol: pal.plateBg,
+              leftRailCol: "#ffffff28",
+              active: false,
+            })
+          : renderSlashOverlay("#ffffff04", 1.0, 10),
         // Subtle top-left Bay 04 accent tick matching Bays 02 & 03
         clean
           ? div()
@@ -6693,7 +6710,16 @@ export default class PiDeck extends View {
       }),
     })
       .cursor_pointer()
-      .hover((s) => s.opacity(0.92));
+      .hover((s) => s.opacity(0.92))
+      .on_hover((over, cx) => {
+        if (this.closed) return;
+        const prev = this._hoveredSkillsLens ?? null;
+        const next = over ? "ruler" : prev === "ruler" ? null : prev;
+        if (next !== prev) {
+          this._hoveredSkillsLens = next;
+          cx.notify();
+        }
+      });
 
     const rulerEl = div()
       .w_full()
@@ -6704,7 +6730,7 @@ export default class PiDeck extends View {
           openDelay: 120,
           closeDelay: 220,
           trigger: rulerTrigger,
-          content: buildCatalogLens(),
+          content: this._hoveredSkillsLens === "ruler" ? buildCatalogLens() : div(),
         }),
       );
 
@@ -6752,6 +6778,15 @@ export default class PiDeck extends View {
         .border_color("#ffffff0e")
         .cursor_pointer()
         .hover((s) => s.bg("#080b12").border_color("#ffffff1c"))
+        .on_hover((over, cx) => {
+          if (this.closed) return;
+          const prev = this._hoveredSkillsLens ?? null;
+          const next = over ? "empty" : prev === "empty" ? null : prev;
+          if (next !== prev) {
+            this._hoveredSkillsLens = next;
+            cx.notify();
+          }
+        })
         .child(reticleCorner(true, true))
         .child(reticleCorner(true, false))
         .child(reticleCorner(false, true))
@@ -6785,7 +6820,7 @@ export default class PiDeck extends View {
             openDelay: 120,
             closeDelay: 220,
             trigger: emptySlotTrigger,
-            content: buildCatalogLens(),
+            content: this._hoveredSkillsLens === "empty" ? buildCatalogLens() : div(),
           }),
         );
     } else {
@@ -6888,22 +6923,26 @@ export default class PiDeck extends View {
       .pt(10)
       .pb(12)
       .gap(10)
-      .bg("#07090e")
-      .border_1()
-      .border_color("#ffffff14")
       .overflow_hidden()
-      // Subtle top-left Bay 03 accent tick
       .child(
-        div()
-          .absolute()
-          .top(0)
-          .left(0)
-          .w(2)
-          .h(12)
-          .bg(fullCount > 0 ? cyanCol : partialCount > 0 ? amberCol : "#ffffff24"),
+        renderBayArmorFrame({
+          variant: "neural",
+          fillFrom: "#10141a",
+          fillTo: "#07090e",
+          borderCol: hasLoadedSkills ? withAlpha(glyphCol, "58") : "#ffffff1c",
+          accentCol: hasLoadedSkills ? glyphCol : pal.cool,
+          leftRailCol: hasLoadedSkills ? glyphCol : withAlpha(pal.cool, "48"),
+          active: hasLoadedSkills,
+        }),
       )
-      .child(rulerEl)
-      .child(bodyEl);
+      .child(
+        v_flex()
+          .relative()
+          .w_full()
+          .gap(10)
+          .child(rulerEl)
+          .child(bodyEl),
+      );
   }
 
   renderNeuralSkillsBay(tel, targetId, now, t) {
@@ -7645,8 +7684,11 @@ export default class PiDeck extends View {
           .overflow_y_scrollbar()
           .mode("hover")
           .track_scroll(this.spacesScroll)
-          .on_size_change((_size, cx) => {
-            if (this.spacesList.activeAt < 0) return;
+          .on_size_change((size, cx) => {
+            if (this.closed || !this.spacesList || this.spacesList.activeAt < 0) return;
+            const h = toLayoutPx(size.height);
+            if (Math.abs((this._spacesListHeight ?? 0) - h) < 2) return;
+            this._spacesListHeight = h;
             this.spacesScroll.scroll_to_item(this.spacesList.activeAt);
             cx.notify();
           })
@@ -7738,6 +7780,12 @@ export default class PiDeck extends View {
     const inlineSpaces = Boolean(
       isSidebar && (!standaloneSpacesNode || standaloneSpacesNode.hidden),
     );
+    if (inlineSpaces && !this.spacesList && !this.closed) {
+      this.spacesList = new DeckSpaceList(cx, !checking());
+    } else if (!inlineSpaces && this.spacesList) {
+      this.spacesList.dispose();
+      this.spacesList = null;
+    }
 
     if (sidebarNarrow) {
       this.stopTickTimer();
@@ -7866,6 +7914,7 @@ export default class PiDeck extends View {
         el.transition("opacity", { duration: 220, easing: "ease-out" }),
       )
       .on_size_change((sz, cx) => {
+        if (this.closed) return;
         const w = toLayoutPx(sz.width);
         if (Math.abs((this.panelWidth ?? 0) - w) >= 4) {
           this.panelWidth = w;
@@ -8241,25 +8290,23 @@ export default class PiDeck extends View {
                     .px(12)
                     .pt(10)
                     .pb(12)
-                    .bg("#07090e")
-                    .border_1()
-                    .border_color(
-                      wingBlocked
-                        ? withAlpha(t.blocked, "88")
-                        : wingLive
-                          ? withAlpha(t.working, "70")
-                          : "#ffffff14",
-                    )
                     .overflow_hidden()
-                    // Subtle top-left Bay 02 accent tick matching Bays 03 & 04
                     .child(
-                      div()
-                        .absolute()
-                        .top(0)
-                        .left(0)
-                        .w(2)
-                        .h(12)
-                        .bg(withAlpha(bayAccent, wingBlocked || wingLive ? "ff" : "24")),
+                      renderBayArmorFrame({
+                        variant: "harness",
+                        fillFrom: "#13151a",
+                        fillTo: "#07090e",
+                        borderCol: wingBlocked
+                          ? withAlpha(t.blocked, "88")
+                          : wingLive
+                            ? withAlpha(t.working, "70")
+                            : "#ffffff1c",
+                        accentCol: bayAccent,
+                        leftRailCol:
+                          wingBlocked || wingLive ? bayAccent : withAlpha(bayAccent, "55"),
+                        leftRailPulse: (wingBlocked || wingLive) && mp.ambient,
+                        active: wingBlocked || wingLive,
+                      }),
                     )
                     // NERV armor-lock hazard chevron strip aligned to right(12)
                     .child(
@@ -8276,18 +8323,23 @@ export default class PiDeck extends View {
                         ),
                     )
                     .child(
-                      renderHarnessOpticalBay({
-                        deck: this,
-                        tel,
-                        workers,
-                        liveWorkers,
-                        settledWorkers,
-                        resolvedWorkerCounts,
-                        harnessWingOpen,
-                        harnessAutoActive,
-                        now,
-                        t,
-                      }),
+                      div()
+                        .relative()
+                        .w_full()
+                        .child(
+                          renderHarnessOpticalBay({
+                            deck: this,
+                            tel,
+                            workers,
+                            liveWorkers,
+                            settledWorkers,
+                            resolvedWorkerCounts,
+                            harnessWingOpen,
+                            harnessAutoActive,
+                            now,
+                            t,
+                          }),
+                        ),
                     ),
                 );
               })
@@ -8435,19 +8487,17 @@ export default class PiDeck extends View {
                         .pt(10)
                         .pb(12)
                         .gap(10)
-                        .bg("#07090e")
-                        .border_1()
-                        .border_color("#ffffff14")
                         .overflow_hidden()
-                        // Subtle top-left Bay 04 accent tick matching Bays 02 & 03
                         .child(
-                          div()
-                            .absolute()
-                            .top(0)
-                            .left(0)
-                            .w(2)
-                            .h(12)
-                            .bg(withAlpha(t.accent, "aa")),
+                          renderBayArmorFrame({
+                            variant: "workspace",
+                            fillFrom: "#121318",
+                            fillTo: "#06070b",
+                            borderCol: withAlpha(t.accent, "48"),
+                            accentCol: t.accent,
+                            leftRailCol: withAlpha(t.accent, "b0"),
+                            active: true,
+                          }),
                         )
                         // Unified 18px Bay 04 Header Bar: `04 // WORKSPACE` · actor filter + `<N> FILES +A -R`
                         .child(
