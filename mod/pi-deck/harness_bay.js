@@ -520,37 +520,25 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
           canPaint,
         }),
       )
-      // Subtle pulsing top live bar inside chamfered top armor cap
-      .when(hasLive && mp.ambient, (el) => {
-        const scanW = 34;
-        return el
-          .child(
-            div()
-              .id(`deck-role-rail-${roleId}`)
-              .absolute()
-              .top(0)
-              .left("11%")
-              .right(1)
-              .h(2)
-              .bg(activeCol)
-              .loop("opacity", {
-                from: 0.4,
-                to: 1.0,
-                period: isBlocked ? 700 : 1200,
-                easing: "ease-in-out",
-              }),
-          )
-          .child(
-            div()
-              .absolute()
-              .top(0)
-              .left(-scanW)
-              .w(scanW)
-              .h(1.5)
-              .bg(withAlpha(roleCol, "dd"))
-              .loop("left", { from: -scanW, to: 112, period: 1150, easing: "linear" }),
-          );
-      })
+      // Pulsing top highlight bar inside chamfered top armor cap
+      .when(hasLive && mp.ambient, (el) =>
+        el.child(
+          div()
+            .id(`deck-role-rail-${roleId}`)
+            .absolute()
+            .top(0)
+            .left("11%")
+            .right(1)
+            .h(2)
+            .bg(activeCol)
+            .loop("opacity", {
+              from: 0.3,
+              to: 1.0,
+              period: isBlocked ? 700 : 1150,
+              easing: "ease-in-out",
+            }),
+        ),
+      )
       // Top-right warm-up reticle dot when live or settled
       .when(hasLive || stats.settled > 0, (el) =>
         el.child(

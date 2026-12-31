@@ -3649,25 +3649,23 @@ export default class PiDeck extends View {
                     slashCol: "#ffffff06",
                   }),
                 )
-                .when(isWorking && mp.ambient, (el) => {
-                  const laserW = 64;
-                  const laserEnd = Math.max(180, (this.panelWidth || 280) - 24);
-                  return el.child(
+                .when(isWorking && mp.ambient, (el) =>
+                  el.child(
                     div()
                       .absolute()
                       .top(0)
-                      .left(-laserW)
-                      .w(laserW)
+                      .left(1)
+                      .right("3%")
                       .h(1.5)
                       .bg(phaseLaserCol)
-                      .loop("left", {
-                        from: -laserW,
-                        to: laserEnd,
-                        period: 1350,
-                        easing: "linear",
+                      .loop("opacity", {
+                        from: 0.3,
+                        to: 1.0,
+                        period: 1150,
+                        easing: "ease-in-out",
                       }),
-                  );
-                })
+                  ),
+                )
                 .child(
                   h_flex()
                     .relative()
