@@ -420,15 +420,9 @@ export function renderContextHeroGauge(
         ? Math.max(0, Math.min(100, 100 - clampedPct))
         : null;
   const hasHeadroomGauge = typeof headroomFillPct === "number" && Number.isFinite(headroomFillPct);
-  const headroomFillBg =
-    canPaint && Background?.linear_gradient
-      ? getCachedLinearGradient(
-          90,
-          withAlpha(bottomPlateColor, hasPct ? "2e" : "18"),
-          withAlpha(bottomPlateColor, hasPct ? "14" : "0a"),
-          "oklab",
-        )
-      : withAlpha(bottomPlateColor, hasPct ? "22" : "12");
+  const headroomFillFrom = withAlpha(bottomPlateColor, hasPct ? "34" : "18");
+  const headroomFillTo = withAlpha(bottomPlateColor, hasPct ? "14" : "0a");
+  const headroomFillFallback = withAlpha(bottomPlateColor, hasPct ? "24" : "12");
 
   return v_flex()
     .relative()
@@ -918,7 +912,13 @@ export function renderContextHeroGauge(
                         .bottom(2)
                         .left(0)
                         .w(`${headroomFillPct.toFixed(1)}%`)
-                        .bg(headroomFillBg)
+                        .overflow_hidden()
+                        .when(canPaint && Boolean(Background?.linear_gradient), (f) =>
+                          f.child(renderGradientOverlay(90, headroomFillFrom, headroomFillTo)),
+                        )
+                        .when(!canPaint || !Background?.linear_gradient, (f) =>
+                          f.bg(headroomFillFallback),
+                        )
                         .when(headroomFillPct < 99.5, (f) =>
                           f
                             .border_r(1)
