@@ -66,6 +66,8 @@ const {
   buildMonolithicFcsSeamGeometry,
   buildEccentricGyroCoreGeometry,
   buildCenteredBiWingGyroGeometry,
+  buildWingTxRateSeries,
+  buildWingPhaseLogicTrace,
   computeTtftHealthCells,
   computeScannerRange,
   computeTierSliderLayout,
@@ -2894,6 +2896,49 @@ test("buildCenteredBiWingGyroGeometry centers 3-ring gyro at cx=50% with symmetr
   assert.ok(g.horizonWingLines.length === 2);
   assert.ok(g.compactionGate !== null);
   assert.ok(g.needle !== null);
+});
+
+test("buildWingTxRateSeries preserves unmodulated real speedHistory and peak normalization", () => {
+  const empty = buildWingTxRateSeries([], null, null, 20);
+  assert.equal(empty.hasSignal, false);
+  assert.equal(empty.pointCount, 0);
+
+  const live = buildWingTxRateSeries([20, 40, 80], 100, 100, 20);
+  assert.equal(live.hasSignal, true);
+  assert.equal(live.pointCount, 4);
+  assert.equal(live.peak, 100);
+  assert.equal(live.latest, 100);
+  assert.deepEqual(live.normalized, [0.2, 0.4, 0.8, 1.0]);
+
+  const refPeak = buildWingTxRateSeries([25, 50], null, 200, 20);
+  assert.equal(refPeak.peak, 200);
+  assert.deepEqual(refPeak.normalized, [0.125, 0.25]);
+});
+
+test("buildWingPhaseLogicTrace maps real phaseHistory durations to ordered 3-rail logic levels", () => {
+  const idle = buildWingPhaseLogicTrace([], "idle", null, 10_000, 16);
+  assert.equal(idle.hasSignal, false);
+  assert.equal(idle.count, 0);
+
+  const trace = buildWingPhaseLogicTrace(
+    [
+      { phase: "thinking", startedAt: 1000, endedAt: 3000 },
+      { phase: "tool", toolName: "bash", startedAt: 3000, endedAt: 4200 },
+      { phase: "streaming", startedAt: 4200, endedAt: 7000 },
+    ],
+    "streaming",
+    null,
+    7000,
+    16,
+  );
+  assert.equal(trace.hasSignal, true);
+  assert.equal(trace.count, 3);
+  assert.equal(trace.segments[0].u0, 0);
+  assert.equal(trace.segments[2].u1, 1);
+  assert.ok(trace.segments[0].level < trace.segments[1].level, "THINK rail < TOOL rail");
+  assert.ok(trace.segments[1].level < trace.segments[2].level, "TOOL rail < STREAM rail");
+  assert.equal(trace.segments[1].label, "BASH");
+  assert.ok(trace.tooltip.includes("THINK") && trace.tooltip.includes("BASH") && trace.tooltip.includes("STREAM"));
 });
 
 

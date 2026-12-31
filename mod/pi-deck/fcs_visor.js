@@ -20,8 +20,9 @@ import {
   formatTokPerSec,
   formatCompactTokens,
   formatContextHeroPctParts,
-  buildOscilloscopeWaveform,
   buildCenteredBiWingGyroGeometry,
+  buildWingTxRateSeries,
+  buildWingPhaseLogicTrace,
   computeTtftHealthCells,
   motionPolicy,
 } from "./deck_model.js";
@@ -174,6 +175,477 @@ function buildBiWingGyroStaticPaths(compactAtPct = null, visorWidth = 260) {
       compactionGatePath,
     };
   });
+}
+
+function renderLeftTxRateWing({
+  leftPx,
+  topPx,
+  widthPx,
+  heightPx,
+  series,
+  isLive,
+  isWorking,
+  canPaint,
+  motion,
+  t,
+  pal,
+}) {
+  if (widthPx < 28) return null;
+  const plotH = Math.max(28, heightPx - 12);
+  const accentCol = isLive ? t.working : t.accent;
+  const baselinePct = 90.0;
+  const ceilPct = 14.0;
+  const rangePct = baselinePct - ceilPct;
+  const midPct = baselinePct - rangePct * 0.5;
+
+  let areaPath = null;
+  let glowPath = null;
+  let linePath = null;
+  let midRailPath = null;
+  let baseRailPath = null;
+  let lastPt = null;
+  const dropTicks = [];
+
+  if (canPaint) {
+    midRailPath = buildDashedPolyline(
+      [
+        ["0.0%", `${midPct.toFixed(1)}%`],
+        ["100.0%", `${midPct.toFixed(1)}%`],
+      ],
+      0.85,
+      [2, 3],
+    );
+    baseRailPath = buildStrokePath(
+      [
+        ["0.0%", `${baselinePct.toFixed(1)}%`],
+        ["100.0%", `${baselinePct.toFixed(1)}%`],
+      ],
+      0.9,
+      false,
+    );
+
+    if (series.hasSignal) {
+      const n = series.normalized.length;
+      const coords =
+        n === 1
+          ? [
+              [2.0, baselinePct - series.normalized[0] * rangePct],
+              [96.0, baselinePct - series.normalized[0] * rangePct],
+            ]
+          : series.normalized.map((v, i) => [
+              2.0 + (i / (n - 1)) * 94.0,
+              baselinePct - v * rangePct,
+            ]);
+      lastPt = coords[coords.length - 1];
+      // Hard-edge straight-line avionics polyline (zero cubic-Bezier overshoot below 0 baseline!)
+      let polyArea = PathBuilder.fill().move_to(
+        `${coords[0][0].toFixed(1)}%`,
+        `${baselinePct.toFixed(1)}%`,
+      );
+      let polyLine = PathBuilder.stroke(1.45).move_to(
+        `${coords[0][0].toFixed(1)}%`,
+        `${coords[0][1].toFixed(1)}%`,
+      );
+      let polyGlow = PathBuilder.stroke(3.0).move_to(
+        `${coords[0][0].toFixed(1)}%`,
+        `${coords[0][1].toFixed(1)}%`,
+      );
+      for (let i = 0; i < coords.length; i++) {
+        const [x, y] = coords[i];
+        polyArea = polyArea.line_to(`${x.toFixed(1)}%`, `${y.toFixed(1)}%`);
+        if (i > 0) {
+          polyLine = polyLine.line_to(`${x.toFixed(1)}%`, `${y.toFixed(1)}%`);
+          polyGlow = polyGlow.line_to(`${x.toFixed(1)}%`, `${y.toFixed(1)}%`);
+        }
+      }
+      areaPath = polyArea
+        .line_to(`${coords[coords.length - 1][0].toFixed(1)}%`, `${baselinePct.toFixed(1)}%`)
+        .close()
+        .build();
+      glowPath = polyGlow.build();
+      linePath = polyLine.build();
+
+      const step = Math.max(1, Math.ceil(coords.length / 8));
+      for (let i = 0; i < coords.length; i += step) {
+        const [x, y] = coords[i];
+        if (baselinePct - y < 4) continue;
+        const p = buildStrokePath(
+          [
+            [`${x.toFixed(1)}%`, `${y.toFixed(1)}%`],
+            [`${x.toFixed(1)}%`, `${baselinePct.toFixed(1)}%`],
+          ],
+          0.75,
+          false,
+        );
+        if (p) dropTicks.push(p);
+      }
+    }
+  }
+
+  let fillBg = withAlpha(accentCol, "28");
+  if (canPaint && Background?.linear_gradient) {
+    fillBg = Background.linear_gradient(
+      180,
+      withAlpha(accentCol, isLive ? "46" : "2c"),
+      withAlpha(accentCol, "03"),
+    );
+    if (typeof fillBg.color_space === "function") fillBg = fillBg.color_space("oklab");
+  }
+
+  const tip = series.hasSignal
+    ? `TX rate history (old → new, ${series.pointCount} samples) · Latest ${formatTokPerSec(series.latest)} · Peak ${formatTokPerSec(series.peak)}`
+    : "TX rate history · Standby (no output samples yet)";
+  const rightMeta = series.hasSignal
+    ? widthPx >= 78
+      ? `PK ${Math.round(series.peak)}`
+      : `${Math.round(series.peak)}`
+    : "STBY";
+
+  const dotTop = lastPt
+    ? Math.max(2, Math.min(plotH - 6, Math.round((lastPt[1] / 100) * plotH) - 3))
+    : Math.round(plotH * 0.5) - 3;
+
+  return v_flex()
+    .id("deck-wing-tx-rate")
+    .absolute()
+    .left(leftPx)
+    .top(topPx)
+    .w(widthPx)
+    .h(heightPx)
+    .gap(2)
+    .tooltip(tip)
+    // Micro Header (`TX` ← left | `PK xxx` → right)
+    .child(
+      h_flex()
+        .w_full()
+        .h(10)
+        .px(1)
+        .items_center()
+        .justify_between()
+        .child(
+          h_flex()
+            .items_center()
+            .gap(2.5)
+            .child(
+              div()
+                .font_family(monoFont())
+                .text_size(6.5)
+                .font_bold()
+                .text_color(series.hasSignal ? withAlpha(accentCol, "cc") : "#646b77")
+                .child("TX"),
+            )
+            .when(widthPx >= 64, (el) =>
+              el.child(
+                div()
+                  .font_family(monoFont())
+                  .text_size(6)
+                  .text_color("#5b626e")
+                  .child("→"),
+              ),
+            ),
+        )
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(6.5)
+            .font_semibold()
+            .text_color(series.hasSignal ? "#8c93a0" : "#555c67")
+            .child(rightMeta),
+        ),
+    )
+    // Unipolar Real Speed Area Graph
+    .child(
+      div()
+        .relative()
+        .w_full()
+        .h(plotH)
+        .when(Boolean(midRailPath), (el) =>
+          el.child(
+            globalThis.window.paint_path(midRailPath, "#ffffff14").absolute().inset_0(),
+          ),
+        )
+        .when(Boolean(baseRailPath), (el) =>
+          el.child(
+            globalThis.window.paint_path(baseRailPath, "#ffffff1e").absolute().inset_0(),
+          ),
+        )
+        .when(Boolean(areaPath), (el) =>
+          el.child(globalThis.window.paint_path(areaPath, fillBg).absolute().inset_0()),
+        )
+        .children(
+          dropTicks.map((p) =>
+            globalThis.window
+              .paint_path(p, withAlpha(accentCol, "20"))
+              .absolute()
+              .inset_0(),
+          ),
+        )
+        .when(Boolean(glowPath), (el) =>
+          el.child(
+            globalThis.window
+              .paint_path(glowPath, withAlpha(accentCol, isLive ? "38" : "1c"))
+              .absolute()
+              .inset_0(),
+          ),
+        )
+        .when(Boolean(linePath), (el) =>
+          el.child(
+            globalThis.window
+              .paint_path(linePath, withAlpha(accentCol, isLive ? "f0" : "c4"))
+              .absolute()
+              .inset_0(),
+          ),
+        )
+        .when(series.hasSignal && lastPt !== null, (el) =>
+          el.child(
+            div()
+              .absolute()
+              .right(1)
+              .top(dotTop)
+              .size(6)
+              .flex()
+              .items_center()
+              .justify_center()
+              .when(isLive && isWorking && motion.ambient, (d) =>
+                d.child(
+                  div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_full()
+                    .bg(withAlpha(accentCol, "55"))
+                    .loop("opacity", { from: 0.2, to: 0.95, period: 950, easing: "ease-in-out" }),
+                ),
+              )
+              .child(div().size(2.5).rounded_full().bg(isLive ? "#ffffff" : accentCol)),
+          ),
+        )
+        .when(!series.hasSignal && widthPx >= 48, (el) =>
+          el.child(
+            div()
+              .absolute()
+              .right(2)
+              .bottom(12)
+              .font_family(monoFont())
+              .text_size(6)
+              .text_color("#4e5561")
+              .child("50% PK"),
+          ),
+        ),
+    );
+}
+
+function renderRightPhaseLogicWing({
+  leftPx,
+  topPx,
+  widthPx,
+  heightPx,
+  trace,
+  isWorking,
+  canPaint,
+  motion,
+  t,
+  pal,
+}) {
+  if (widthPx < 28) return null;
+  const plotH = Math.max(28, heightPx - 12);
+  const floorPct = 92.0;
+  const ceilPct = 12.0;
+  const rangePct = floorPct - ceilPct;
+  const yForLevel = (lvl) => floorPct - lvl * rangePct;
+
+  const colorForPhase = (p) => {
+    const k = String(p || "idle").toLowerCase();
+    if (k === "blocked") return t.blocked;
+    if (k === "streaming") return t.working;
+    if (k === "compacting") return t.warning || t.ansi3 || t.working;
+    if (k === "tool") return pal.cool;
+    if (k === "thinking") return t.accent;
+    return "#5d6470";
+  };
+
+  // 3 calibrated digital rail guides (THINK low, TOOL mid, STREAM high)
+  const railPaths = canPaint
+    ? [0.24, 0.58, 0.90]
+        .map((lvl) =>
+          buildDashedPolyline(
+            [
+              ["0.0%", `${yForLevel(lvl).toFixed(1)}%`],
+              ["100.0%", `${yForLevel(lvl).toFixed(1)}%`],
+            ],
+            0.75,
+            [2, 3],
+          ),
+        )
+        .filter(Boolean)
+    : [];
+  const floorPath = canPaint
+    ? buildStrokePath(
+        [
+          ["0.0%", `${floorPct.toFixed(1)}%`],
+          ["100.0%", `${floorPct.toFixed(1)}%`],
+        ],
+        0.9,
+        false,
+      )
+    : null;
+
+  const segDraws = [];
+  let lastY = floorPct;
+  let lastCol = colorForPhase(trace.latestPhase);
+
+  if (canPaint && trace.hasSignal) {
+    for (let i = 0; i < trace.segments.length; i++) {
+      const seg = trace.segments[i];
+      const x0 = seg.u0 * 96.0 + 1.0;
+      const x1 = seg.u1 * 96.0 + 1.0;
+      const y = yForLevel(seg.level);
+      const col = colorForPhase(seg.phase);
+      const fillPoly = [
+        [`${x0.toFixed(2)}%`, `${y.toFixed(2)}%`],
+        [`${x1.toFixed(2)}%`, `${y.toFixed(2)}%`],
+        [`${x1.toFixed(2)}%`, `${floorPct.toFixed(2)}%`],
+        [`${x0.toFixed(2)}%`, `${floorPct.toFixed(2)}%`],
+      ];
+      const fillPath = buildPolygonFill(fillPoly);
+      const capPath = buildStrokePath(
+        [
+          [`${x0.toFixed(2)}%`, `${y.toFixed(2)}%`],
+          [`${x1.toFixed(2)}%`, `${y.toFixed(2)}%`],
+        ],
+        1.7,
+        false,
+      );
+      const edgePath =
+        i > 0
+          ? buildStrokePath(
+              [
+                [`${x0.toFixed(2)}%`, `${lastY.toFixed(2)}%`],
+                [`${x0.toFixed(2)}%`, `${y.toFixed(2)}%`],
+              ],
+              1.05,
+              false,
+            )
+          : null;
+      segDraws.push({ fillPath, capPath, edgePath, col, phase: seg.phase });
+      lastY = y;
+      lastCol = col;
+    }
+  }
+
+  const latestShort =
+    trace.hasSignal && trace.segments.length > 0
+      ? trace.segments[trace.segments.length - 1].label
+      : "IDLE";
+  const dotTop = Math.max(2, Math.min(plotH - 6, Math.round((lastY / 100) * plotH) - 3));
+
+  return v_flex()
+    .id("deck-wing-phase-logic")
+    .absolute()
+    .left(leftPx)
+    .top(topPx)
+    .w(widthPx)
+    .h(heightPx)
+    .gap(2)
+    .tooltip(trace.tooltip)
+    // Micro Header (`PHASE` ← left | current state → right)
+    .child(
+      h_flex()
+        .w_full()
+        .h(10)
+        .px(1)
+        .items_center()
+        .justify_between()
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(6.5)
+            .font_bold()
+            .text_color(trace.hasSignal ? withAlpha(lastCol, "cc") : "#646b77")
+            .child(widthPx >= 72 ? "PHASE" : "PH"),
+        )
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(6.5)
+            .font_semibold()
+            .text_color(trace.hasSignal ? lastCol : "#555c67")
+            .child(latestShort),
+        ),
+    )
+    // Digital Logic Analyzer Orthogonal Step Trace
+    .child(
+      div()
+        .relative()
+        .w_full()
+        .h(plotH)
+        .children(
+          railPaths.map((p) =>
+            globalThis.window.paint_path(p, "#ffffff10").absolute().inset_0(),
+          ),
+        )
+        .when(Boolean(floorPath), (el) =>
+          el.child(globalThis.window.paint_path(floorPath, "#ffffff1e").absolute().inset_0()),
+        )
+        .children(
+          segDraws
+            .map((sd) =>
+              sd.fillPath
+                ? globalThis.window
+                    .paint_path(sd.fillPath, withAlpha(sd.col, sd.phase === "thinking" ? "1e" : "2c"))
+                    .absolute()
+                    .inset_0()
+                : null,
+            )
+            .filter(Boolean),
+        )
+        .children(
+          segDraws
+            .map((sd) =>
+              sd.edgePath
+                ? globalThis.window
+                    .paint_path(sd.edgePath, withAlpha(sd.col, "90"))
+                    .absolute()
+                    .inset_0()
+                : null,
+            )
+            .filter(Boolean),
+        )
+        .children(
+          segDraws
+            .map((sd) =>
+              sd.capPath
+                ? globalThis.window
+                    .paint_path(sd.capPath, withAlpha(sd.col, "ee"))
+                    .absolute()
+                    .inset_0()
+                : null,
+            )
+            .filter(Boolean),
+        )
+        .when(trace.hasSignal, (el) =>
+          el.child(
+            div()
+              .absolute()
+              .right(1)
+              .top(dotTop)
+              .size(6)
+              .flex()
+              .items_center()
+              .justify_center()
+              .when(isWorking && motion.ambient, (d) =>
+                d.child(
+                  div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_full()
+                    .bg(withAlpha(lastCol, "55"))
+                    .loop("opacity", { from: 0.2, to: 0.95, period: 950, easing: "ease-in-out" }),
+                ),
+              )
+              .child(div().size(2.5).rounded_full().bg(isWorking ? "#ffffff" : lastCol)),
+          ),
+        ),
+    );
 }
 
 function renderVerticalHudTape({
@@ -512,168 +984,43 @@ export function renderMonolithicFcsVisor({
     .join(" · ");
 
   const hasLegacySignal = Boolean(osc?.hasSignal);
-  const effectiveCockpit =
-    cockpit && typeof cockpit === "object"
-      ? hasLegacySignal && !Array.isArray(cockpit.speedHistory)
-        ? { ...cockpit, speedHistory: osc.normalized }
-        : cockpit
-      : {
-          phase: isWorking ? "streaming" : "idle",
-          tokPerSec: hasLegacySignal ? (osc?.peak ?? 1) : null,
-          speedHistory: hasLegacySignal ? (osc?.normalized ?? []) : [],
-        };
-
-  const wave = buildOscilloscopeWaveform(effectiveCockpit, now, 14);
-  const primaryPts =
-    Array.isArray(wave.primary) && wave.primary.length >= 2
-      ? wave.primary
-      : Array.isArray(osc?.normalized)
-        ? osc.normalized
+  const rawSpeedHistory =
+    cockpit && Array.isArray(cockpit.speedHistory) && cockpit.speedHistory.length > 0
+      ? cockpit.speedHistory
+      : hasLegacySignal && Array.isArray(osc?.normalized)
+        ? osc.normalized.map((v) => v * (osc?.peak ?? 1))
         : [];
-  const secondaryPts =
-    Array.isArray(wave.secondary) && wave.secondary.length >= 2 ? wave.secondary : [];
-  const hasWaveSignal = wave.mode !== "idle" || hasLegacySignal;
+  const txRateSeries = buildWingTxRateSeries(
+    rawSpeedHistory,
+    speedLive ? speedVal : null,
+    peakSpeedVal,
+    22,
+  );
+  const phaseLogicTrace = buildWingPhaseLogicTrace(
+    cockpit?.phaseHistory,
+    cockpit?.phase || (isWorking ? "streaming" : "idle"),
+    cockpit?.activeTool?.name || null,
+    now,
+    18,
+  );
 
-  const modeColorMap = {
-    streaming: isWorking ? t.working : t.accent,
-    thinking: t.accent,
-    tool: t.ansi6 || t.working,
-    compacting: effectiveCockpit?.compaction?.active
-      ? t.info || t.ansi6 || t.accent
-      : t.warning || t.ansi3 || t.blocked,
-    blocked: t.blocked,
-    idle: t.accent,
-  };
-  const waveCol = modeColorMap[wave.mode] || (isWorking ? t.working : t.accent);
-  const altCol = wave.mode === "blocked" ? t.warning || t.ansi3 || t.blocked : pal.cool;
+  // Exact horizontal wing slots nestled between the Left/Right Vertical HUD Tapes and Bi-Wings
+  const tapeInnerEdge = 22;
+  const wingClearance = gyroGeo.wingR2 + 6;
+  const leftWingW = Math.max(0, Math.floor(safeVisorW * 0.5 - wingClearance - tapeInnerEdge));
+  const rightWingLeft = Math.ceil(safeVisorW * 0.5 + wingClearance);
+  const rightWingW = Math.max(0, Math.floor(safeVisorW - tapeInnerEdge - rightWingLeft));
+  const wingPlotH = isSmallGyro ? 48 : isLargeGyro ? 56 : 52;
+  const wingPlotTop = Math.round(gyroGeo.chamberH * 0.5 - wingPlotH * 0.5 - 3);
 
-  // Horizon-Locked Bipolar Dual-Harmonic Carrier Wave (`y = 50.0% ± 15%`)
-  // Emerges from the Left Vertical Tape's 50% center datum (`6.5%`), passes symmetrically
-  // through the Twin Wings `((  ◯  ))` (eclipsed behind the Gyro Core Shield), and docks
-  // into the Right Vertical Tape's 50% center datum (`93.5%`) — zero flat step plateaus!
-  const waveXStart = 6.5;
-  const waveXSpan = 87.0;
-  const waveYCenter = 50.0;
-  const waveMaxAmp = hasWaveSignal ? 14.5 : 4.5;
-
-  let areaPath = null;
-  let glowStroke = null;
-  let crestStroke = null;
-  let harmonicStroke = null;
-  let horizonDatumStroke = null;
-  let lastCoord = null;
-  const stemEls = [];
-
-  if (canPaint && primaryPts.length >= 2) {
-    const sampleCount = 18;
-    const resample = (arr, n) =>
-      Array.from({ length: n }, (_, idx) => {
-        const pos = (idx / (n - 1)) * (arr.length - 1);
-        const i0 = Math.floor(pos);
-        const i1 = Math.min(arr.length - 1, i0 + 1);
-        const frac = pos - i0;
-        return arr[i0] * (1 - frac) + arr[i1] * frac;
-      });
-    const pSamples = resample(primaryPts, sampleCount);
-    const sSamples =
-      secondaryPts.length >= 2 ? resample(secondaryPts, sampleCount) : pSamples.map((v) => v * 0.7);
-    const phaseShift = ((now / 520) % (Math.PI * 2)) * (isWorking ? 1 : 0);
-
-    const coords = [];
-    const secCoords = [];
-    for (let i = 0; i < sampleCount; i++) {
-      const u = i / (sampleCount - 1);
-      const x = waveXStart + u * waveXSpan;
-      // Smooth window taper at both Vertical HUD Tape anchor endpoints (`u=0` & `u=1` lock near 50%!)
-      const edgeTaper = i === 0 || i === sampleCount - 1 ? 0.08 : Math.pow(Math.sin(Math.PI * u), 0.55);
-      const energy = Math.max(0.12, Math.min(1.0, pSamples[i]));
-      const secEnergy = Math.max(0.1, Math.min(1.0, sSamples[i]));
-      const carrier = Math.sin(u * Math.PI * 5.5 - phaseShift);
-      const conjCarrier = -Math.sin(u * Math.PI * 5.5 - phaseShift + 0.55);
-      const dy1 = carrier * energy * edgeTaper * waveMaxAmp;
-      const dy2 = conjCarrier * secEnergy * edgeTaper * (waveMaxAmp * 0.76);
-      coords.push([x, waveYCenter - dy1]);
-      secCoords.push([x, waveYCenter - dy2]);
-    }
-
-    lastCoord = coords[coords.length - 1];
-
-    // Symmetric bipolar plasma envelope between primary wave and conjugate harmonic
-    let envPb = appendBezierWave(PathBuilder.fill(), coords);
-    const revSec = [...secCoords].reverse();
-    envPb = envPb.line_to(`${revSec[0][0].toFixed(1)}%`, `${revSec[0][1].toFixed(1)}%`);
-    for (let i = 1; i < revSec.length; i++) {
-      const [x0, y0] = revSec[i - 1];
-      const [x1, y1] = revSec[i];
-      const mx = ((x0 + x1) / 2).toFixed(1);
-      envPb = envPb.cubic_bezier_to(
-        `${x1.toFixed(1)}%`,
-        `${y1.toFixed(1)}%`,
-        `${mx}%`,
-        `${y0.toFixed(1)}%`,
-        `${mx}%`,
-        `${y1.toFixed(1)}%`,
-      );
-    }
-    areaPath = envPb.close().build();
-    glowStroke = appendBezierWave(PathBuilder.stroke(3.4), coords).build();
-    crestStroke = appendBezierWave(PathBuilder.stroke(1.45), coords).build();
-    harmonicStroke = appendBezierWave(PathBuilder.stroke(1.05), secCoords).build();
-    horizonDatumStroke = buildDashedPolyline(
-      [
-        [`${waveXStart.toFixed(1)}%`, "50.0%"],
-        [`${(waveXStart + waveXSpan).toFixed(1)}%`, "50.0%"],
-      ],
-      0.9,
-      [3, 4],
-    );
-
-    if (hasWaveSignal) {
-      for (let i = 1; i < coords.length - 1; i++) {
-        const [x, y] = coords[i];
-        if (Math.abs(y - waveYCenter) < 1.2) continue;
-        const stem = buildStrokePath(
-          [
-            [`${x.toFixed(1)}%`, `${y.toFixed(1)}%`],
-            [`${x.toFixed(1)}%`, "50.0%"],
-          ],
-          0.85,
-          false,
-        );
-        if (stem) {
-          stemEls.push(
-            globalThis.window
-              .paint_path(stem, withAlpha(waveCol, "20"))
-              .absolute()
-              .inset_0(),
-          );
-        }
-      }
-    }
-  }
-
-  let fillBg = withAlpha(waveCol, hasWaveSignal ? "20" : "0a");
-  let lineBg = withAlpha(waveCol, hasWaveSignal ? "d8" : "66");
-  if (canPaint && Background?.linear_gradient) {
-    fillBg = Background.linear_gradient(
-      90,
-      withAlpha(altCol, hasWaveSignal ? "22" : "0a"),
-      withAlpha(waveCol, hasWaveSignal ? "2a" : "0e"),
-    );
-    if (typeof fillBg.color_space === "function") fillBg = fillBg.color_space("oklab");
-    lineBg = Background.linear_gradient(
-      90,
-      withAlpha(altCol, hasWaveSignal ? "d0" : "58"),
-      withAlpha(waveCol, hasWaveSignal ? "ee" : "70"),
-    );
-    if (typeof lineBg.color_space === "function") lineBg = lineBg.color_space("oklab");
-  }
-
-  const playheadTop = lastCoord
-    ? Math.round((lastCoord[1] / 100) * gyroGeo.chamberH)
-    : Math.round(gyroGeo.chamberH * 0.5);
-  const isAlertWave = wave.mode === "blocked" || wave.mode === "compacting";
-  const showPlayhead = primaryPts.length > 0 && (isWorking || isAlertWave);
+  const isAlertWave = Boolean(
+    cockpit?.pendingAsk || cockpit?.phase === "blocked" || isCompactActive,
+  );
+  const waveCol = cockpit?.pendingAsk || cockpit?.phase === "blocked"
+    ? t.blocked
+    : isCompactActive
+      ? t.warning || t.ansi3 || t.working
+      : t.accent;
 
   const segColor = (key) => {
     if (key === "thinking") return t.accent;
@@ -800,61 +1147,6 @@ export function renderMonolithicFcsVisor({
         .child(renderSlashOverlay(isAlertWave ? withAlpha(waveCol, "0d") : "#ffffff04", 1.0, 11))
         .child(div().absolute().top(6).bottom(6).left("22%").w(1).bg("#ffffff06"))
         .child(div().absolute().top(6).bottom(6).left("78%").w(1).bg("#ffffff06"))
-        // Z-1: Horizon-Locked Bipolar Holographic Dual-Harmonic Carrier Wave
-        .when(Boolean(horizonDatumStroke), (el) =>
-          el.child(
-            globalThis.window
-              .paint_path(horizonDatumStroke, "#ffffff14")
-              .absolute()
-              .inset_0(),
-          ),
-        )
-        .when(Boolean(areaPath), (el) =>
-          el.child(globalThis.window.paint_path(areaPath, fillBg).absolute().inset_0()),
-        )
-        .children(stemEls)
-        .when(Boolean(harmonicStroke), (el) =>
-          el.child(
-            globalThis.window
-              .paint_path(harmonicStroke, withAlpha(altCol, hasWaveSignal ? "50" : "1e"))
-              .absolute()
-              .inset_0(),
-          ),
-        )
-        .when(Boolean(glowStroke), (el) =>
-          el.child(
-            globalThis.window
-              .paint_path(glowStroke, withAlpha(waveCol, hasWaveSignal ? "26" : "0c"))
-              .absolute()
-              .inset_0(),
-          ),
-        )
-        .when(Boolean(crestStroke), (el) =>
-          el.child(globalThis.window.paint_path(crestStroke, lineBg).absolute().inset_0()),
-        )
-        .when(showPlayhead, (el) =>
-          el.child(
-            div()
-              .absolute()
-              .right(17)
-              .top(playheadTop - 3.5)
-              .size(7)
-              .flex()
-              .items_center()
-              .justify_center()
-              .child(
-                div()
-                  .absolute()
-                  .inset_0()
-                  .rounded_full()
-                  .bg(withAlpha(waveCol, "48"))
-                  .when(motion.ambient, (h) =>
-                    h.loop("opacity", { from: 0.2, to: 0.9, period: 1100, easing: "ease-in-out" }),
-                  ),
-              )
-              .child(div().size(3).rounded_full().bg("#ffffff")),
-          ),
-        )
         // Z-2: Left (`THRPT`) & Right (`CACHE`) Fighter-Jet Vertical Calibrated HUD Tapes
         .child(
           renderVerticalHudTape({
@@ -1300,7 +1592,38 @@ export function renderMonolithicFcsVisor({
                 ),
             ),
         )
-        // ── Z-5: FOUR SUBORDINATE CORNER VIEWFINDER CALLOUT TAGS ─────────────
+        // ── Z-5: REAL-DATA DUAL-WING FLIGHT RECORDERS + CORNER VIEWFINDER TAGS ─
+        .when(leftWingW >= 28, (el) => {
+          const leftWing = renderLeftTxRateWing({
+            leftPx: tapeInnerEdge,
+            topPx: wingPlotTop,
+            widthPx: leftWingW,
+            heightPx: wingPlotH,
+            series: txRateSeries,
+            isLive: speedLive,
+            isWorking,
+            canPaint,
+            motion,
+            t,
+            pal,
+          });
+          return leftWing ? el.child(leftWing) : el;
+        })
+        .when(rightWingW >= 28, (el) => {
+          const rightWing = renderRightPhaseLogicWing({
+            leftPx: rightWingLeft,
+            topPx: wingPlotTop,
+            widthPx: rightWingW,
+            heightPx: wingPlotH,
+            trace: phaseLogicTrace,
+            isWorking,
+            canPaint,
+            motion,
+            t,
+            pal,
+          });
+          return rightWing ? el.child(rightWing) : el;
+        })
         // Top-Left Corner: BURN (Interactive Cost Ledger Trigger)
         .child(
           v_flex()

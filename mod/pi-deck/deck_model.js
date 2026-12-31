@@ -4337,5 +4337,178 @@ export function buildCenteredBiWingGyroGeometry({
   };
 }
 
+/**
+ * Pure unipolar real throughput history series for the Left Wing `TX RATE` plot.
+ * Zero fake sine modulation and zero edge tapering — every vertex represents a real
+ * sample from `speedHistory` (plus optional live `tokPerSec` appended at the right edge).
+ */
+export function buildWingTxRateSeries(
+  speedHistory,
+  liveSpeed = null,
+  referencePeak = null,
+  maxPoints = 22,
+) {
+  const limit = Math.max(4, Math.min(48, Math.floor(Number(maxPoints) || 22)));
+  const raw = Array.isArray(speedHistory)
+    ? speedHistory.filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
+    : [];
+  const hasLive = typeof liveSpeed === "number" && Number.isFinite(liveSpeed) && liveSpeed > 0;
+  const combined = hasLive ? [...raw, liveSpeed] : raw;
+  const samples = combined.slice(-limit);
+  const hasPositive = samples.some((v) => v > 0);
+  if (samples.length === 0 || !hasPositive) {
+    return {
+      hasSignal: false,
+      samples: [],
+      normalized: [],
+      peak: 0,
+      latest: 0,
+      latestNorm: 0,
+      pointCount: 0,
+    };
+  }
+  const sampleMax = Math.max(...samples);
+  const refPeak =
+    typeof referencePeak === "number" && Number.isFinite(referencePeak) && referencePeak > 0
+      ? referencePeak
+      : 0;
+  const peak = Math.max(1, sampleMax, refPeak);
+  const normalized = samples.map((v) => Math.max(0, Math.min(1, v / peak)));
+  const latest = samples[samples.length - 1];
+  return {
+    hasSignal: true,
+    samples,
+    normalized,
+    peak,
+    latest,
+    latestNorm: normalized[normalized.length - 1],
+    pointCount: samples.length,
+  };
+}
+
+/**
+ * Pure time-proportional digital logic analyzer trace for the Right Wing `PHASE PULSE` plot.
+ * Maps real `cockpit.phaseHistory` segments to discrete horizontal rails:
+ *   idle (0.06) < thinking (0.24) < tool (0.58) < compacting (0.76) < streaming (0.90) < blocked (0.98)
+ */
+export function buildWingPhaseLogicTrace(
+  phaseHistory,
+  currentPhase = "idle",
+  activeToolName = null,
+  now = Date.now(),
+  maxSegments = 16,
+) {
+  const ts = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+  const limit = Math.max(4, Math.min(28, Math.floor(Number(maxSegments) || 16)));
+  const levelForPhase = (p) => {
+    const k = String(p || "idle").toLowerCase();
+    if (k === "blocked") return 0.98;
+    if (k === "streaming") return 0.90;
+    if (k === "compacting") return 0.76;
+    if (k === "tool") return 0.58;
+    if (k === "thinking") return 0.24;
+    return 0.06;
+  };
+  const labelForItem = (item) => {
+    const k = String(item.phase || "idle").toLowerCase();
+    if (k === "tool" && item.toolName) return String(item.toolName).toUpperCase().slice(0, 10);
+    if (k === "streaming") return "STREAM";
+    if (k === "thinking") return "THINK";
+    if (k === "compacting") return "CMPCT";
+    if (k === "blocked") return "ASK";
+    return "IDLE";
+  };
+
+  const rawItems = Array.isArray(phaseHistory)
+    ? phaseHistory
+        .filter((it) => it && typeof it === "object" && typeof it.phase === "string")
+        .map((it) => {
+          const phase = String(it.phase).toLowerCase();
+          const start =
+            typeof it.startedAt === "number" && Number.isFinite(it.startedAt)
+              ? it.startedAt
+              : ts - 1000;
+          const end =
+            typeof it.endedAt === "number" && Number.isFinite(it.endedAt)
+              ? Math.max(start, it.endedAt)
+              : Math.max(start, ts);
+          return {
+            phase,
+            toolName: it.toolName ? String(it.toolName) : null,
+            startedAt: start,
+            endedAt: end,
+            durationMs: Math.max(120, end - start),
+          };
+        })
+    : [];
+
+  let items = rawItems.slice(-limit);
+  const curKey = String(currentPhase || "idle").toLowerCase();
+  const last = items[items.length - 1];
+  if (
+    curKey !== "idle" &&
+    (!last || (last.phase !== curKey && last.endedAt < ts - 250))
+  ) {
+    items.push({
+      phase: curKey,
+      toolName: activeToolName ? String(activeToolName) : null,
+      startedAt: ts - 600,
+      endedAt: ts,
+      durationMs: 600,
+    });
+    if (items.length > limit) items = items.slice(-limit);
+  }
+
+  if (items.length === 0) {
+    return {
+      hasSignal: false,
+      segments: [],
+      count: 0,
+      latestPhase: "idle",
+      tooltip: "Phase logic trace · Standby",
+    };
+  }
+
+  // Softly compress duration (`pow(ms, 0.55)`) so brief 150ms tool bursts remain legible
+  // alongside multi-second thinking/streaming spans while preserving relative duration order.
+  const weights = items.map((it) => Math.max(14, Math.pow(it.durationMs, 0.55)));
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+  const minW = Math.min(0.055, 0.65 / items.length);
+  const rawWidths = weights.map((w) => Math.max(minW, w / totalWeight));
+  const widthSum = rawWidths.reduce((a, b) => a + b, 0) || 1;
+
+  let cursor = 0;
+  const segments = items.map((it, idx) => {
+    const w = rawWidths[idx] / widthSum;
+    const u0 = cursor;
+    const u1 = idx === items.length - 1 ? 1.0 : Math.min(1.0, cursor + w);
+    cursor = u1;
+    const label = labelForItem(it);
+    return {
+      phase: it.phase,
+      toolName: it.toolName,
+      label,
+      durationMs: it.durationMs,
+      level: levelForPhase(it.phase),
+      u0: Number(u0.toFixed(4)),
+      u1: Number(u1.toFixed(4)),
+    };
+  });
+
+  const summary = segments
+    .slice(-5)
+    .map((s) => `${s.label} ${(s.durationMs / 1000).toFixed(1)}s`)
+    .join(" → ");
+
+  return {
+    hasSignal: true,
+    segments,
+    count: segments.length,
+    latestPhase: segments[segments.length - 1].phase,
+    tooltip: `Phase pulse (old → new): ${summary}`,
+  };
+}
+
+
 
 
