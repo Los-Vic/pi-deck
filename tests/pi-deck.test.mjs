@@ -3649,8 +3649,8 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
     assert.ok(hasCall(interlockH, "bg", "#040406"));
     assert.ok(!hasCall(interlockH, "border_1"), "interlock well must NOT have outer border_1");
     assert.ok(
-      interlockH.kids[0].kids.some((c) => hasCall(c, "bg", "#282b34") && hasCall(c, "w", 1.5)),
-      "unlatched interlock trigger should show dormant #282b34 left slit",
+      painted.some((e) => e.paint === "#282b34"),
+      "unlatched interlock trigger should paint dormant #282b34 left slit clipped to chamfer",
     );
     assert.ok(
       painted.some((e) => e.paint === "#cbd5e1b0"),
@@ -3664,6 +3664,32 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
       !painted.some((e) => e.paint?.type === "linear_gradient"),
       "latched interlock trigger must NOT paint linear_gradient wash",
     );
+
+    // Verify !canPaint fallback clips both dormant slit and active blade at top("24%")
+    const savedPaintPath = globalThis.window.paint_path;
+    try {
+      globalThis.window.paint_path = undefined;
+      const interlockFallback = lensMod.renderInterlockKeyBank({
+        items: [
+          { id: "fb-off", label: "PLAN", latched: false },
+          { id: "fb-on", label: "EXEC", latched: true },
+        ],
+      });
+      assert.ok(
+        interlockFallback.kids[0].kids.some(
+          (c) => hasCall(c, "top", "24%") && hasCall(c, "bg", "#282b34") && hasCall(c, "w", 1.5),
+        ),
+        "!canPaint unlatched interlock trigger should clip dormant #282b34 slit at top 24%",
+      );
+      assert.ok(
+        interlockFallback.kids[1].kids.some(
+          (c) => hasCall(c, "top", "24%") && hasCall(c, "w", 2.5),
+        ),
+        "!canPaint active interlock trigger should clip light-blade at top 24%",
+      );
+    } finally {
+      globalThis.window.paint_path = savedPaintPath;
+    }
 
     const interlockV = lensMod.renderInterlockKeyBank({
       id: "stack-v",

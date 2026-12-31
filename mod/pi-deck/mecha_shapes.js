@@ -1001,7 +1001,7 @@ export function renderSkillChipShell({
       el.child(paintPath(topRightBevel, isFull ? withAlpha(accentCol, "cc") : withAlpha(amberCol, "aa"))),
     )
     // Left metallic contact pin
-    .child(div().absolute().left(0).top(0).bottom(5).w(pinW).bg(pinCol))
+    .child(div().absolute().left(0).top("1%").bottom("26%").w(pinW).bg(pinCol))
     // Tiny 2px top-right corner notch
     .when(Boolean(notchCol), (el) =>
       el.child(div().absolute().top(2).right(4).w(2).h(2).bg(notchCol)),
@@ -1035,14 +1035,14 @@ export function renderOrdnanceSwitchKey({
   const canPaint = Boolean(globalThis.window?.paint_path);
 
   const verts = [
-    pt(11, 2),
-    pt(99.5, 2),
-    pt(89, 98),
-    pt(0.5, 98),
+    pt(9.5, 2),
+    pt(98, 2),
+    pt(90.5, 98),
+    pt(2, 98),
   ];
   const polyFill = canPaint ? buildPolygonFill(verts) : null;
   const polyStroke = canPaint ? buildClosedPolyStroke(verts, 1.0) : null;
-  const leadingPts = [pt(11, 2), pt(0.5, 98), pt(42, 98)];
+  const leadingPts = [pt(9.5, 2), pt(2, 98), pt(44, 98)];
   const leadingBlade = canPaint ? buildStrokePath(leadingPts, hasLive ? 2.2 : 1.5, false) : null;
   const leadingCore = canPaint && hasLive ? buildStrokePath(leadingPts, 1.0, false) : null;
   const bladePulse =

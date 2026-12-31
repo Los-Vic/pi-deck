@@ -643,6 +643,8 @@ export function renderObsidianLightKey({
   const canPaint = Boolean(globalThis.window?.paint_path);
   const tl = Math.max(0, Math.min(45, Number(cutTL) || 0));
   const br = Math.max(0, Math.min(45, Number(cutBR) || 0));
+  const tlX = tl * 0.65;
+  const brX = br * 0.65;
   const hasChamfer = (tl > 0 || br > 0) && canPaint;
   const side = bladeSide === "left" || bladeSide === "top" ? bladeSide : "bottom";
   const rimCol = isLit
@@ -657,8 +659,6 @@ export function renderObsidianLightKey({
   let polyStroke = null;
   let topGlintStroke = null;
   if (hasChamfer) {
-    const tlX = tl * 0.65;
-    const brX = br * 0.65;
     const verts = [];
     if (tl > 0) {
       verts.push(["0.00%", `${tl.toFixed(2)}%`]);
@@ -723,33 +723,36 @@ export function renderObsidianLightKey({
   }
 
   // Light-blade emitter or dormant optical slit
+  const bladeTop = hasChamfer && tl > 0 ? `${tl.toFixed(2)}%` : 0;
+  const bladeLeft = hasChamfer && tl > 0 ? `${tlX.toFixed(2)}%` : 0;
+  const bladeRight = hasChamfer && br > 0 ? `${brX.toFixed(2)}%` : 0;
   if (isLit) {
     if (side === "left") {
       el = el
         .child(
           div()
             .absolute()
-            .top(0)
+            .top(bladeTop)
             .bottom(0)
             .left(0)
             .w(2)
             .bg(bladeCol)
             .when(Boolean(pulse), (b) => b.loop("opacity", pulse)),
         )
-        .child(div().absolute().top(0).bottom(0).left(0).w(1).bg("#ffffffa8"));
+        .child(div().absolute().top(bladeTop).bottom(0).left(0).w(1).bg("#ffffffa8"));
     } else if (side === "top") {
       el = el
         .child(
           div()
             .absolute()
             .top(0)
-            .left(0)
-            .right(0)
+            .left(bladeLeft)
+            .right(bladeRight)
             .h(2)
             .bg(bladeCol)
             .when(Boolean(pulse), (b) => b.loop("opacity", pulse)),
         )
-        .child(div().absolute().top(0).left(0).right(0).h(1).bg("#ffffffa8"));
+        .child(div().absolute().top(0).left(bladeLeft).right(bladeRight).h(1).bg("#ffffffa8"));
     } else {
       el = el
         .child(
@@ -757,12 +760,12 @@ export function renderObsidianLightKey({
             .absolute()
             .bottom(0)
             .left(0)
-            .right(0)
+            .right(bladeRight)
             .h(2)
             .bg(bladeCol)
             .when(Boolean(pulse), (b) => b.loop("opacity", pulse)),
         )
-        .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#ffffffa8"));
+        .child(div().absolute().bottom(0).left(0).right(bladeRight).h(1).bg("#ffffffa8"));
     }
   } else {
     if (!hasChamfer && !isHovered) {
@@ -770,11 +773,11 @@ export function renderObsidianLightKey({
     }
     const dormantCol = isHovered ? "#686e7c" : "#282b34";
     if (side === "left") {
-      el = el.child(div().absolute().top(0).bottom(0).left(0).w(1.5).bg(dormantCol));
+      el = el.child(div().absolute().top(bladeTop).bottom(0).left(0).w(1.5).bg(dormantCol));
     } else if (side === "top") {
-      el = el.child(div().absolute().top(0).left(0).right(0).h(1.5).bg(dormantCol));
+      el = el.child(div().absolute().top(0).left(bladeLeft).right(bladeRight).h(1.5).bg(dormantCol));
     } else {
-      el = el.child(div().absolute().bottom(0).left(0).right(0).h(1.5).bg(dormantCol));
+      el = el.child(div().absolute().bottom(0).left(0).right(bladeRight).h(1.5).bg(dormantCol));
     }
   }
 
@@ -1349,6 +1352,9 @@ export function renderInterlockKeyBank({
   const bladeCore = canPaint
     ? buildStrokePath([verts[4], verts[0], verts[1]], 1.0, false)
     : null;
+  const dormantSlit = canPaint
+    ? buildStrokePath([verts[4], verts[0]], 1.5, false)
+    : null;
 
   for (let i = 0; i < items.length; i++) {
     const item = items[i] || {};
@@ -1410,11 +1416,19 @@ export function renderInterlockKeyBank({
           );
       } else {
         slot = slot
-          .child(div().absolute().top(0).bottom(0).left(0).w(2.5).bg(lampCol))
-          .child(div().absolute().top(0).bottom(0).left(0).w(1).bg("#ffffffaa"));
+          .child(div().absolute().top("24%").bottom(0).left(0).w(2.5).bg(lampCol))
+          .child(div().absolute().top("24%").bottom(0).left(0).w(1).bg("#ffffffaa"));
       }
     } else {
-      slot = slot.child(div().absolute().top(0).bottom(0).left(0).w(1.5).bg(dormantSlitCol));
+      if (canPaint && dormantSlit) {
+        slot = slot.child(
+          globalThis.window.paint_path(dormantSlit, dormantSlitCol).absolute().inset_0(),
+        );
+      } else {
+        slot = slot.child(
+          div().absolute().top("24%").bottom(0).left(0).w(1.5).bg(dormantSlitCol),
+        );
+      }
     }
 
     slot = slot.child(

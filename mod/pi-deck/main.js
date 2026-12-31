@@ -8837,15 +8837,17 @@ export default class PiDeck extends View {
                                       r.hPct >= 40 &&
                                       (f.added > 0 || f.removed > 0);
 
+                                    const hasBottomRow = showPct || showDiffStats;
                                     const tileEl = v_flex()
                                       .id(`deck-treemap-${f.key}`)
                                       .relative()
                                       .w_full()
                                       .h(tileH)
-                                      .px(3.5)
-                                      .when(isShortTile, (el) => el.pt(1.5).pb(3))
+                                      .px(4.5)
+                                      .when(isShortTile, (el) => el.pt(1.5).pb(2))
                                       .when(!isShortTile, (el) => el.py(2))
-                                      .justify_between()
+                                      .when(hasBottomRow, (el) => el.justify_between())
+                                      .when(!hasBottomRow, (el) => el.justify_center())
                                       .overflow_hidden()
                                       .cursor_pointer()
                                       .bg("#040406")
@@ -8915,9 +8917,10 @@ export default class PiDeck extends View {
                                         el.child(
                                           div()
                                             .absolute()
-                                            .top(0)
-                                            .left(0)
-                                            .size(3.5)
+                                            .top(1.5)
+                                            .left(1.5)
+                                            .w(2)
+                                            .h(3.5)
                                             .bg(workerCol),
                                         ),
                                       )
@@ -8926,11 +8929,12 @@ export default class PiDeck extends View {
                                           div()
                                             .relative()
                                             .w_full()
+                                            .pr(1)
                                             .truncate()
                                             .font_family(monoFont())
-                                            .text_size(8)
+                                            .text_size(hasBottomRow ? 8 : 7.5)
                                             .font_bold()
-                                            .line_height(1.2)
+                                            .line_height(1.05)
                                             .text_color(
                                               isSelected || isHot || isReticleLocked
                                                 ? "#eceae4"
