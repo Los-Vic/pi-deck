@@ -2,10 +2,25 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CustomEditor, type ExtensionContext, type ToolRenderers } from "@earendil-works/pi-coding-agent";
-import { type Component, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { type Component, type TUI, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { CockpitActiveTool, CockpitPhase } from "./herdr-bridge.ts";
+import {
+  buildMechaRelayFrames,
+  canUseTruecolorStyle,
+  computeCompactionBudget,
+  phaseToneToken,
+  renderBrailleSparkline,
+  renderCompactionTachBar,
+  renderDiffRatioBar,
+  renderGradientRule,
+  renderRelayRail,
+  renderSegmentedFuelGauge,
+} from "./tui-avionics.ts";
 
 export const DEFAULT_DECK_TITLE = "GRAY'S CONTROL CENTER";
+const HARNESS_WIDGET_KEY = "pi-deck-harness";
+const RELAY_TICK_MS = 120;
+const PHASE_DETENT_FLASH_MS = 160;
 export const COCKPIT_TOOL_NAMES = new Set<string>([
   "bash",
   "read",
@@ -113,8 +128,11 @@ export interface CockpitFooterInput {
   contextPercent: number | null;
   contextTokens: number | null;
   contextWindow: number | null;
+  reserveTokens?: number | null;
+  compactionEnabled?: boolean;
   cacheHitPct: number | null;
   tokPerSec: number | null;
+  speedHistory?: ReadonlyArray<number>;
   totalCost: number;
   modelId: string;
   thinkingLevel: string;
@@ -129,12 +147,31 @@ export interface CockpitEditorBorderInput {
   thinkingLevel: string;
   activeTier?: string | null;
   isBashMode: boolean;
+  isWorking?: boolean;
+  relayTick?: number;
+  laserPhase?: number;
+  phase?: CockpitPhase;
+  compacting?: boolean;
+  tokPerSec?: number | null;
+}
+
+export interface CockpitEditorBottomMeta {
+  phase?: CockpitPhase;
+  phaseElapsedMs?: number | null;
+  tokPerSec?: number | null;
+  speedHistory?: ReadonlyArray<number>;
+  compacting?: boolean;
+  activeToolName?: string | null;
+  phaseFlash?: boolean;
 }
 
 export interface CockpitToolState {
   isRunning: boolean;
   isError: boolean;
   durationMs: number | undefined;
+  diffAdded?: number;
+  diffRemoved?: number;
+  exitCode?: number | null;
 }
 
 export interface CockpitUiTelemetrySource {
@@ -142,9 +179,13 @@ export interface CockpitUiTelemetrySource {
   terminalId: string;
   isWorking(): boolean;
   getPhase(): CockpitPhase;
+  getPhaseStartedAt?: () => number | null;
+  isCompacting?: () => boolean;
   getTokPerSec(): number | null;
+  getSpeedHistory?: () => ReadonlyArray<number>;
   getCacheHitPct(): number | null;
   getActiveTool(): CockpitActiveTool | null;
+  getCompactionConfig?: (ctx: ExtensionContext) => { enabled: boolean; reserveTokens: number | null };
   getRoleId(ctx: ExtensionContext): string | null;
   isRoleWritable(ctx: ExtensionContext): boolean;
   getParentAddress(): string | null;
@@ -271,6 +312,7 @@ function buildFramedLine(
   width: number,
   borderStyle: (s: string) => string,
   dottedFill = false,
+  customFill?: (gapWidth: number) => string,
 ): string {
   if (width <= 0) return "";
   const leftW = visibleWidth(left);
@@ -278,8 +320,9 @@ function buildFramedLine(
 
   if (leftW + rightW <= width) {
     const gap = width - leftW - rightW;
-    const fill = dottedFill ? buildDottedFill(gap) : "─".repeat(gap);
-    return left + borderStyle(fill) + right;
+    if (gap <= 0) return left + right;
+    const fill = customFill ? customFill(gap) : borderStyle(dottedFill ? buildDottedFill(gap) : "─".repeat(gap));
+    return left + fill + right;
   }
 
   // Need to truncate gracefully so total visibleWidth === width (or <= width when tiny)
@@ -290,7 +333,8 @@ function buildFramedLine(
   const fittedLeft = leftW > leftBudget ? truncateToWidth(left, leftBudget, "") : left;
   const actualLeftW = visibleWidth(fittedLeft);
   const gap = Math.max(0, width - actualLeftW - actualRightW);
-  return fittedLeft + (gap > 0 ? borderStyle("─".repeat(gap)) : "") + fittedRight;
+  const fill = gap > 0 ? (customFill ? customFill(gap) : borderStyle("─".repeat(gap))) : "";
+  return fittedLeft + fill + fittedRight;
 }
 
 function ensureWidthExact(line: string, width: number, fillChar = "─", borderStyle?: (s: string) => string): string {
@@ -348,9 +392,19 @@ export function formatHeaderLines(
     coordLeft = `  ${dim("WORKSPACE // ")}${toolTitle(wsName)}${branchSeg}   ${dim("ENGINE // ")}${accent(modelLabel)}${dim(" · ")}${muted(thinkingUpper)}`;
   }
 
-  const line1 = ensureWidthExact(buildFramedLine(topLeft, topRight, width, border, false), width, "─", border);
+  const useTruecolor = canUseTruecolorStyle(theme);
+  const topFill = useTruecolor
+    ? (gap: number) =>
+        renderGradientRule(gap, input.isSubagent ? "warning" : "accent", "border", theme)
+    : undefined;
+  const line1 = ensureWidthExact(
+    buildFramedLine(topLeft, topRight, width, border, false, topFill),
+    width,
+    "─",
+    border,
+  );
 
-  const hintRight = width >= 44 ? dim("[/cockpit-ui · ctrl+o]") + "  " : "";
+  const hintRight = width >= 44 ? dim("[/hud · ctrl+o]") + "  " : "";
   let line2: string;
   if (hintRight && visibleWidth(coordLeft) + 2 + visibleWidth(hintRight) <= width) {
     const gap = width - visibleWidth(coordLeft) - visibleWidth(hintRight);
@@ -406,7 +460,14 @@ export function formatEditorTopBorder(
 
   // Avoid over-wide left label on tight widths (do not double-wrap already colored rightBadge)
   const safeRight = visibleWidth(right) > Math.floor(width * 0.55) ? rightBadge + borderColor(" ─") : right;
-  return ensureWidthExact(buildFramedLine(left, safeRight, width, border, true), width, "─", border);
+  // Motion Plan 1: Top border remains a calm, razor-clean dark-carbon datum rail at all times;
+  // live kinetic feedback is driven purely by the bottom-left 0.1s tactical chrono & sparkline.
+  return ensureWidthExact(
+    buildFramedLine(left, safeRight, width, border, true),
+    width,
+    "─",
+    border,
+  );
 }
 
 export function formatEditorBottomBorder(
@@ -415,6 +476,7 @@ export function formatEditorBottomBorder(
   isWorking: boolean,
   borderColor: (str: string) => string,
   theme: ThemeLike,
+  meta?: CockpitEditorBottomMeta,
 ): string {
   if (width <= 0) return "";
   const border = (s: string) => theme.fg("border", s);
@@ -423,10 +485,68 @@ export function formatEditorBottomBorder(
   }
 
   const hiddenSeg = hiddenLineCount > 0 ? theme.fg("dim", ` [↓${hiddenLineCount}]`) : "";
-  const left = isWorking
-    ? borderColor("─") + renderInvertedPlate(theme, " ◆ ENGAGED ", "warning", "warning") + hiddenSeg + " "
-    : borderColor("─ ") + theme.fg("dim", "◇ READY") + hiddenSeg + " ";
-  const right = width >= 36 ? " " + theme.fg("dim", "↵ TRANSMIT · ESC") + borderColor(" ─") : borderColor(" ─");
+
+  let left: string;
+  if (isWorking) {
+    const elapsedSec =
+      typeof meta?.phaseElapsedMs === "number" &&
+      Number.isFinite(meta.phaseElapsedMs) &&
+      meta.phaseElapsedMs >= 100
+        ? ` · ${(meta.phaseElapsedMs / 1000).toFixed(1)}s`
+        : "";
+    let plateText = ` ◆ ENGAGED${elapsedSec} `;
+    let plateToken = "warning";
+    if (meta?.compacting) {
+      plateText = ` ◆ COMPACTING${elapsedSec} `;
+      plateToken = "warning";
+    } else if (meta?.phase && meta.phase !== "idle") {
+      if (meta.phase === "thinking") {
+        plateText = ` ◆ THINKING${elapsedSec} `;
+        plateToken = "accent";
+      } else if (meta.phase === "streaming") {
+        const rate =
+          typeof meta.tokPerSec === "number" && Number.isFinite(meta.tokPerSec) && meta.tokPerSec > 0
+            ? ` · ${Math.round(meta.tokPerSec)} t/s`
+            : elapsedSec;
+        plateText = ` ◆ STREAM${rate} `;
+        plateToken = "mdCode";
+      } else if (meta.phase === "blocked") {
+        plateText = " ▲ BLOCKED ";
+        plateToken = "error";
+      } else if (meta.phase === "tool" || meta.phase === "waiting_sub") {
+        const toolTag = meta.activeToolName
+          ? ` · ${sanitizeSingleLine(meta.activeToolName).toUpperCase().slice(0, 12)}`
+          : "";
+        plateText = ` ◆ EXEC${toolTag}${elapsedSec} `;
+        plateToken = "warning";
+      }
+    }
+    const flashToken = meta?.phaseFlash ? "toolTitle" : plateToken;
+    left = borderColor("─") + renderInvertedPlate(theme, plateText, flashToken, plateToken) + hiddenSeg + " ";
+  } else {
+    left = borderColor("─ ") + theme.fg("dim", "◇ READY") + hiddenSeg + " ";
+  }
+
+  const speedSamples = meta?.speedHistory ?? [];
+  const showSpark =
+    width >= 60 &&
+    speedSamples.length > 0 &&
+    (isWorking || (typeof meta?.tokPerSec === "number" && meta.tokPerSec > 0));
+  const sparkTone = phaseToneToken(meta?.phase ?? "streaming", Boolean(meta?.compacting));
+  const sparkSeg = showSpark
+    ? renderBrailleSparkline(
+        typeof meta?.tokPerSec === "number" && meta.tokPerSec > 0
+          ? [...speedSamples, meta.tokPerSec]
+          : speedSamples,
+        6,
+        sparkTone,
+        theme,
+      ) + " "
+    : "";
+
+  const right = width >= 36
+    ? " " + sparkSeg + theme.fg("dim", "↵ TRANSMIT · ESC") + borderColor(" ─")
+    : borderColor(" ─");
 
   return ensureWidthExact(buildFramedLine(left, right, width, border, false), width, "─", border);
 }
@@ -479,7 +599,24 @@ export function formatFooterLine(
   const ctxPct = typeof input.contextPercent === "number" && Number.isFinite(input.contextPercent)
     ? Math.max(0, Math.min(100, Math.round(input.contextPercent)))
     : null;
-  const ctxColor = ctxPct !== null && ctxPct >= 85 ? err : ctxPct !== null && ctxPct >= 70 ? warn : accent;
+  const budget = computeCompactionBudget({
+    tokens: input.contextTokens,
+    contextWindow: input.contextWindow,
+    reserveTokens: input.reserveTokens ?? null,
+    compactionEnabled: input.compactionEnabled ?? true,
+  });
+  const ctxColor =
+    budget.hasCustomGate && budget.compactAtPct !== null && ctxPct !== null
+      ? budget.isOverGate || ctxPct >= budget.compactAtPct
+        ? err
+        : ctxPct >= budget.compactAtPct * 0.78
+          ? warn
+          : accent
+      : ctxPct !== null && ctxPct >= 85
+        ? err
+        : ctxPct !== null && ctxPct >= 70
+          ? warn
+          : accent;
 
   const sep = dim("  ");
 
@@ -492,12 +629,30 @@ export function formatFooterLine(
   const ctxBarFull =
     ctxPct !== null
       ? (() => {
-          const bar = formatReactorBar(ctxPct, 8);
+          const bar = budget.hasCustomGate
+            ? renderCompactionTachBar(ctxPct, budget.compactAtPct, 8, theme)
+            : formatReactorBar(ctxPct, 8);
           const tokPart =
             input.contextTokens !== null && input.contextWindow !== null
               ? ` · ${formatTokensCompact(input.contextTokens)}/${formatTokensCompact(input.contextWindow)}`
               : "";
-          return dim("CTX ") + ctxColor(`${ctxPct}% ${bar}`) + muted(tokPart);
+          return dim("CTX ") + ctxColor(`${ctxPct}% `) + (budget.hasCustomGate ? bar : ctxColor(bar)) + muted(tokPart);
+        })()
+      : "";
+  const cmpFuelSeg =
+    budget.hasCustomGate && budget.toCompactPct !== null
+      ? (() => {
+          const fuelTone = budget.isOverGate
+            ? "error"
+            : budget.toCompactPct <= 22
+              ? "warning"
+              : "mdCode";
+          const fuelStrip = renderSegmentedFuelGauge(budget.toCompactPct, 6, fuelTone, theme);
+          const fuelVal = budget.isOverGate
+            ? `+${formatTokensCompact(budget.spilloverTokens)}`
+            : formatTokensCompact(budget.toCompactTokens ?? 0);
+          const lbl = budget.isOverGate ? err("OVER ") : dim("CMP ");
+          return lbl + fuelStrip + " " + theme.fg(fuelTone, fuelVal);
         })()
       : "";
   const ctxBarMinimal =
@@ -516,6 +671,10 @@ export function formatFooterLine(
     input.tokPerSec !== null && input.tokPerSec > 0
       ? boldText(theme, toolTitle(`${Math.round(input.tokPerSec)} tok/s`))
       : "";
+  const speedWithSparkSeg =
+    speedSeg && Array.isArray(input.speedHistory) && input.speedHistory.length > 0
+      ? `${renderBrailleSparkline([...input.speedHistory, input.tokPerSec!], 4, "mdCode", theme)} ${speedSeg}`
+      : speedSeg;
 
   const costSeg = input.totalCost > 0 ? formatSplitCost(input.totalCost, theme) : "";
   const modelSeg = muted(cleanModelId);
@@ -529,6 +688,8 @@ export function formatFooterLine(
   const leftNoBranch = wsSeg + termSeg + workersSeg;
   const leftMin = wsSeg + workersSeg;
 
+  const midDeluxe = joinPresent([ctxBarFull, cmpFuelSeg, cacheSeg, speedWithSparkSeg], midGlue);
+  const midWithFuel = joinPresent([ctxBarFull, cmpFuelSeg, speedSeg], midGlue);
   const midFull = joinPresent([ctxBarFull, cacheSeg, speedSeg], midGlue);
   const midNoCache = joinPresent([ctxBarFull, speedSeg], midGlue);
   const midCompact = joinPresent([ctxCompact, speedSeg], midGlue);
@@ -548,6 +709,12 @@ export function formatFooterLine(
       ]
     : innerWidth >= 72
       ? [
+          ...(cmpFuelSeg || speedWithSparkSeg !== speedSeg
+            ? [
+                { left: leftFull, mid: midDeluxe, right: rightFull },
+                { left: leftFull, mid: midWithFuel, right: rightFull },
+              ]
+            : []),
           { left: leftFull, mid: midFull, right: rightFull },
           { left: leftFull, mid: midNoCache, right: rightFull },
           { left: leftNoBranch, mid: midNoCache, right: rightFull },
@@ -704,6 +871,52 @@ export function summarizeToolTarget(toolName: string, args: unknown, cwd: string
 const COLD_READ_TOOLS = new Set<string>(["read", "grep", "find", "ls", "web_search", "fetch_content"]);
 const WARM_WRITE_TOOLS = new Set<string>(["edit", "write"]);
 
+function countTextLines(text: unknown): number {
+  if (typeof text !== "string" || text.length === 0) return 0;
+  return text.split(/\r?\n/).length;
+}
+
+export function estimateToolDiffCounts(
+  toolName: string,
+  args: unknown,
+): { added: number; removed: number } | null {
+  if (!args || typeof args !== "object") return null;
+  const a = args as Record<string, unknown>;
+  if (toolName === "write") {
+    const lines = countTextLines(a.content);
+    return lines > 0 ? { added: lines, removed: 0 } : null;
+  }
+  if (toolName === "edit") {
+    const edits = Array.isArray(a.edits)
+      ? a.edits
+      : typeof a.oldText === "string" || typeof a.newText === "string"
+        ? [{ oldText: a.oldText, newText: a.newText }]
+        : [];
+    let added = 0;
+    let removed = 0;
+    for (const e of edits) {
+      if (!e || typeof e !== "object") continue;
+      const rec = e as Record<string, unknown>;
+      const oldLines = typeof rec.oldText === "string" ? rec.oldText.split(/\r?\n/) : [];
+      const newLines = typeof rec.newText === "string" ? rec.newText.split(/\r?\n/) : [];
+      let p = 0;
+      while (p < oldLines.length && p < newLines.length && oldLines[p] === newLines[p]) p++;
+      let s = 0;
+      while (
+        s < oldLines.length - p &&
+        s < newLines.length - p &&
+        oldLines[oldLines.length - 1 - s] === newLines[newLines.length - 1 - s]
+      ) {
+        s++;
+      }
+      removed += Math.max(0, oldLines.length - p - s);
+      added += Math.max(0, newLines.length - p - s);
+    }
+    if (added > 0 || removed > 0) return { added, removed };
+  }
+  return null;
+}
+
 export function formatToolCallHeader(
   toolName: string,
   args: unknown,
@@ -718,12 +931,30 @@ export function formatToolCallHeader(
       ? theme.fg("dim", ` · ${formatDurationCompact(state.durationMs)}`)
       : "";
 
+  let metricSuffix = "";
+  if (
+    (typeof state.diffAdded === "number" && state.diffAdded > 0) ||
+    (typeof state.diffRemoved === "number" && state.diffRemoved > 0)
+  ) {
+    const add = Math.max(0, state.diffAdded ?? 0);
+    const rem = Math.max(0, state.diffRemoved ?? 0);
+    const parts: string[] = [];
+    if (add > 0) parts.push(theme.fg("success", `+${add}`));
+    if (rem > 0) parts.push(theme.fg("error", `-${rem}`));
+    metricSuffix = `  ${parts.join(" ")} ${renderDiffRatioBar(add, rem, 6, theme)}`;
+  } else if (typeof state.exitCode === "number" && Number.isFinite(state.exitCode)) {
+    metricSuffix =
+      state.exitCode === 0
+        ? `  ${theme.fg("success", "EXIT 0")}`
+        : `  ${renderInvertedPlate(theme, ` EXIT ${state.exitCode} `, "error", "error")}`;
+  }
+
   if (state.isError) {
     const rail = theme.fg("error", "▍");
     const errPlate = renderInvertedPlate(theme, " ERR ", "error", "error");
     const labelText = theme.fg("error", label);
     const detailText = detail ? theme.fg("muted", detail) : "";
-    return `${rail} ${errPlate} ${labelText}${sep}${detailText}${durationText}`;
+    return `${rail} ${errPlate} ${labelText}${sep}${detailText}${metricSuffix}${durationText}`;
   }
 
   const isCold = COLD_READ_TOOLS.has(toolName);
@@ -760,7 +991,7 @@ export function formatToolCallHeader(
     detailText = detail ? theme.fg("muted", detail) : "";
   }
 
-  return `${rail} ${glyph} ${labelText}${sep}${detailText}${durationText}`;
+  return `${rail} ${glyph} ${labelText}${sep}${detailText}${metricSuffix}${durationText}`;
 }
 
 function formatElapsedMinSec(ms: number): string {
@@ -811,9 +1042,15 @@ export function formatHarnessWidgetLine(
 }
 
 export class CockpitEditor extends CustomEditor {
+  private readonly hostTui: TUI;
   private readonly getBorderInput: () => CockpitEditorBorderInput;
+  private readonly getBottomMeta?: () => CockpitEditorBottomMeta;
   private readonly isWorkingFn: () => boolean;
   private readonly getUiTheme: () => ThemeLike;
+  private relayTimer: ReturnType<typeof setInterval> | null = null;
+  private relayStartedAt = 0;
+  private lastPhaseKey = "";
+  private phaseChangedAt = 0;
 
   constructor(
     tui: ConstructorParameters<typeof CustomEditor>[0],
@@ -821,13 +1058,16 @@ export class CockpitEditor extends CustomEditor {
     keybindings: ConstructorParameters<typeof CustomEditor>[2],
     options: {
       getBorderInput: () => CockpitEditorBorderInput;
+      getBottomMeta?: () => CockpitEditorBottomMeta;
       isWorking: () => boolean;
       getUiTheme: () => ThemeLike;
       paddingX?: number;
     },
   ) {
     super(tui, editorTheme, keybindings, { paddingX: Math.max(2, options.paddingX ?? 2) });
+    this.hostTui = tui;
     this.getBorderInput = options.getBorderInput;
+    this.getBottomMeta = options.getBottomMeta;
     this.isWorkingFn = options.isWorking;
     this.getUiTheme = options.getUiTheme;
   }
@@ -837,25 +1077,80 @@ export class CockpitEditor extends CustomEditor {
     super.setPaddingX(Math.max(2, safe));
   }
 
+  syncAnimation(working: boolean): void {
+    if (working) {
+      if (!this.relayTimer) {
+        this.relayStartedAt = Date.now();
+        this.relayTimer = setInterval(() => {
+          if (!this.isWorkingFn()) {
+            this.stopAnimation();
+            this.hostTui.requestRender();
+            return;
+          }
+          this.hostTui.requestRender();
+        }, RELAY_TICK_MS);
+        this.relayTimer.unref?.();
+      }
+    } else if (this.relayTimer) {
+      this.stopAnimation();
+      this.lastPhaseKey = "";
+      this.hostTui.requestRender();
+    }
+  }
+
+  stopAnimation(): void {
+    if (this.relayTimer) {
+      clearInterval(this.relayTimer);
+      this.relayTimer = null;
+    }
+  }
+
   protected override renderTopBorder(width: number, hiddenLineCount: number): string {
     const input = this.getBorderInput();
     const isBashMode = this.getText().startsWith("!");
+    const working = this.isWorkingFn();
+    this.syncAnimation(working);
+    const now = Date.now();
+    const curPhaseKey = `${input.compacting ? "compacting" : input.phase ?? "idle"}`;
+    if (working && curPhaseKey !== this.lastPhaseKey) {
+      if (this.lastPhaseKey !== "") {
+        this.phaseChangedAt = now;
+      }
+      this.lastPhaseKey = curPhaseKey;
+    }
+    let relayTick: number | undefined;
+    if (working) {
+      const spec = buildMechaRelayFrames(
+        input.phase ?? "thinking",
+        Boolean(input.compacting),
+        8,
+        input.tokPerSec ?? null,
+      );
+      relayTick = Math.floor(Math.max(0, now - this.relayStartedAt) / spec.intervalMs);
+    }
     return formatEditorTopBorder(
       width,
       hiddenLineCount,
-      { ...input, isBashMode },
+      { ...input, isBashMode, isWorking: working, relayTick },
       (s) => this.borderColor(s),
       this.getUiTheme(),
     );
   }
 
   protected override renderBottomBorder(width: number, hiddenLineCount: number): string {
+    const working = this.isWorkingFn();
+    const meta = this.getBottomMeta?.();
+    const phaseFlash =
+      working &&
+      this.phaseChangedAt > 0 &&
+      Date.now() - this.phaseChangedAt < PHASE_DETENT_FLASH_MS;
     return formatEditorBottomBorder(
       width,
       hiddenLineCount,
-      this.isWorkingFn(),
+      working,
       (s) => this.borderColor(s),
       this.getUiTheme(),
+      meta ? { ...meta, phaseFlash } : undefined,
     );
   }
 }
@@ -869,6 +1164,8 @@ export class CockpitUiController {
   private harnessWidgetMounted = false;
   private currentCtx: ExtensionContext | undefined;
   private ourEditorFactory: ReturnType<ExtensionContext["ui"]["getEditorComponent"]> | undefined;
+  private activeEditor: CockpitEditor | undefined;
+  private workingRowHidden = false;
   private lastWorkingMsg = "";
   private lastWorkingMsgAt = 0;
   private lastIndicatorTheme: ThemeLike | undefined;
@@ -903,7 +1200,7 @@ export class CockpitUiController {
     if (live.length > 0) {
       if (!this.harnessWidgetMounted || force) {
         ctx.ui.setWidget(
-          "pi-deck-harness",
+          HARNESS_WIDGET_KEY,
           (_tui, fallbackTheme) => ({
             render: (width: number) => {
               const workers = this.telemetry.getLiveWorkers?.() ?? [];
@@ -918,7 +1215,7 @@ export class CockpitUiController {
         this.harnessWidgetMounted = true;
       }
     } else if (this.harnessWidgetMounted) {
-      ctx.ui.setWidget("pi-deck-harness", undefined);
+      ctx.ui.setWidget(HARNESS_WIDGET_KEY, undefined);
       this.harnessWidgetMounted = false;
     }
   }
@@ -939,6 +1236,7 @@ export class CockpitUiController {
     this.syncHarnessWidget(ctx, force);
 
     const working = this.telemetry.isWorking();
+    this.activeEditor?.syncAnimation(working);
     if (!working) {
       if (this.lastWorkingMsg !== "" || force) {
         this.lastWorkingMsg = "";
@@ -1058,8 +1356,9 @@ export class CockpitUiController {
         tui,
         editorTheme,
         keybindings,
-      ) =>
-        new CockpitEditor(tui, editorTheme, keybindings, {
+      ) => {
+        this.activeEditor?.stopAnimation();
+        const ed = new CockpitEditor(tui, editorTheme, keybindings, {
           paddingX,
           getBorderInput: () => ({
             isSubagent: this.telemetry.isSubagent,
@@ -1069,12 +1368,36 @@ export class CockpitUiController {
             thinkingLevel: ctx.thinkingLevel || "off",
             activeTier: this.telemetry.isSubagent ? null : this.telemetry.getActiveTier(ctx),
             isBashMode: false,
+            phase: this.telemetry.getPhase(),
+            compacting: this.telemetry.isCompacting?.() ?? false,
+            tokPerSec: this.telemetry.getTokPerSec(),
           }),
+          getBottomMeta: () => {
+            const startedAt = this.telemetry.getPhaseStartedAt?.() ?? null;
+            return {
+              phase: this.telemetry.getPhase(),
+              phaseElapsedMs: startedAt !== null ? Math.max(0, Date.now() - startedAt) : null,
+              tokPerSec: this.telemetry.getTokPerSec(),
+              speedHistory: this.telemetry.getSpeedHistory?.() ?? [],
+              compacting: this.telemetry.isCompacting?.() ?? false,
+              activeToolName: this.telemetry.getActiveTool()?.name ?? null,
+            };
+          },
           isWorking: () => this.telemetry.isWorking() || (typeof ctx.isIdle === "function" && !ctx.isIdle()),
           getUiTheme: () => ctx.ui.theme,
         });
+        this.activeEditor = ed;
+        return ed;
+      };
       this.ourEditorFactory = factory;
       ctx.ui.setEditorComponent(factory);
+      if (this.mode === "full" && typeof ctx.ui.setWorkingVisible === "function") {
+        ctx.ui.setWorkingVisible(false);
+        this.workingRowHidden = true;
+      } else if (this.workingRowHidden && typeof ctx.ui.setWorkingVisible === "function") {
+        ctx.ui.setWorkingVisible(true);
+        this.workingRowHidden = false;
+      }
     }
 
     // 3. Single-line high-density avionics Footer
@@ -1109,6 +1432,7 @@ export class CockpitUiController {
           } catch {
             // Keep nulls
           }
+          const compCfg = this.telemetry.getCompactionConfig?.(ctx);
 
           return [
             formatFooterLine(
@@ -1120,8 +1444,11 @@ export class CockpitUiController {
                 contextPercent,
                 contextTokens,
                 contextWindow,
+                reserveTokens: compCfg?.reserveTokens ?? null,
+                compactionEnabled: compCfg?.enabled ?? true,
                 cacheHitPct: this.telemetry.getCacheHitPct(),
                 tokPerSec: this.telemetry.getTokPerSec(),
+                speedHistory: this.telemetry.getSpeedHistory?.() ?? [],
                 totalCost,
                 modelId: ctx.model?.id || "unknown",
                 thinkingLevel: ctx.thinkingLevel || "off",
@@ -1145,17 +1472,23 @@ export class CockpitUiController {
   restore(ctx: ExtensionContext): void {
     if (ctx.mode !== "tui") return;
     this.mounted = false;
+    this.activeEditor?.stopAnimation();
+    this.activeEditor = undefined;
     this.lastWorkingMsg = "";
     this.lastIndicatorTheme = undefined;
     ctx.ui.setHeader(undefined);
     ctx.ui.setFooter(undefined);
     if (this.harnessWidgetMounted && typeof ctx.ui.setWidget === "function") {
-      ctx.ui.setWidget("pi-deck-harness", undefined);
+      ctx.ui.setWidget(HARNESS_WIDGET_KEY, undefined);
     }
     this.harnessWidgetMounted = false;
     if (this.ourEditorFactory && ctx.ui.getEditorComponent() === this.ourEditorFactory) {
       ctx.ui.setEditorComponent(undefined);
       this.ourEditorFactory = undefined;
+    }
+    if (this.workingRowHidden && typeof ctx.ui.setWorkingVisible === "function") {
+      ctx.ui.setWorkingVisible(true);
+      this.workingRowHidden = false;
     }
     ctx.ui.setWorkingIndicator();
     ctx.ui.setWorkingMessage();
@@ -1178,6 +1511,7 @@ export class CockpitUiController {
               }
               const liveTheme = this.currentCtx?.ui.theme ?? fallbackTheme;
               const res = base.renderResult!(result, options, liveTheme, context);
+              const diff = estimateToolDiffCounts("edit", context.args);
               const headerLine = formatToolCallHeader(
                 "edit",
                 context.args,
@@ -1185,6 +1519,8 @@ export class CockpitUiController {
                   isRunning: Boolean(options?.isPartial),
                   isError: Boolean(context.isError || (result as { isError?: unknown })?.isError),
                   durationMs: context.durationMs,
+                  diffAdded: diff?.added,
+                  diffRemoved: diff?.removed,
                 },
                 context.cwd,
                 liveTheme,
@@ -1205,10 +1541,59 @@ export class CockpitUiController {
             },
           }
         : {}),
+      ...(toolName === "bash" && base.renderResult
+        ? {
+            renderResult: (result, options, fallbackTheme, context) => {
+              if (!this.enabled) {
+                return base.renderResult!(result, options, fallbackTheme, context);
+              }
+              const liveTheme = this.currentCtx?.ui.theme ?? fallbackTheme;
+              const res = base.renderResult!(result, options, liveTheme, context);
+              if (!options?.isPartial) {
+                const details = (result as { details?: { exitCode?: unknown } })?.details;
+                let exitCode: number | null =
+                  typeof details?.exitCode === "number" && Number.isFinite(details.exitCode)
+                    ? details.exitCode
+                    : null;
+                if (exitCode === null) {
+                  const isErr = Boolean(context.isError || (result as { isError?: unknown })?.isError);
+                  const firstContent = (result as { content?: Array<{ type?: string; text?: string }> })?.content?.[0];
+                  const m =
+                    firstContent?.type === "text" && typeof firstContent.text === "string"
+                      ? /exit code:\s*(\d+)/i.exec(firstContent.text)
+                      : null;
+                  if (m) exitCode = Number(m[1]);
+                  else if (!isErr) exitCode = 0;
+                }
+                const headerLine = formatToolCallHeader(
+                  "bash",
+                  context.args,
+                  {
+                    isRunning: false,
+                    isError: Boolean(context.isError || (result as { isError?: unknown })?.isError),
+                    durationMs: context.durationMs,
+                    exitCode,
+                  },
+                  context.cwd,
+                  liveTheme,
+                );
+                const callComp = (context.state as { callComponent?: unknown } | undefined)?.callComponent;
+                if (hasSetText(callComp)) {
+                  callComp.setText(headerLine);
+                }
+              }
+              return res;
+            },
+          }
+        : {}),
       renderCall: (args, liveTheme, context) => {
         const isRunning =
           context.isPartial ||
           (context.executionStarted && context.durationMs === undefined && !context.isError);
+        const diff =
+          toolName === "edit" || toolName === "write"
+            ? estimateToolDiffCounts(toolName, args)
+            : null;
         const headerLine = formatToolCallHeader(
           toolName,
           args,
@@ -1216,6 +1601,8 @@ export class CockpitUiController {
             isRunning,
             isError: context.isError,
             durationMs: context.durationMs,
+            diffAdded: diff?.added,
+            diffRemoved: diff?.removed,
           },
           context.cwd,
           liveTheme,
@@ -1392,6 +1779,8 @@ export class CockpitUiController {
   }
 
   dispose(): void {
+    this.activeEditor?.stopAnimation();
+    this.activeEditor = undefined;
     if (this.harnessWidgetMounted && this.currentCtx?.mode === "tui") {
       try {
         this.currentCtx.ui.setWidget?.(HARNESS_WIDGET_KEY, undefined);
@@ -1401,6 +1790,7 @@ export class CockpitUiController {
     }
     this.mounted = false;
     this.harnessWidgetMounted = false;
+    this.workingRowHidden = false;
     this.currentCtx = undefined;
     this.lastWorkingMsg = "";
     this.lastIndicatorTheme = undefined;

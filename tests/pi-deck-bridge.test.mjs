@@ -95,9 +95,28 @@ const {
   formatReactorBar,
   formatHarnessWidgetLine,
   renderInvertedPlate,
+  estimateToolDiffCounts,
   loadCockpitUiConfig,
   getCockpitUiConfigPath,
 } = await import(pathToFileURL(path.join(extDir, "cockpit-ui.ts")).href);
+const {
+  computeCompactionBudget,
+  buildMechaRelayFrames,
+  renderHardwareRelayArray,
+  renderRelayRail,
+  renderLaserRail,
+  renderGradientRule,
+  renderBrailleSparkline,
+  renderBrailleOscilloscope,
+  renderSegmentedFuelGauge,
+  renderCompactionTachBar,
+  renderDiffRatioBar,
+  formatCompactionCardLines,
+  formatWaveSettlementCardLines,
+} = await import(pathToFileURL(path.join(extDir, "tui-avionics.ts")).href);
+const { renderHudOverlayLines, TacticalHudOverlay } = await import(
+  pathToFileURL(path.join(extDir, "hud-overlay.ts")).href
+);
 const { default: piDeckBridgeExtension } = await import(pathToFileURL(path.join(extDir, "index.ts")).href);
 const { visibleWidth: tuiVisibleWidth, Text: TuiText } = await import("@earendil-works/pi-tui");
 
@@ -3109,6 +3128,332 @@ try {
     assert.equal(repaired.reportText, "Backfilled report text");
     assert.equal(repaired.turn, 5);
     assert.equal(repaired.livePane, false);
+  });
+
+  await test("tui-avionics OKLCH primitives hold exact widths and render Braille/fuel/laser/milestone cards", () => {
+    const richTheme = {
+      fg: (_c, t) => t,
+      bold: (t) => t,
+      style: (t, opts) => (opts?.fg ? `\x1b[38;2;223;104;72m${t}\x1b[0m` : t),
+      colors: {
+        accent: "#df6848",
+        border: "#2e2e33",
+        borderMuted: "#222226",
+        warning: "#e68a56",
+        error: "#d65d5a",
+        success: "#7fa882",
+        mdCode: "#7d9c91",
+        toolTitle: "#dcd6ca",
+        thinkingMax: "#d6a363",
+        customMessageBg: "#171719",
+      },
+    };
+    const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+
+    // Mecha Motion 2.0 discrete hard-edge hardware relay array & rail (zero soft KITT blur)
+    const relay = renderRelayRail(24, { phase: "thinking", tick: 3 }, richTheme);
+    assert.equal(tuiVisibleWidth(relay), 24);
+    assert.ok(relay.includes("\x1b[38;2;"));
+    assert.ok(stripAnsi(relay).includes("⎢") && stripAnsi(relay).includes("⎥"));
+    assert.ok(stripAnsi(relay).includes("█"));
+    assert.equal(tuiVisibleWidth(renderLaserRail(24, 0.25, "accent", richTheme)), 24);
+
+    // All 5 mechanical cadences
+    const fThink = buildMechaRelayFrames("thinking", false, 8);
+    assert.equal(fThink.frames[0], "▇▁▁▁▁▁▁▇");
+    assert.equal(fThink.frames[3], "▁▁▁██▁▁▁");
+    const fTool = buildMechaRelayFrames("tool", false, 8);
+    assert.equal(fTool.frames[0], "▇▁▁▁▁▁▁▁");
+    assert.equal(fTool.frames[2], "▁▄▇▁▁▁▁▁");
+    const fStream = buildMechaRelayFrames("streaming", false, 8, 135);
+    assert.ok(fStream.frames[0].includes("█") && fStream.frames[1].startsWith("▇▇▇▇▇"));
+    const fCompact = buildMechaRelayFrames("thinking", true, 8);
+    assert.equal(fCompact.frames[0], "█▄▁▁▁▁▄█");
+    assert.ok(fCompact.frames.some((fr) => fr.includes("██")));
+    const fBlocked = buildMechaRelayFrames("blocked", false, 8);
+    assert.equal(fBlocked.frames.length, 8);
+    assert.ok(fBlocked.frames[0].includes("█") && !fBlocked.frames[1].includes("█") && fBlocked.frames[2].includes("█"));
+    assert.equal(tuiVisibleWidth(renderHardwareRelayArray({ phase: "tool", tick: 1, cells: 8 }, richTheme)), 10);
+
+    // Gradient rule exact width
+    assert.equal(tuiVisibleWidth(renderGradientRule(30, "accent", "border", richTheme)), 30);
+
+    // Braille sparkline & multi-row oscilloscope
+    const spark = renderBrailleSparkline([20, 45, 90, 140, 80, 110], 6, "mdCode", richTheme);
+    assert.equal(tuiVisibleWidth(spark), 6);
+    const osc = renderBrailleOscilloscope([30, 80, 160, 120, 200], 20, 3, "accent", richTheme);
+    assert.equal(osc.length, 3);
+    for (const row of osc) assert.equal(tuiVisibleWidth(row), 20);
+
+    // Depleting TO CMP fuel gauge & bank split
+    const fuelFull = stripAnsi(renderSegmentedFuelGauge(100, 12, "mdCode", richTheme, true));
+    assert.equal(tuiVisibleWidth(fuelFull), 13); // 6 + space + 6
+    assert.equal(fuelFull, "▰▰▰▰▰▰ ▰▰▰▰▰▰");
+    const fuelEmpty = stripAnsi(renderSegmentedFuelGauge(0, 6, "error", richTheme));
+    assert.equal(fuelEmpty, "▱▱▱▱▱▱");
+
+    // Compaction tach bar with gate pin
+    const tach = stripAnsi(renderCompactionTachBar(12, 30, 10, richTheme));
+    assert.equal(tuiVisibleWidth(tach), 10);
+    assert.ok(tach.includes("│"));
+
+    // Compaction budget helper
+    const b = computeCompactionBudget({ tokens: 100000, contextWindow: 1000000, reserveTokens: 700000 });
+    assert.equal(b.hasCustomGate, true);
+    assert.equal(b.compactAtTokens, 300000);
+    assert.equal(b.toCompactTokens, 200000);
+    assert.ok(Math.abs(b.toCompactPct - (200000 / 300000) * 100) < 0.01);
+
+    // Diff ratio bar
+    assert.equal(tuiVisibleWidth(renderDiffRatioBar(12, 4, 8, richTheme)), 8);
+
+    // Zero-token milestone cards
+    const compLines = formatCompactionCardLines(
+      { tokensBefore: 299000, tokensAfter: 42000, contextWindow: 1048576, reason: "threshold" },
+      72,
+      richTheme,
+    );
+    assert.equal(compLines.length, 3);
+    assert.ok(stripAnsi(compLines[0]).includes("COMPACTION COMPLETE"));
+    assert.ok(stripAnsi(compLines[0]).includes("-86%"));
+
+    const waveLines = formatWaveSettlementCardLines(
+      {
+        workers: [
+          { role: "scout", title: "scan", status: "completed", durationMs: 4200 },
+          { role: "implementer", title: "patch", status: "completed", durationMs: 8100 },
+        ],
+        durationMs: 9500,
+        files: 3,
+        added: 48,
+        removed: 12,
+      },
+      72,
+      richTheme,
+    );
+    assert.ok(waveLines.length >= 4);
+    assert.ok(stripAnsi(waveLines[0]).includes("HARNESS WAVE"));
+  });
+
+  await test("cockpit-ui 3.0 laser borders, TO CMP fuel footer, diff tool headers, and /hud overlay", async () => {
+    const richTheme = {
+      fg: (_c, t) => t,
+      bold: (t) => t,
+      style: (t, opts) => (opts?.fg ? `\x1b[38;2;223;104;72m${t}\x1b[0m` : t),
+      colors: {
+        accent: "#df6848",
+        border: "#2e2e33",
+        borderMuted: "#222226",
+        warning: "#e68a56",
+        error: "#d65d5a",
+        success: "#7fa882",
+        mdCode: "#7d9c91",
+        toolTitle: "#dcd6ca",
+        thinkingMax: "#d6a363",
+        customMessageBg: "#171719",
+      },
+    };
+    const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+
+    // Motion Plan 1: Top border remains calm dark-carbon datum rail (no square-wave blocks);
+    // bottom border drives live 0.1s tactical chrono & Braille sparkline
+    const topRelay = formatEditorTopBorder(
+      84,
+      0,
+      {
+        isSubagent: false,
+        terminalId: "t40",
+        thinkingLevel: "high",
+        activeTier: "plan",
+        isBashMode: false,
+        isWorking: true,
+        relayTick: 3,
+        phase: "thinking",
+      },
+      (s) => s,
+      richTheme,
+    );
+    assert.equal(tuiVisibleWidth(topRelay), 84);
+    assert.ok(!stripAnsi(topRelay).includes("⎢"));
+
+    const botChrono = formatEditorBottomBorder(
+      84,
+      0,
+      true,
+      (s) => s,
+      richTheme,
+      { phase: "thinking", phaseElapsedMs: 420 },
+    );
+    assert.equal(tuiVisibleWidth(botChrono), 84);
+    assert.ok(stripAnsi(botChrono).includes("THINKING · 0.4s"));
+
+    const botLive = formatEditorBottomBorder(
+      84,
+      0,
+      true,
+      (s) => s,
+      richTheme,
+      { phase: "streaming", tokPerSec: 118, speedHistory: [40, 80, 110, 118] },
+    );
+    assert.equal(tuiVisibleWidth(botLive), 84);
+    assert.ok(stripAnsi(botLive).includes("STREAM · 118 t/s"));
+
+    // Mirror footer with TO CMP fuel blocks
+    const mirrorFooter = stripAnsi(
+      formatFooterLine(
+        {
+          cwd: "C:/Users/Think",
+          gitBranch: "main",
+          terminalId: "t40",
+          liveWorkers: 0,
+          contextPercent: 9,
+          contextTokens: 94000,
+          contextWindow: 1048576,
+          reserveTokens: 750000,
+          compactionEnabled: true,
+          cacheHitPct: 96,
+          tokPerSec: 95,
+          speedHistory: [45, 72, 95],
+          totalCost: 1.48,
+          modelId: "gemini-4-neon",
+          thinkingLevel: "high",
+        },
+        140,
+        richTheme,
+      ),
+    );
+    assert.equal(tuiVisibleWidth(mirrorFooter), 140);
+    assert.ok(mirrorFooter.includes("CMP "), `expected CMP fuel strip in mirrorFooter: ${mirrorFooter}`);
+    assert.ok(mirrorFooter.includes("▰"), `expected fuel cells in mirrorFooter: ${mirrorFooter}`);
+
+    // Tool diff count estimation + header rendering
+    const diff = estimateToolDiffCounts("edit", {
+      edits: [{ oldText: "a\nb\nc", newText: "a\nx\ny\nz\nc" }],
+    });
+    assert.deepEqual(diff, { added: 3, removed: 1 });
+    const editHdr = stripAnsi(
+      formatToolCallHeader(
+        "edit",
+        { path: "src/app.ts" },
+        { isRunning: false, isError: false, durationMs: 120, diffAdded: 3, diffRemoved: 1 },
+        "",
+        richTheme,
+      ),
+    );
+    assert.ok(editHdr.includes("+3") && editHdr.includes("-1"));
+
+    const bashHdr = stripAnsi(
+      formatToolCallHeader(
+        "bash",
+        { command: "npm test" },
+        { isRunning: false, isError: false, durationMs: 420, exitCode: 0 },
+        "",
+        richTheme,
+      ),
+    );
+    assert.ok(bashHdr.includes("EXIT 0"));
+
+    // /hud Tactical Overlay rendering & keyboard shortcuts
+    const hudSnap = {
+      deckTitle: "PI-DECK",
+      terminalId: "t40",
+      modelId: "gemini-4-neon",
+      provider: "google-vertex",
+      thinkingLevel: "high",
+      phase: "streaming",
+      isWorking: true,
+      tokens: 94000,
+      contextWindow: 1048576,
+      percent: 8.96,
+      reserveTokens: 750000,
+      compactionEnabled: true,
+      tokPerSec: 112,
+      cacheHitPct: 96,
+      totalCost: 1.48,
+      speedHistory: [35, 62, 88, 120, 95, 112],
+      liveWorkerCount: 1,
+      touchedFiles: [{ path: "mod/pi-deck/avionics_viz.js", added: 106, removed: 18 }],
+      tiers: [
+        { cmdName: "plan", active: true },
+        { cmdName: "deep", active: false },
+        { cmdName: "exec", active: false },
+      ],
+    };
+    for (const w of [52, 72, 86]) {
+      const hudLines = renderHudOverlayLines(hudSnap, w, richTheme);
+      assert.ok(hudLines.length >= 12);
+      for (const l of hudLines) {
+        assert.equal(tuiVisibleWidth(l), w, `hud line width mismatch at ${w}: ${stripAnsi(l)}`);
+      }
+      assert.ok(hudLines.some((l) => stripAnsi(l).includes("TO CMP")));
+      assert.ok(hudLines.some((l) => stripAnsi(l).includes("THROUGHPUT OSCILLOSCOPE")));
+    }
+
+    let actionResult = undefined;
+    const overlay = new TacticalHudOverlay({
+      getSnapshot: () => hudSnap,
+      theme: richTheme,
+      keybindings: { matches: () => false },
+      done: (a) => {
+        actionResult = a;
+      },
+    });
+    overlay.handleInput("2");
+    assert.deepEqual(actionResult, { type: "tier", cmdName: "deep" });
+    overlay.handleInput("c");
+    assert.deepEqual(actionResult, { type: "compact" });
+    overlay.handleInput("q");
+    assert.equal(actionResult, null);
+
+    // End-to-end /hud command handler via piDeckBridgeExtension (verifies real touchedStore.snapshot() shape)
+    const regCommands = new Map();
+    const fakePi = {
+      on() {},
+      registerCommand(name, def) {
+        regCommands.set(name, def);
+      },
+      registerToolRenderer() {},
+      registerEntryRenderer() {},
+      appendEntry() {},
+      sendUserMessage: async () => {},
+      setModel: async () => true,
+      setThinkingLevel() {},
+    };
+    piDeckBridgeExtension(fakePi);
+    const hudCmd = regCommands.get("hud");
+    assert.ok(hudCmd, "hud command should be registered");
+    let renderedHudLines = [];
+    await hudCmd.handler("", {
+      mode: "tui",
+      cwd: tmpRoot,
+      isProjectTrusted: () => false,
+      model: { provider: "google-vertex", id: "gemini-4-neon", contextWindow: 1000000 },
+      thinkingLevel: "high",
+      sessionManager: { getBranch: () => [] },
+      getContextUsage: () => ({ tokens: 120000, contextWindow: 1000000, percent: 12 }),
+      compact() {},
+      ui: {
+        notify() {},
+        custom: async (factory) => {
+          let resolved;
+          const comp = factory(
+            { requestRender() {} },
+            richTheme,
+            { matches: () => false },
+            (val) => {
+              resolved = val;
+            },
+          );
+          renderedHudLines = comp.render(76);
+          comp.handleInput("q");
+          return resolved;
+        },
+      },
+    });
+    assert.ok(renderedHudLines.length >= 10);
+    for (const l of renderedHudLines) {
+      assert.equal(tuiVisibleWidth(l), 76);
+    }
   });
 
   console.log(results.join("\n"));

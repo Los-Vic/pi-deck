@@ -16,13 +16,12 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 
 ### English
 - **Multi-Session AGENTS List**: Priority or grouped view with compact terminal ID badges (`t39`, `t40`), duplicate title cleanup, live child counts, pin-to-top, and status highlighting.
-- **Cyber-Cockpit HUD & Live Flight Telemetry**:
+- **Panoramic Holo-Wave Bi-Wing Gyro Cockpit (`fcs_visor.js`)**:
   - Zoom-invariant GPUI chamfered polygon frames and numbered dashed bus headers (`AGENTS`, `COCKPIT`, `HARNESS`, `TOUCHED`).
-  - Provider eyebrow, model ID, thinking badge, and `custom` model indicator when outside configured tiers.
-  - Project folder basename, session name, telemetry freshness clock, and **stale detection** (warns when `working` stops updating for ≥60s).
-  - Orbital **Context Reactor Ring** (`PathBuilder` + `paint_path`, LRU-cached geometry) with exact `tokens / window`, remaining capacity, and **Compaction Implosion** pulse state (`session_before_compact` / `session_compact`).
-  - **2×2 Live Flight Telemetry Matrix & Multi-Phase EEG Dual-Trace Visor**: Live phase indicator, `tok/s` (buffered-reasoning anchor guard), TTFT, prompt cache hit ratio (neutral cold-cache styling), concurrent `activeTools` (`×N`) target/timer, plus throughput spectrum and dual-harmonic cubic-Bezier EEG traces across `streaming`, `thinking`, `tool`, `compacting`, and `blocked` phases.
-  - **Total Cost Roll-up (`Σ`) & Cross-Session Cost Ledger**: Sums the main session cost plus deduplicated subagent costs with a **Main vs Sub cost breakdown bar**; click the `BURN` cell (or run `Pi Deck: Open Cost Ledger`) to open the persistent **Cost & Cache Ledger** (`TODAY` / `7D` / `30D` / `ALL` rollups, average cache hit %, project & tier/model share bars, and recent session history).
+  - Provider eyebrow, model ID, thinking badge, and `custom` model indicator when outside configured tiers; project folder basename, session name, telemetry freshness clock, and **stale detection** (warns when `working` stops updating for ≥60s).
+  - **Centered 276° 3-Ring Isotropic Gyro Core + Twin Pitch-Ladder Bi-Wings `((  ◯  ))`** (`PathBuilder` + `paint_path`, LRU-cached geometry): bilinear scale (`0..50%` high-resolution travel + `50..100%` overdrive), **28 radial trapezoid armor power plates**, **12 concentric curved `TO CMP` depleting headroom fuel plates**, radial `CMP` compaction gate locking claw, white laser needle, and dominant centered `34px` readout (`Compaction Implosion` pulse during `session_compact`).
+  - **5-Stratum Holographic Visor Backdrop**: Smoked micro-hatch & etched concentric polar radar range arcs, **Horizon-Locked Bipolar Dual-Harmonic Carrier Wave** (`y = 50.0%`, cleanly eclipsed behind a circular smoked-obsidian Optical Core Shield for 100% numeral contrast), **Left (`THRPT`) & Right (`CACHE`) Fighter-Jet Vertical Calibrated HUD Tapes** with live sliding altitude carets, **4 Subordinate Corner Viewfinder Brackets** (`BURN`, `CACHE`, `THRPT`, `TTFT`), and an embedded 2.5px **Tri-Color Turn Phase Spectrum** prism rim.
+  - **Total Cost Roll-up (`Σ`) & Cross-Session Cost Ledger**: Sums the main session cost plus deduplicated subagent costs with a **Main vs Sub cost breakdown bar**; click the top-left `BURN` viewfinder bracket (or run `Pi Deck: Open Cost Ledger`) to open the persistent **Cost & Cache Ledger** (`TODAY` / `7D` / `30D` / `ALL` rollups, average cache hit %, project & tier/model share bars, and recent session history).
   - Chamfered fire-control **Tier switcher** (`/plan`, `/deep`, `/exec`, etc., including armed busy-turn queueing) and **Prompt Launch Bar** (auto-discovers global `~/.pi/agent/prompts/*.md` and trusted project `.pi/prompts/*.md` shortcuts for 1-click execution or argument/draft launch).
   - **Window-Level Notifications, Micro-Acoustics & Dynamic Title**: Edge-triggered Herdr notifications (with click-to-focus) when long turns (`≥20s`) finish in the background, `ask_user` prompts appear, or workers hit `blocked`/`error`/`timeout`, optional subtle sound cues (`pi-deck.sound`, off by default), plus live OS window title status (`[WORKING · 2W] <project> — Herdr`).
   - **Dark Cockpit, Closed-Loop Soft Control & Inline `ask_user`**: Cruise/engaged/alert dynamic contrast, direct `ABORT ◼` turn stop and worker `STEER` controls, inline `ask_user` decision cards with `FOCUS TO ANSWER ▸`, live fire-control acknowledgements (`ARMED` / `ENGAGED` / `REJECTED`), and busy-safe direct tier switching.
@@ -42,21 +41,21 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 - **Full-Window Cyber-Avionics Chrome (`part: "top" | "spaces" | "foot" | "tabs" | "pane"`)**:
   - Single-mod multi-part takeover for the entire Herdr window: sidebar command/search bar, `00 // SPACES` list (with Git worktree nesting, ahead/behind counts, multi-machine support, drag-to-reorder, and chamfered context menus), machine/settings footer, chamfered titlebar/tab strip (with overflow menu, panel switches, and window controls), and focused pane headers — all unified with a tiered carbon-weave micro-checkerboard backdrop and crisp 0px right-angle framing (zero `.rounded(...)` boxes; only circular status dots/rings use `.rounded_full()`).
 - **Zero External Icon Dependencies**: All required SVG icons are bundled in `mod/pi-deck/icons/`.
-- **Vermilion Theme (`grays-vermilion` + `/cockpit-ui`)**:
-  - Matching Pi 1.12 and Herdr dark theme: `grays-vermilion` (Matte Carbon & Braun Vermilion).
-  - Tactical 3-line header (distinguishing main session vs subagent pods), rotating radar working indicator (`◢ ◣ ◤ ◥`), fire-control `CustomEditor` borders, single-line responsive avionics footer, and tactical tool-call headers (`bash`, `read`, `edit`, `write`, `grep`, `find`, `ls`, `herdr_dispatch`, `herdr_report`, `ask_user`, `web_search`, `fetch_content`) while preserving native tool outputs and diffs.
-  - Runtime toggle via `/cockpit-ui [on|off|toggle]` (persisted to `~/.pi/agent/cockpit-ui.json`, enabled by default).
-  - Header title automatically follows `"pi-deck.title"` in `~/.config/herdr-app/shared.json` (defaults to `"GRAY'S CONTROL CENTER"`).
+- **Pi TUI 3.0 & `/hud` Tactical Overlay (`grays-vermilion` + `/cockpit-ui` + `/hud`)**:
+  - Matching Pi 1.12 and Herdr dry-carbon & vermilion theme (`grays-vermilion`).
+  - Truecolor OKLCH gradient 2-line tactical header (distinguishing `MAIN` vs `SUBAGENT POD`), calm stationary dark-carbon top editor datum rail, and live **bottom-left inverted phase plate + `0.1s` digital tactical chronometer** (`◆ THINKING · 0.4s`, `◆ EXEC · BASH · 1.8s`, `◆ STREAM · 118 t/s`) paired with a 6-column Braille `tok/s` sparkline.
+  - Mirrored single-line avionics footer with dynamic `CMP` gate pin (`┃`) + **6-cell `TO CMP` depleting headroom fuel gauge** (`▰▰▰▰▱▱`), tactical tool-call headers (including proportional `+add/-del` diff ratio bars on `edit`/`write` and `EXIT` code badges on `bash`), and zero-token visual settlement cards for `session_compact` and multi-worker waves.
+  - **Floating `/hud` Tactical Overlay**: Run `/hud` inside Pi to open a centered chamfered holographic MFD displaying full context/compaction fuel telemetry, active harness workers, recent touched files, `[1]/[2]/[3]` 1-key tier switching, and `[C]` manual compaction.
+  - Runtime mode control via `/cockpit-ui [full|minimal|off|toggle]` (persisted to `~/.pi/agent/cockpit-ui.json`, enabled by default); header title syncs with `"pi-deck.title"` in `~/.config/herdr-app/shared.json`.
 
 ### 中文
 - **AGENTS 多会话列表**：支持按优先级/按空间分组，显示短终端地址徽标（`t39` / `t40`）、清理冗余前缀、活跃子会话徽标、置顶与状态高亮。
-- **COCKPIT 赛博驾驶舱 HUD 与实时飞行遥测**：
+- **COCKPIT 全息双翼陀螺仪座舱（`fcs_visor.js`）**：
   - 缩放无关的 GPUI 切角多边形边框与编号虚线总线标题（`AGENTS`、`COCKPIT`、`HARNESS`、`TOUCHED`）。
-  - 展示 provider 眉标、模型 ID、thinking 档位、自定义模型（`custom`）徽标。
-  - 展示项目目录、会话名、遥测新鲜度及 **stale 告警**（`working` 状态超过 60s 未更新自动提醒）。
-  - 基于 GPUI `PathBuilder` + `paint_path`（内置原生 `Path` / `Background` LRU 缓存）绘制 **轨道反应堆上下文环形进度图**，精确对齐 `tokens / window` 与剩余容量，并在上下文压缩（`session_compact`）时呈现 **向心坍缩聚变脉冲（`COMPACT`）**。
-  - **2×2 实时飞行遥测矩阵与多相位 EEG 双轨示波视窗**：实时阶段引擎、输出速度 `tok/s`（含缓冲推理锚点防护）、首字延迟 TTFT、缓存命中率（冷缓存中性配色不误报）、并发活跃工具（`×N`）/计时，以及覆盖 `streaming` / `thinking` / `tool` / `compacting` / `blocked` 全认知相位的主副双轨三次贝塞尔谐波曲线。
-  - **主/子总花费汇总（`Σ`）与跨会话成本账本（`Cost Ledger`）**：自动累加主会话与子会话花费（对复用终端去重避免重复计算），配合 **Main vs Sub 成本占比条**；点击 `BURN` 单元格（或命令面板 `Pi Deck: Open Cost Ledger`）可打开跨会话成本与缓存账本（支持 `TODAY` / `7D` / `30D` / `ALL` 统计、平均缓存命中率、按项目与档位/模型占比条及最近会话流水）。
+  - 展示 provider 眉标、模型 ID、thinking 档位、`custom` 模型徽标、项目目录、会话名、遥测新鲜度及 **stale 告警**（`working` 状态超过 60s 未更新自动提醒）。
+  - **100% 中置 276° 三轨正圆陀螺仪 + 对称双翼俯仰护翼 `((  ◯  ))`**（基于 GPUI `PathBuilder` + `paint_path` 与 LRU 几何缓存）：支持双线性量程（`0..50%` 高精度主行程 + `50..100%` 超载区）、**28 片放射梯形动力装甲扇片**、**12 格同心弯弧 `TO CMP` 递减油量内环**、`CMP` 琥珀径向锁止卡爪、双层径向激光指针与 **34px 超重中心主读数**。
+  - **五层全息光学分划景深**：烟熏微米斜纹与大半径同心极坐标雷达测距暗环、严格锁定在 `y = 50.0%` 人工地平线上的**双极正反共轭等离子穿堂声纹波**（中央垫入 `91%` 黑曜石圆形防穿透遮罩盘确保中心读数绝对清晰）、桥接上下挂架的**左右战机垂直刻度立柱**（左立柱实时映射 `THRPT` 推力游标，右立柱实时映射 `CACHE` 命中游标）、**四角微缩取景器挂架**（`BURN` / `CACHE` / `THRPT` / `TTFT`）及底沿 2.5px **三色认知光谱棱镜条**。
+  - **主/子总花费汇总（`Σ`）与跨会话成本账本（`Cost Ledger`）**：自动累加主会话与去重后的子会话花费，配合 **Main vs Sub 成本占比条**；点击左上角 `BURN` 取景器挂架（或命令面板 `Pi Deck: Open Cost Ledger`）即可打开跨会话成本与缓存账本（支持 `TODAY` / `7D` / `30D` / `ALL` 统计、平均缓存命中率、项目与档位/模型占比条及最近会话流水）。
   - 切角火控 **Tier 档位切换栏**（支持忙碌轮次预装排队）与 **Prompt 快捷发射条**（自动扫描全局 `~/.pi/agent/prompts/*.md` 与授信项目 `.pi/prompts/*.md`，支持无参一键触发与带参/草稿弹窗发射）。
   - **长耗时后台通知、微声学提示与动态窗口标题**：连续运行 `≥20s` 后台完成、主会话触发 `ask_user` 决策或子会话进入 `blocked`/`error`/`timeout` 时弹出可点击跳转的原生通知，支持可选微声学提示（`pi-deck.sound`，默认关闭），并实时同步系统窗口标题状态（如 `[WORKING · 2W] <project> — Herdr`）。
   - **Dark Cockpit 暗舱张力、闭环软控与内联 `ask_user`**：随巡航/工作/告警动态调节边框对比度；支持主/子会话软中断 `ABORT ◼`、子会话 `STEER` 纠偏、内联 `ask_user` 决策卡（含 `FOCUS TO ANSWER ▸`）、火控回执微徽标（`ARMED` / `ENGAGED` / `REJECTED`），以及忙碌态直发 Tier 切换。
@@ -76,11 +75,12 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 - **全窗口赛博航电 Chrome 接管（`part: "top" | "spaces" | "foot" | "tabs" | "pane"`）**：
   - 单 Mod 多 `part` 统一接管整个 Herdr 窗口：侧栏搜索/折叠顶栏、`00 // SPACES` 空间列表（完整保留 Git worktree 归组、ahead/behind、多机支持、拖拽排序与切角右键菜单）、底部机器/设置条、切角标题栏与标签页（含溢出菜单、右侧面板开关与窗口三键）、以及窗格标题栏；全界面覆盖分级碳纤维微棋盘底纹与硬朗 0px 直角边框（全 Mod 仅正圆指示灯/圆环保留 `.rounded_full()`）。
 - **零外部图标依赖**：所需 SVG 图标已内置在 `mod/pi-deck/icons/`。
-- **赤橙暗色主题（`grays-vermilion` + `/cockpit-ui`）**：
-  - 提供博朗赤橙 `grays-vermilion` 双端（Pi + Herdr）暗色主题。
-  - 集成 3 行战术启动铭牌 Header（主会话 / 子智能体 pod 一眼可辨）、旋转雷达流式指示器（`◢ ◣ ◤ ◥`）、火控台 `CustomEditor` 边框、单行响应式航电 Footer 与 12 类高频工具调用头战术化（`bash`、`read`、`edit`、`write`、`grep`、`find`、`ls`、`herdr_dispatch`、`herdr_report`、`ask_user`、`web_search`、`fetch_content`，完整保留原生输出框与 Diff 高亮）。
-  - 支持 `/cockpit-ui [on|off|toggle]` 实时开关并持久化到 `~/.pi/agent/cockpit-ui.json`（默认开启）。
-  - Header 标题自动同步 `~/.config/herdr-app/shared.json` 中的 `"pi-deck.title"`（默认 `"GRAY'S CONTROL CENTER"`）。
+- **Pi TUI 3.0 与 `/hud` 战术平显浮窗（`grays-vermilion` + `/cockpit-ui` + `/hud`）**：
+  - 干碳黑与博朗朱红双端统一暗色主题 `grays-vermilion`。
+  - 真彩 OKLCH 渐变 2 行战术抬头铭牌（区分 `MAIN` 与 `SUBAGENT POD`）、100% 沉稳静止的暗碳编辑器顶边基准线，以及底边左侧**反白阶段铭牌 + `0.1s` 实时高精度战术数字秒表**（`◆ THINKING · 0.4s` / `◆ EXEC · BASH · 1.8s` / `◆ STREAM · 118 t/s`）与右侧 6 列盲文实时 `tok/s` 微波形。
+  - 镜像对齐的单行航电 Footer（内置动态 `CMP` 门限卡针 `┃` + **6 格 `TO CMP` 递减油量槽** `▰▰▰▰▱▱`）、12 类高频工具调用头战术化（含 `edit`/`write` 增删比例条与 `bash` 非零退出码 `EXIT` 徽标），以及零 Token 开销的上下文压缩结算卡与子智能体波次结算卡。
+  - **`/hud` 全息战术平显浮窗**：在 Pi 内输入 `/hud` 即可呼出居中悬浮的战术 MFD 面板，一览完整上下文/油量预算、活跃子智能体、改动文件清单，并支持 `[1]/[2]/[3]` 一键切档与 `[C]` 触发压缩。
+  - 支持 `/cockpit-ui [full|minimal|off|toggle]` 实时切换档位并持久化到 `~/.pi/agent/cockpit-ui.json`（默认开启）；Header 标题自动同步 `~/.config/herdr-app/shared.json` 中的 `"pi-deck.title"`。
 
 ---
 
@@ -88,8 +88,8 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 
 ```text
 pi-deck/
-├── mod/pi-deck/                 # Herdr GPUI mod (main, avionics_viz, deck_modals, chrome & icons/)
-├── extension/pi-deck-bridge/    # Pi telemetry, command bridge & Cockpit TUI
+├── mod/pi-deck/                 # Herdr GPUI mod (main, fcs_visor, avionics_viz, deck_modals, chrome & icons/)
+├── extension/pi-deck-bridge/    # Pi TUI 3.0, /hud overlay, telemetry & command bridge
 ├── themes/
 │   ├── grays-vermilion.json       # Pi 1.12 dark theme (Matte Carbon & Vermilion)
 │   └── herdr-grays-vermilion.json # Herdr app & terminal theme (Matte Carbon & Vermilion)

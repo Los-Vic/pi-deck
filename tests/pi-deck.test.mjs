@@ -62,6 +62,11 @@ const {
   nextMotionMode,
   motionPolicy,
   phaseFramesSpec,
+  buildMechaRelayFrames,
+  buildMonolithicFcsSeamGeometry,
+  buildEccentricGyroCoreGeometry,
+  buildCenteredBiWingGyroGeometry,
+  computeTtftHealthCells,
   computeScannerRange,
   computeTierSliderLayout,
   computePhaseAmbientKind,
@@ -2796,5 +2801,101 @@ test("isInprocWorker and mergeWorkersWithLive handle active and settled inproc D
   assert.equal(w1.hasReport, true);
   assert.equal(w1.turn, 4);
 });
+
+test("buildMechaRelayFrames generates 5 discrete stepped mechanical cadences for 8-cell and 4-cell arrays", () => {
+  // Thinking: FCS dual-pincer center-lock
+  const think = buildMechaRelayFrames("thinking", 8);
+  assert.equal(think.frames[0], "▇▁▁▁▁▁▁▇");
+  assert.equal(think.frames[3], "▁▁▁██▁▁▁");
+
+  // Tool: strictly unidirectional stepped relay
+  const tool = buildMechaRelayFrames("tool", 8);
+  assert.equal(tool.frames[0], "▇▁▁▁▁▁▁▁");
+  assert.equal(tool.frames[1], "▄▇▁▁▁▁▁▁");
+  assert.equal(tool.frames.at(-1), "▁▁▁▁▁▁▁▁");
+
+  // Streaming: real data-driven tok/s TX bus level
+  const streamLow = buildMechaRelayFrames("streaming", 8, 25);
+  const streamHigh = buildMechaRelayFrames("streaming", 8, 160);
+  const countLit = (s) => [...s].filter((c) => c === "▇" || c === "█").length;
+  assert.ok(countLit(streamHigh.frames[0]) > countLit(streamLow.frames[0]));
+
+  // Compacting: inward compression pistons (8-cell & 4-cell)
+  const comp8 = buildMechaRelayFrames("compacting", 8);
+  assert.equal(comp8.frames[0], "█▄▁▁▁▁▄█");
+  assert.ok(comp8.frames.some((f) => f.includes("██")));
+  const comp4 = buildMechaRelayFrames("compacting", 4);
+  assert.equal(comp4.frames[0], "█▁▁█");
+
+  // Blocked: 2-beat Master Caution hard strobe
+  const blk = buildMechaRelayFrames("blocked", 8);
+  assert.equal(blk.frames.length, 8);
+  assert.ok(blk.frames[0].includes("█"));
+  assert.ok(!blk.frames[1].includes("█"));
+  assert.ok(blk.frames[2].includes("█"));
+  assert.ok(!blk.frames[5].includes("█"));
+});
+
+test("buildMonolithicFcsSeamGeometry and computeTtftHealthCells compute unified visor coordinates and latency pips", () => {
+  const seam = buildMonolithicFcsSeamGeometry({ upperSplitPct: 40, lowerSplitPct: 50 });
+  assert.equal(seam.upperJointXPct, 40);
+  assert.equal(seam.lowerJointXPct, 50);
+  assert.equal(seam.primaryPts.length, 4);
+  assert.deepEqual(seam.primaryPts[1], ["40.00%", "14.00%"]);
+  assert.deepEqual(seam.accentBridgePts[3], ["50.00%", "86.00%"]);
+
+  assert.deepEqual(computeTtftHealthCells(null), { active: false, count: 4, litCount: 0, tone: "dim" });
+  assert.deepEqual(computeTtftHealthCells(420, 4), { active: true, count: 4, litCount: 4, tone: "cool" });
+  assert.deepEqual(computeTtftHealthCells(1400, 4), { active: true, count: 4, litCount: 3, tone: "cool" });
+  assert.deepEqual(computeTtftHealthCells(2600, 4), { active: true, count: 4, litCount: 2, tone: "steel" });
+  assert.deepEqual(computeTtftHealthCells(5200, 4), { active: true, count: 4, litCount: 1, tone: "warn" });
+});
+
+test("buildEccentricGyroCoreGeometry computes 3-ring isotropic gyro and crescent curve-hugging callout indents", () => {
+  const g = buildEccentricGyroCoreGeometry({
+    pct: 22.5,
+    compactAtPct: 28,
+    toCompactPct: 68,
+    compactMode: false,
+  });
+  assert.equal(g.segments.length, 28); // 21 fine + 7 coarse overdrive
+  assert.equal(g.fuelSegments.length, 12); // 6 + 6 concentric fuel plates
+  assert.ok(g.segments.some((s) => s.lit));
+  assert.ok(g.fuelSegments.some((f) => f.full));
+  assert.ok(g.compactionGate !== null);
+  assert.ok(g.needle !== null);
+
+  // Verify the 4 callout indents form a true crescent curve (shoulder < equator > jaw)
+  assert.equal(g.callouts.length, 4);
+  const [cBurn, cCache, cThrpt, cTtft] = g.callouts;
+  assert.ok(cCache.leftPx > cBurn.leftPx, "CACHE at equator should step further right than BURN at top shoulder");
+  assert.ok(cThrpt.leftPx > cTtft.leftPx, "THRPT near equator should step further right than TTFT at bottom jaw");
+});
+
+test("buildCenteredBiWingGyroGeometry centers 3-ring gyro at cx=50% with symmetric lateral bi-wings and 4 X-reticle sights", () => {
+  const g = buildCenteredBiWingGyroGeometry({
+    pct: 27.3,
+    compactAtPct: 28,
+    toCompactPct: 42,
+    visorWidth: 292,
+  });
+  assert.equal(g.sizeTier, "lg");
+  assert.equal(g.cx, g.canvasW * 0.5, "Gyro core must be 100% centered horizontally");
+  assert.equal(g.cy, g.chamberH * 0.5, "Gyro core must be 100% centered vertically");
+  assert.equal(g.segments.length, 28);
+  assert.equal(g.fuelSegments.length, 12);
+  assert.equal(g.wingInnerArcs.length, 2);
+  assert.equal(g.wingOuterArcs.length, 2);
+  assert.equal(g.wingPitchTicks.length, 6);
+  assert.equal(g.cornerSights.length, 4);
+  assert.equal(g.radarRingArcs.length, 4);
+  assert.equal(g.azimuthRays.length, 4);
+  assert.ok(g.coreShieldPoly.length >= 30);
+  assert.ok(g.horizonWingLines.length === 2);
+  assert.ok(g.compactionGate !== null);
+  assert.ok(g.needle !== null);
+});
+
+
 
 

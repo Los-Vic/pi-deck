@@ -28,6 +28,7 @@ import {
   DECK_TYPE_SCALE,
   motionPolicy,
   computeScannerRange,
+  buildMechaRelayFrames,
 } from "./deck_model.js";
 
 const ARC_PATH_CACHE_MAX = 128;
@@ -66,57 +67,50 @@ export function contextBarColor(percent, t) {
   return t.accent;
 }
 
-export function renderScannerLaser(
+/**
+ * Recessed hard-edge mechanical stepped hardware relay array (Mecha Motion 2.0).
+ * Uses GPUI native `.frames()` for crisp zero-blur mechanical detents.
+ */
+export function renderHardwareRelayArray({
   color,
-  containerWidth = 240,
-  width = 64,
-  period = 2100,
-  cutX = 0,
+  phaseKey = "thinking",
+  cells = 8,
+  tokPerSec = 0,
   motionAllowed = true,
-) {
-  if (motionAllowed === false) return null;
-
-  const safeCut =
-    typeof cutX === "number" && Number.isFinite(cutX) && cutX > 0 ? Math.min(45, cutX) : 0;
-  const ix = safeCut > 0 ? Math.max(0.28, Math.min(1.2, safeCut * 0.065)) : 0;
-  const rightCutPct = safeCut > 0 ? Math.min(45, safeCut + ix) : 0;
-  const baseW =
-    typeof containerWidth === "number" && Number.isFinite(containerWidth) && containerWidth > 0
-      ? containerWidth
-      : 240;
-  const trackW = safeCut > 0 ? Math.max(24, baseW * (1 - (ix + rightCutPct) / 100)) : baseW;
-  const laserW = safeCut > 0 ? Math.min(width, Math.max(16, Math.round(trackW * 0.42))) : width;
-  const pad = safeCut > 0 ? 2 : 4;
-  const { from, to } = computeScannerRange(trackW, laserW, pad, pad);
-
-  const beam = div()
-    .absolute()
-    .top(0)
-    .left(from)
-    .w(laserW)
-    .h(1.5)
-    .loop("left", { from, to, period, easing: "ease-in-out" })
-    .child(renderGradientOverlay(90, withAlpha(color, "00"), color))
+  size = 8.5,
+} = {}) {
+  const spec = buildMechaRelayFrames(phaseKey, cells, tokPerSec);
+  const col = color || "#df6848";
+  const staticFrame =
+    spec.frames[Math.min(Math.floor(spec.frames.length / 2), spec.frames.length - 1)] ||
+    spec.frames[0];
+  return h_flex()
+    .flex_none()
+    .items_center()
+    .px(3.5)
+    .py(0.5)
+    .bg("#050507ee")
+    .border_1()
+    .border_color(withAlpha(col, "48"))
     .child(
       div()
-        .absolute()
-        .top(0)
-        .right(0)
-        .w(Math.min(12, Math.max(4, Math.round(laserW * 0.2))))
-        .h_full()
-        .bg("#ffffffaa"),
+        .flex_none()
+        .font_family(monoFont())
+        .text_size(size)
+        .font_bold()
+        .text_color(col)
+        .when(motionAllowed && spec.frames.length > 1, (el) =>
+          el.frames(spec.frames, spec.intervalMs),
+        )
+        .child(motionAllowed ? spec.frames[0] : staticFrame),
     );
+}
 
-  if (safeCut <= 0) return beam;
-
-  return div()
-    .absolute()
-    .top(0)
-    .left(`${ix.toFixed(2)}%`)
-    .right(`${rightCutPct.toFixed(2)}%`)
-    .h(2)
-    .overflow_hidden()
-    .child(beam);
+/**
+ * @deprecated Retired soft ping-pong KITT scanner bar in Mecha Motion 2.0.
+ */
+export function renderScannerLaser() {
+  return null;
 }
 
 export function renderHudCorners(color, size = 5) {
@@ -1433,10 +1427,9 @@ export function renderOscilloscopeVisor({
     ? Math.max(12, Math.min(visorH - 7, Math.round((lastCoord[1] / 100) * visorH)))
     : Math.round(visorH * 0.66);
 
-  // Constrain scanner sweep inside recessed CRT glass well
+  // Razor-thin Tektronix 1px vertical sampling cursor (no fuzzy gradient ribbon)
   const innerTrackW = Math.max(40, safeVisorW - 2);
-  const sweepW = Math.min(28, Math.max(14, Math.round(innerTrackW * 0.2)));
-  const sweepRange = computeScannerRange(innerTrackW, sweepW, 2, 2);
+  const sweepRange = computeScannerRange(innerTrackW, 1, 2, 2);
   const showScanSweep = (isWorking || wave.mode === "compacting" || wave.mode === "blocked") && motion.ambient;
   const isAlertWave = wave.mode === "blocked" || wave.mode === "compacting";
   const showPlayhead = primaryPts.length > 0 && (isWorking || isAlertWave);
@@ -1508,7 +1501,7 @@ export function renderOscilloscopeVisor({
           .inset_0(),
       ),
     )
-    // Subtle vertical scan sweep beam clipped to glass well inset
+    // Razor-thin 1px Tektronix vertical time-base cursor (hard edge, zero blur)
     .when(showScanSweep, (el) =>
       el.child(
         div()
@@ -1524,14 +1517,14 @@ export function renderOscilloscopeVisor({
               .top(0)
               .bottom(0)
               .left(sweepRange.from)
-              .w(sweepW)
+              .w(1)
+              .bg(withAlpha(waveCol, "42"))
               .loop("left", {
                 from: sweepRange.from,
                 to: sweepRange.to,
-                period: wave.mode === "compacting" ? 1300 : 2600,
+                period: wave.mode === "compacting" ? 1300 : 2800,
                 easing: "linear",
-              })
-              .child(renderGradientOverlay(90, withAlpha(waveCol, "00"), withAlpha(waveCol, "18"))),
+              }),
           ),
       ),
     )
@@ -1970,3 +1963,4 @@ export function renderTurnPhaseSpectrum({ spectrum, isWorking, t }) {
     );
 }
 
+export { renderMonolithicFcsVisor } from "./fcs_visor.js";

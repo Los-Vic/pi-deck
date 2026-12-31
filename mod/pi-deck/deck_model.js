@@ -2348,6 +2348,95 @@ export function phaseFramesSpec(phaseKey) {
 }
 
 /**
+ * Discrete hard-edge stepped hardware relay frames for Mecha Motion 2.0.
+ * Zero soft blur, zero aimless KITT ping-pong sweeping.
+ * Mirrors `buildMechaRelayFrames` in `extension/pi-deck-bridge/tui-avionics.ts`.
+ */
+export function buildMechaRelayFrames(phaseKey, cells = 8, tokPerSec = 0) {
+  const n = Math.max(4, Math.min(12, Math.floor(Number(cells) || 8)));
+  const k = typeof phaseKey === "string" ? phaseKey.trim().toLowerCase() : "";
+
+  if (k === "compacting" || k === "compact") {
+    if (n === 4) {
+      return { frames: ["█▁▁█", "▄██▄", "▁██▁", "▁██▁", "▁▁▁▁"], intervalMs: 145 };
+    }
+    const frames = [];
+    const half = Math.floor(n / 2);
+    for (let step = 0; step < Math.max(1, half - 1); step++) {
+      const arr = new Array(n).fill("▁");
+      arr[step] = "█";
+      if (step + 1 < half) arr[step + 1] = "▄";
+      arr[n - 1 - step] = "█";
+      if (n - 2 - step >= half) arr[n - 2 - step] = "▄";
+      frames.push(arr.join(""));
+    }
+    const lock = new Array(n).fill("▁");
+    if (half - 2 >= 0) lock[half - 2] = "▄";
+    lock[half - 1] = "█";
+    lock[half] = "█";
+    if (half + 1 < n) lock[half + 1] = "▄";
+    const core = new Array(n).fill("▁");
+    core[half - 1] = "█";
+    core[half] = "█";
+    frames.push(lock.join(""), core.join(""), core.join(""), "▁".repeat(n));
+    return { frames, intervalMs: 140 };
+  }
+
+  if (k === "blocked" || k === "error" || k === "stale") {
+    const on = new Array(n).fill("▁");
+    const pad = Math.max(1, Math.floor((n - Math.min(4, n - 2)) / 2));
+    for (let i = pad; i < n - pad; i++) on[i] = "█";
+    const onStr = on.join("");
+    const offStr = "▁".repeat(n);
+    return {
+      frames: [onStr, offStr, onStr, offStr, offStr, offStr, offStr, offStr],
+      intervalMs: 130,
+    };
+  }
+
+  if (k === "streaming" || k === "stream") {
+    const rate = typeof tokPerSec === "number" && Number.isFinite(tokPerSec) && tokPerSec > 0 ? tokPerSec : 0;
+    if (rate <= 0) {
+      const idleA = new Array(n).fill("▁");
+      idleA[0] = "▇";
+      return { frames: [idleA.join(""), "▁".repeat(n)], intervalMs: 240 };
+    }
+    const level = Math.max(1, Math.min(n, Math.round((Math.min(rate, 180) / 180) * n)));
+    const steady = "▇".repeat(level) + "▁".repeat(n - level);
+    const pulseArr = steady.split("");
+    pulseArr[Math.min(n - 1, level - 1)] = "█";
+    return { frames: [pulseArr.join(""), steady, steady], intervalMs: 150 };
+  }
+
+  if (k === "tool" || k === "exec" || k === "waiting_sub") {
+    const frames = [];
+    for (let head = 0; head < n; head++) {
+      const arr = new Array(n).fill("▁");
+      arr[head] = "▇";
+      if (head - 1 >= 0) arr[head - 1] = "▄";
+      frames.push(arr.join(""));
+    }
+    const tail = new Array(n).fill("▁");
+    tail[n - 1] = "▄";
+    frames.push(tail.join(""), "▁".repeat(n));
+    return { frames, intervalMs: 105 };
+  }
+
+  // Default THINKING: FCS dual-pincer center-lock convergence + dwell
+  const frames = [];
+  const half = Math.floor(n / 2);
+  for (let step = 0; step < half; step++) {
+    const arr = new Array(n).fill("▁");
+    arr[step] = step === half - 1 ? "█" : "▇";
+    arr[n - 1 - step] = step === half - 1 ? "█" : "▇";
+    frames.push(arr.join(""));
+  }
+  const locked = frames[frames.length - 1] || "▁".repeat(n);
+  frames.push(locked, locked, "▁".repeat(n));
+  return { frames, intervalMs: 135 };
+}
+
+/**
  * Compute horizontal laser sweep bounds for a container of arbitrary width.
  * Supports optional asymmetric `padRight` (e.g. to stop cleanly before a top-right chamfer).
  */
@@ -3518,4 +3607,735 @@ export function buildMechaTachometerGeometry(opts = {}) {
     needle,
   };
 }
+
+/**
+ * Vector stepped bulkhead seam geometry for the Monolithic FCS Visor.
+ * Bridges the upper Reactor vernier (`upperSplitPct`, default 40%) diagonally
+ * into the lower Coaxial Bus / Kinetic Scope axis (`lowerSplitPct`, default 50%).
+ */
+export function buildMonolithicFcsSeamGeometry({
+  upperSplitPct = 40,
+  lowerSplitPct = 50,
+} = {}) {
+  const u =
+    typeof upperSplitPct === "number" && Number.isFinite(upperSplitPct)
+      ? Math.max(20, Math.min(60, upperSplitPct))
+      : 40;
+  const l =
+    typeof lowerSplitPct === "number" && Number.isFinite(lowerSplitPct)
+      ? Math.max(u + 4, Math.min(80, lowerSplitPct))
+      : 50;
+  const bevelEnd = Number(Math.min(l, u + 4.5).toFixed(2));
+  return {
+    upperJointXPct: u,
+    lowerJointXPct: l,
+    bevelEndXPct: bevelEnd,
+    primaryPts: [
+      ["0.40%", "14.00%"],
+      [`${u.toFixed(2)}%`, "14.00%"],
+      [`${bevelEnd.toFixed(2)}%`, "86.00%"],
+      ["99.60%", "86.00%"],
+    ],
+    accentBridgePts: [
+      [`${Math.max(0, u - 3).toFixed(2)}%`, "14.00%"],
+      [`${u.toFixed(2)}%`, "14.00%"],
+      [`${bevelEnd.toFixed(2)}%`, "86.00%"],
+      [`${l.toFixed(2)}%`, "86.00%"],
+    ],
+  };
+}
+
+/**
+ * Discrete 4-cell TTFT latency health indicator for the Fused Kinetic Scope HUD.
+ */
+export function computeTtftHealthCells(ttftMs, count = 4) {
+  const n = Math.max(2, Math.min(8, Math.floor(Number(count) || 4)));
+  if (typeof ttftMs !== "number" || !Number.isFinite(ttftMs) || ttftMs < 0) {
+    return { active: false, count: n, litCount: 0, tone: "dim" };
+  }
+  if (ttftMs <= 800) {
+    return { active: true, count: n, litCount: n, tone: "cool" };
+  }
+  if (ttftMs <= 1800) {
+    return { active: true, count: n, litCount: Math.max(1, n - 1), tone: "cool" };
+  }
+  if (ttftMs <= 3500) {
+    return { active: true, count: n, litCount: Math.max(1, Math.ceil(n * 0.5)), tone: "steel" };
+  }
+  return { active: true, count: n, litCount: 1, tone: "warn" };
+}
+
+/**
+ * Pure polar-to-percentage geometry builder for the Eccentric 3-Ring Mecha Gyro Core
+ * + 4 curve-hugging 45° vector HUD callout leader lines (Plan B).
+ *
+ * Maps all vector coordinates into an exact fixed-pixel `[canvasW × chamberH]` box so circles
+ * remain 100% isotropic (zero oval distortion) at every sidebar width.
+ */
+export function buildEccentricGyroCoreGeometry({
+  pct = null,
+  compactAtPct = null,
+  toCompactPct = null,
+  compactMode = false,
+  visorWidth = null,
+} = {}) {
+  const isLarge =
+    !compactMode && typeof visorWidth === "number" && Number.isFinite(visorWidth) && visorWidth >= 272;
+  const chamberH = compactMode ? 136 : isLarge ? 164 : 150;
+  const cx = compactMode ? 64 : isLarge ? 83 : 73;
+  const cy = compactMode ? 68 : isLarge ? 81 : 75;
+  const outerR = compactMode ? 57.5 : isLarge ? 73.0 : 65.0;
+  const canvasW = compactMode ? 140 : isLarge ? 178 : 158;
+
+  const startDeg = 132;
+  const totalSweepDeg = 276; // 132° -> 408° (48°), symmetric 84° open bottom throat
+  const kneePct = 50;
+  const kneeS = 0.74; // 0..50% gets 74% of angular sweep (204.2°), 50..100% gets 26% (71.8°)
+
+  const hasPct = typeof pct === "number" && Number.isFinite(pct);
+  const clampedPct = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
+  const gatePct =
+    typeof compactAtPct === "number" && Number.isFinite(compactAtPct) && compactAtPct > 0
+      ? compactAtPct
+      : 50;
+
+  const mapPctToS = (val) => {
+    const p = Math.max(0, Math.min(100, Number(val) || 0));
+    if (p <= kneePct) return (p / kneePct) * kneeS;
+    return kneeS + ((p - kneePct) / (100 - kneePct)) * (1 - kneeS);
+  };
+  const degAtS = (s) => startDeg + s * totalSweepDeg;
+  const degAtPct = (val) => degAtS(mapPctToS(val));
+
+  const ptAt = (r, deg) => {
+    const rad = (deg * Math.PI) / 180;
+    const x = cx + r * Math.cos(rad);
+    const y = cy + r * Math.sin(rad);
+    return [`${((x / canvasW) * 100).toFixed(2)}%`, `${((y / chamberH) * 100).toFixed(2)}%`];
+  };
+  const pxAt = (r, deg) => {
+    const rad = (deg * Math.PI) / 180;
+    return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
+  };
+
+  const buildArcQuad = (rInner, rOuter, d0, d1) => {
+    const dm = (d0 + d1) * 0.5;
+    return [
+      ptAt(rInner, d0),
+      ptAt(rInner, dm),
+      ptAt(rInner, d1),
+      ptAt(rOuter, d1),
+      ptAt(rOuter, dm),
+      ptAt(rOuter, d0),
+    ];
+  };
+
+  const buildArcPolyline = (r, d0, d1, steps = 16) => {
+    const n = Math.max(2, steps);
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      pts.push(ptAt(r, d0 + ((d1 - d0) * i) / n));
+    }
+    return pts;
+  };
+
+  const zoneForPct = (val) => {
+    if (val >= gatePct) return "critical";
+    if (val >= gatePct * 0.78) return "elevated";
+    return "nominal";
+  };
+
+  // Ring 2: 28 Radial Trapezoid Armor Power Plates (21 fine + 7 coarse overdrive)
+  const fineCount = 21;
+  const coarseCount = 7;
+  const powerRIn = outerR * 0.765;
+  const powerROut = outerR * 0.915;
+  const overdriveROut = outerR * 0.935;
+  const fineEndDeg = degAtS(kneeS) - 1.6;
+  const coarseStartDeg = degAtS(kneeS) + 1.6;
+  const endDeg = startDeg + totalSweepDeg;
+  const segments = [];
+
+  for (let i = 0; i < fineCount; i++) {
+    const p0 = (i / fineCount) * kneePct;
+    const p1 = ((i + 1) / fineCount) * kneePct;
+    const pMid = (p0 + p1) * 0.5;
+    const span = fineEndDeg - startDeg;
+    const d0 = startDeg + (i / fineCount) * span + 0.65;
+    const d1 = startDeg + ((i + 1) / fineCount) * span - 0.65;
+    const zone = zoneForPct(pMid);
+    const fillRatio = !hasPct
+      ? 0
+      : clampedPct >= p1
+        ? 1
+        : clampedPct <= p0
+          ? 0
+          : (clampedPct - p0) / (p1 - p0);
+    segments.push({
+      index: i,
+      coarse: false,
+      zone,
+      fillRatio,
+      lit: hasPct && clampedPct > 0 && fillRatio > 0,
+      poly: buildArcQuad(powerRIn, powerROut, d0, d1),
+    });
+  }
+
+  for (let j = 0; j < coarseCount; j++) {
+    const p0 = kneePct + (j / coarseCount) * (100 - kneePct);
+    const p1 = kneePct + ((j + 1) / coarseCount) * (100 - kneePct);
+    const pMid = (p0 + p1) * 0.5;
+    const span = endDeg - coarseStartDeg;
+    const d0 = coarseStartDeg + (j / coarseCount) * span + 0.9;
+    const d1 = coarseStartDeg + ((j + 1) / coarseCount) * span - 0.9;
+    const zone = zoneForPct(pMid);
+    const fillRatio = !hasPct
+      ? 0
+      : clampedPct >= p1
+        ? 1
+        : clampedPct <= p0
+          ? 0
+          : (clampedPct - p0) / (p1 - p0);
+    segments.push({
+      index: fineCount + j,
+      coarse: true,
+      zone,
+      fillRatio,
+      lit: hasPct && clampedPct > 0 && fillRatio > 0,
+      poly: buildArcQuad(powerRIn, overdriveROut, d0, d1),
+    });
+  }
+
+  // Ring 3: 12 Concentric Curved TO CMP Depleting Fuel Plates (6 + bank gap + 6)
+  const fuelRIn = outerR * 0.635;
+  const fuelROut = outerR * 0.71;
+  const fuelCellsModel =
+    typeof toCompactPct === "number" && Number.isFinite(toCompactPct)
+      ? buildHeadroomFuelCells(toCompactPct, 12)
+      : buildHeadroomFuelCells(0, 12).map((c) => ({ ...c, full: false, partial: false, fillRatio: 0 }));
+  const bankGapDeg = 3.6;
+  const halfSweep = (totalSweepDeg - bankGapDeg) * 0.5;
+  const fuelSegments = fuelCellsModel.map((cell, idx) => {
+    const inRightBank = idx >= 6;
+    const localIdx = inRightBank ? idx - 6 : idx;
+    const bankBase = inRightBank ? startDeg + halfSweep + bankGapDeg : startDeg;
+    const d0 = bankBase + (localIdx / 6) * halfSweep + 0.85;
+    const d1 = bankBase + ((localIdx + 1) / 6) * halfSweep - 0.85;
+    const dFill = cell.partial ? d0 + (d1 - d0) * Math.max(0.18, cell.fillRatio) : d1;
+    return {
+      index: idx,
+      full: cell.full,
+      partial: cell.partial,
+      empty: cell.empty,
+      fillRatio: cell.fillRatio,
+      trackPoly: buildArcQuad(fuelRIn, fuelROut, d0, d1),
+      fillPoly: cell.full || cell.partial ? buildArcQuad(fuelRIn, fuelROut, d0, dFill) : null,
+    };
+  });
+
+  // Ring 1: Interrupted Outer Ballistic Compass Arcs + Inner Lens Reticle + Ticks
+  const bezelArcs = [
+    buildArcPolyline(outerR, 132, 206, 12),
+    buildArcPolyline(outerR, 214, 333, 18),
+    buildArcPolyline(outerR, 345, 408, 10),
+  ];
+  const innerLensArc = buildArcPolyline(outerR * 0.555, 0, 360, 28);
+
+  const splitDeg = degAtS(kneeS);
+  const splitGatePts = [ptAt(powerRIn - 2, splitDeg), ptAt(outerR + 2.5, splitDeg)];
+
+  const majorPcts = [0, 10, 20, 30, 40, 50, 75, 100];
+  const ticks = majorPcts.map((p) => {
+    const d = degAtPct(p);
+    const [lx, ly] = pxAt(outerR + 5.8, d);
+    return {
+      pct: p,
+      deg: d,
+      pts: [ptAt(outerR - 2.2, d), ptAt(outerR + 2.2, d)],
+      labelXPx: Number(lx.toFixed(1)),
+      labelYPx: Number(ly.toFixed(1)),
+    };
+  });
+  const minorPcts = [5, 15, 25, 35, 45];
+  const minorTicks = minorPcts.map((p) => {
+    const d = degAtPct(p);
+    return {
+      pct: p,
+      deg: d,
+      pts: [ptAt(outerR - 1.3, d), ptAt(outerR + 1.0, d)],
+    };
+  });
+
+  // Dynamic Compaction Gate Radial Claw
+  let compactionGate = null;
+  if (
+    typeof compactAtPct === "number" &&
+    Number.isFinite(compactAtPct) &&
+    compactAtPct > 5 &&
+    compactAtPct <= 95
+  ) {
+    const gDeg = degAtPct(compactAtPct);
+    const [gx, gy] = pxAt(outerR + 3.2, gDeg);
+    compactionGate = {
+      pct: compactAtPct,
+      deg: gDeg,
+      pts: [ptAt(fuelRIn - 1.5, gDeg), ptAt(outerR + 2.8, gDeg)],
+      pinXPx: Number(gx.toFixed(1)),
+      pinYPx: Number(gy.toFixed(1)),
+    };
+  }
+
+  // Radial Laser Needle Blade
+  let needle = null;
+  if (hasPct && clampedPct > 0) {
+    const nDeg = degAtPct(clampedPct);
+    const [nx, ny] = pxAt((powerRIn + powerROut) * 0.5, nDeg);
+    needle = {
+      deg: nDeg,
+      pts: [ptAt(fuelRIn - 2.5, nDeg), ptAt(outerR + 2.4, nDeg)],
+      xPx: Number(nx.toFixed(1)),
+      yPx: Number(ny.toFixed(1)),
+    };
+  }
+
+  // 4 Curve-Hugging 45° Vector HUD Callout Leader Lines (exact Euclidean circle intersection)
+  const anchorR = outerR + 1.2;
+  const rowHeightPx = compactMode ? 26 : isLarge ? 31 : 29;
+  const shelfYs = compactMode
+    ? [30, 62, 95, 127]
+    : isLarge
+      ? [36, 75, 114, 153]
+      : [33, 69, 105, 140];
+  const keys = ["burn", "cache", "thrpt", "ttft"];
+
+  const callouts = keys.map((key, idx) => {
+    const shelfY = shelfYs[idx];
+    let ptsPx;
+    let anchorX;
+    let anchorY;
+    let elbowX;
+
+    if (idx < 3) {
+      const diag = idx === 0 ? 8 : 6.5;
+      anchorY = shelfY - diag;
+      const dy = anchorY - cy;
+      const dx = Math.sqrt(Math.max(16, anchorR * anchorR - dy * dy));
+      anchorX = cx + dx;
+      elbowX = Math.round(anchorX + diag);
+      ptsPx = [
+        [anchorX, anchorY],
+        [elbowX, shelfY],
+      ];
+    } else {
+      // Bottom-right jaw: anchor near the 48° terminal lug, dogleg cleanly to match Tier 0 symmetry
+      const [lugX, lugY] = pxAt(anchorR, endDeg);
+      anchorX = lugX;
+      anchorY = lugY;
+      const diag = Math.max(4, shelfY - lugY);
+      elbowX = Math.round(lugX + Math.min(10, diag * 0.55));
+      ptsPx = [
+        [lugX, lugY],
+        [elbowX, shelfY],
+      ];
+    }
+
+    const stubPts = ptsPx.map(([x, y]) => [
+      `${((x / canvasW) * 100).toFixed(2)}%`,
+      `${((y / chamberH) * 100).toFixed(2)}%`,
+    ]);
+
+    return {
+      key,
+      index: idx,
+      anchorXPx: Number(anchorX.toFixed(1)),
+      anchorYPx: Number(anchorY.toFixed(1)),
+      elbowXPx: elbowX,
+      shelfYPx: shelfY,
+      rowTopPx: shelfY - rowHeightPx,
+      rowHeightPx,
+      leftPx: elbowX,
+      stubPts,
+    };
+  });
+
+  return {
+    sizeTier: compactMode ? "sm" : isLarge ? "lg" : "md",
+    chamberH,
+    canvasW,
+    cx,
+    cy,
+    outerR,
+    powerRIn,
+    powerROut,
+    fuelRIn,
+    fuelROut,
+    startDeg,
+    totalSweepDeg,
+    hasPct,
+    clampedPct,
+    gatePct,
+    segments,
+    fuelSegments,
+    bezelArcs,
+    innerLensArc,
+    splitGatePts,
+    ticks,
+    minorTicks,
+    compactionGate,
+    needle,
+    callouts,
+  };
+}
+
+/**
+ * Pure polar-to-percentage geometry builder for the Centered Panoramic Bi-Wing Mecha Gyro
+ * (`((  ◯  ))` centered 3-ring isotropic reactor + twin lateral pitch-ladder wings +
+ * 4 radial X-reticle corner aiming ticks).
+ */
+export function buildCenteredBiWingGyroGeometry({
+  pct = null,
+  compactAtPct = null,
+  toCompactPct = null,
+  visorWidth = 260,
+} = {}) {
+  const safeW =
+    typeof visorWidth === "number" && Number.isFinite(visorWidth) && visorWidth > 80
+      ? visorWidth
+      : 260;
+  const sizeTier = safeW < 242 ? "sm" : safeW >= 274 ? "lg" : "md";
+
+  const chamberH = sizeTier === "sm" ? 152 : sizeTier === "lg" ? 180 : 166;
+  const outerR = sizeTier === "sm" ? 60.5 : sizeTier === "lg" ? 75.0 : 68.0;
+  const wingR1 = outerR + (sizeTier === "sm" ? 9.5 : sizeTier === "lg" ? 12.5 : 11.0);
+  const wingR2 = outerR + (sizeTier === "sm" ? 17.5 : sizeTier === "lg" ? 22.5 : 19.5);
+  // Full-width isotropic vector canvas (`canvasW = safeW`) so outer polar radar arcs
+  // and horizon extensions span the entire visor backdrop seamlessly without clipping!
+  const canvasW = Math.max(160, Math.round(safeW));
+  const cx = canvasW * 0.5;
+  const cy = chamberH * 0.5;
+
+  const startDeg = 132;
+  const totalSweepDeg = 276; // 132° -> 408° (48°), symmetric 84° bottom aperture throat
+  const kneePct = 50;
+  const kneeS = 0.74;
+
+  const hasPct = typeof pct === "number" && Number.isFinite(pct);
+  const clampedPct = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
+  const gatePct =
+    typeof compactAtPct === "number" && Number.isFinite(compactAtPct) && compactAtPct > 0
+      ? compactAtPct
+      : 50;
+
+  const mapPctToS = (val) => {
+    const p = Math.max(0, Math.min(100, Number(val) || 0));
+    if (p <= kneePct) return (p / kneePct) * kneeS;
+    return kneeS + ((p - kneePct) / (100 - kneePct)) * (1 - kneeS);
+  };
+  const degAtS = (s) => startDeg + s * totalSweepDeg;
+  const degAtPct = (val) => degAtS(mapPctToS(val));
+
+  const ptAt = (r, deg) => {
+    const rad = (deg * Math.PI) / 180;
+    const x = cx + r * Math.cos(rad);
+    const y = cy + r * Math.sin(rad);
+    return [`${((x / canvasW) * 100).toFixed(2)}%`, `${((y / chamberH) * 100).toFixed(2)}%`];
+  };
+  const pxAt = (r, deg) => {
+    const rad = (deg * Math.PI) / 180;
+    return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
+  };
+
+  const buildArcQuad = (rInner, rOuter, d0, d1) => {
+    const dm = (d0 + d1) * 0.5;
+    return [
+      ptAt(rInner, d0),
+      ptAt(rInner, dm),
+      ptAt(rInner, d1),
+      ptAt(rOuter, d1),
+      ptAt(rOuter, dm),
+      ptAt(rOuter, d0),
+    ];
+  };
+
+  const buildArcPolyline = (r, d0, d1, steps = 16) => {
+    const n = Math.max(2, steps);
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      pts.push(ptAt(r, d0 + ((d1 - d0) * i) / n));
+    }
+    return pts;
+  };
+
+  const zoneForPct = (val) => {
+    if (val >= gatePct) return "critical";
+    if (val >= gatePct * 0.78) return "elevated";
+    return "nominal";
+  };
+
+  // Ring 2: 28 Muscular Radial Trapezoid Armor Plates (21 fine + 7 coarse overdrive)
+  const fineCount = 21;
+  const coarseCount = 7;
+  const powerRIn = outerR * 0.755;
+  const powerROut = outerR * 0.92;
+  const overdriveROut = outerR * 0.94;
+  const fineEndDeg = degAtS(kneeS) - 1.6;
+  const coarseStartDeg = degAtS(kneeS) + 1.6;
+  const endDeg = startDeg + totalSweepDeg;
+  const segments = [];
+
+  for (let i = 0; i < fineCount; i++) {
+    const p0 = (i / fineCount) * kneePct;
+    const p1 = ((i + 1) / fineCount) * kneePct;
+    const pMid = (p0 + p1) * 0.5;
+    const span = fineEndDeg - startDeg;
+    const d0 = startDeg + (i / fineCount) * span + 0.65;
+    const d1 = startDeg + ((i + 1) / fineCount) * span - 0.65;
+    const zone = zoneForPct(pMid);
+    const fillRatio = !hasPct
+      ? 0
+      : clampedPct >= p1
+        ? 1
+        : clampedPct <= p0
+          ? 0
+          : (clampedPct - p0) / (p1 - p0);
+    segments.push({
+      index: i,
+      coarse: false,
+      zone,
+      fillRatio,
+      lit: hasPct && clampedPct > 0 && fillRatio > 0,
+      poly: buildArcQuad(powerRIn, powerROut, d0, d1),
+    });
+  }
+
+  for (let j = 0; j < coarseCount; j++) {
+    const p0 = kneePct + (j / coarseCount) * (100 - kneePct);
+    const p1 = kneePct + ((j + 1) / coarseCount) * (100 - kneePct);
+    const pMid = (p0 + p1) * 0.5;
+    const span = endDeg - coarseStartDeg;
+    const d0 = coarseStartDeg + (j / coarseCount) * span + 0.9;
+    const d1 = coarseStartDeg + ((j + 1) / coarseCount) * span - 0.9;
+    const zone = zoneForPct(pMid);
+    const fillRatio = !hasPct
+      ? 0
+      : clampedPct >= p1
+        ? 1
+        : clampedPct <= p0
+          ? 0
+          : (clampedPct - p0) / (p1 - p0);
+    segments.push({
+      index: fineCount + j,
+      coarse: true,
+      zone,
+      fillRatio,
+      lit: hasPct && clampedPct > 0 && fillRatio > 0,
+      poly: buildArcQuad(powerRIn, overdriveROut, d0, d1),
+    });
+  }
+
+  // Ring 3: 12 Concentric Curved TO CMP Depleting Fuel Plates (6 + bank gap + 6)
+  const fuelRIn = outerR * 0.62;
+  const fuelROut = outerR * 0.7;
+  const fuelCellsModel =
+    typeof toCompactPct === "number" && Number.isFinite(toCompactPct)
+      ? buildHeadroomFuelCells(toCompactPct, 12)
+      : buildHeadroomFuelCells(0, 12).map((c) => ({ ...c, full: false, partial: false, fillRatio: 0 }));
+  const bankGapDeg = 3.6;
+  const halfSweep = (totalSweepDeg - bankGapDeg) * 0.5;
+  const fuelSegments = fuelCellsModel.map((cell, idx) => {
+    const inRightBank = idx >= 6;
+    const localIdx = inRightBank ? idx - 6 : idx;
+    const bankBase = inRightBank ? startDeg + halfSweep + bankGapDeg : startDeg;
+    const d0 = bankBase + (localIdx / 6) * halfSweep + 0.85;
+    const d1 = bankBase + ((localIdx + 1) / 6) * halfSweep - 0.85;
+    const dFill = cell.partial ? d0 + (d1 - d0) * Math.max(0.18, cell.fillRatio) : d1;
+    return {
+      index: idx,
+      full: cell.full,
+      partial: cell.partial,
+      empty: cell.empty,
+      fillRatio: cell.fillRatio,
+      trackPoly: buildArcQuad(fuelRIn, fuelROut, d0, d1),
+      fillPoly: cell.full || cell.partial ? buildArcQuad(fuelRIn, fuelROut, d0, dFill) : null,
+    };
+  });
+
+  // Ring 1: Interrupted Outer Ballistic Compass Bezel + Inner Lens Ring
+  const bezelArcs = [
+    buildArcPolyline(outerR, 132, 206, 12),
+    buildArcPolyline(outerR, 214, 333, 18),
+    buildArcPolyline(outerR, 345, 408, 10),
+  ];
+  const innerLensArc = buildArcPolyline(outerR * 0.54, 0, 360, 28);
+
+  // Smoked-Obsidian Optical Core Shield disk (`r = outerR + 2.8`) that masks the
+  // through-passing holographic waveform behind the Gyro Core for crystal-clear contrast
+  const coreShieldPoly = buildArcPolyline(outerR + 2.8, 0, 350, 35);
+
+  // Outer Polar Radar Range Arcs & Azimuth Rays etched into the left/right visor backdrop
+  const radarR1 = outerR + (sizeTier === "sm" ? 28 : sizeTier === "lg" ? 36 : 32);
+  const radarR2 = outerR + (sizeTier === "sm" ? 41 : sizeTier === "lg" ? 53 : 47);
+  const radarRingArcs = [
+    buildArcPolyline(radarR1, 148, 212, 14),
+    buildArcPolyline(radarR1, 328, 392, 14),
+    buildArcPolyline(radarR2, 156, 204, 12),
+    buildArcPolyline(radarR2, 336, 384, 12),
+  ];
+  const azimuthRays = [160, 200, 340, 20].map((d) => [
+    ptAt(wingR2 + 3, d),
+    ptAt(radarR2 + 6, d),
+  ]);
+  // Interrupted Artificial Horizon Wing Extensions bridging `wingR2` out to the Vertical HUD Tapes
+  const tapeInsetPx = 21;
+  const leftHorizonStartX = Math.max(tapeInsetPx, cx - radarR2 - 14);
+  const rightHorizonEndX = Math.min(canvasW - tapeInsetPx, cx + radarR2 + 14);
+  const leftWingOuterX = cx - (wingR2 + 4.5);
+  const rightWingOuterX = cx + (wingR2 + 4.5);
+  const horizonWingLines = [];
+  if (leftWingOuterX - leftHorizonStartX > 6) {
+    horizonWingLines.push([
+      [`${((leftHorizonStartX / canvasW) * 100).toFixed(2)}%`, "50.00%"],
+      [`${((leftWingOuterX / canvasW) * 100).toFixed(2)}%`, "50.00%"],
+    ]);
+  }
+  if (rightHorizonEndX - rightWingOuterX > 6) {
+    horizonWingLines.push([
+      [`${((rightWingOuterX / canvasW) * 100).toFixed(2)}%`, "50.00%"],
+      [`${((rightHorizonEndX / canvasW) * 100).toFixed(2)}%`, "50.00%"],
+    ]);
+  }
+
+  // Twin Symmetric Lateral Bi-Wing Brackets `((  ◯  ))` (equatorial ±22° / ±13°, clear of 4 corners)
+  const wingInnerArcs = [
+    buildArcPolyline(wingR1, 158, 202, 10),
+    buildArcPolyline(wingR1, 338, 382, 10),
+  ];
+  const wingOuterArcs = [
+    buildArcPolyline(wingR2, 167, 193, 8),
+    buildArcPolyline(wingR2, 347, 373, 8),
+  ];
+  const wingPitchTicks = [];
+  for (const baseDeg of [180, 360]) {
+    for (const offset of [-14, 0, 14]) {
+      const d = baseDeg + offset;
+      const isHorizon = offset === 0;
+      wingPitchTicks.push({
+        isHorizon,
+        pts: [
+          ptAt(wingR1 - (isHorizon ? 3.2 : 2.0), d),
+          ptAt(isHorizon ? wingR2 + 4.2 : wingR1 + 2.2, d),
+        ],
+      });
+    }
+  }
+
+  // 4 Radial X-Reticle Corner Sight Ticks pointing toward TL / TR / BL / BR corner callouts
+  const cornerSightAngles = [
+    { key: "burn", deg: 222 },
+    { key: "cache", deg: 318 },
+    { key: "thrpt", deg: 138 },
+    { key: "ttft", deg: 42 },
+  ];
+  const cornerSights = cornerSightAngles.map((cs) => ({
+    key: cs.key,
+    deg: cs.deg,
+    pts: [ptAt(outerR + 3.5, cs.deg), ptAt(outerR + 10.5, cs.deg)],
+  }));
+
+  const splitDeg = degAtS(kneeS);
+  const splitGatePts = [ptAt(powerRIn - 2, splitDeg), ptAt(outerR + 2.5, splitDeg)];
+
+  const majorPcts = [0, 10, 20, 30, 40, 50, 75, 100];
+  const ticks = majorPcts.map((p) => {
+    const d = degAtPct(p);
+    const [lx, ly] = pxAt(outerR + 5.8, d);
+    return {
+      pct: p,
+      deg: d,
+      pts: [ptAt(outerR - 2.2, d), ptAt(outerR + 2.2, d)],
+      labelXPx: Number(lx.toFixed(1)),
+      labelYPx: Number(ly.toFixed(1)),
+    };
+  });
+  const minorPcts = [5, 15, 25, 35, 45];
+  const minorTicks = minorPcts.map((p) => {
+    const d = degAtPct(p);
+    return {
+      pct: p,
+      deg: d,
+      pts: [ptAt(outerR - 1.3, d), ptAt(outerR + 1.0, d)],
+    };
+  });
+
+  // Dynamic Compaction Gate Radial Locking Claw
+  let compactionGate = null;
+  if (
+    typeof compactAtPct === "number" &&
+    Number.isFinite(compactAtPct) &&
+    compactAtPct > 5 &&
+    compactAtPct <= 95
+  ) {
+    const gDeg = degAtPct(compactAtPct);
+    const [gx, gy] = pxAt(outerR + 3.2, gDeg);
+    compactionGate = {
+      pct: compactAtPct,
+      deg: gDeg,
+      pts: [ptAt(fuelRIn - 1.5, gDeg), ptAt(outerR + 2.8, gDeg)],
+      pinXPx: Number(gx.toFixed(1)),
+      pinYPx: Number(gy.toFixed(1)),
+    };
+  }
+
+  // Radial Laser Needle Blade
+  let needle = null;
+  if (hasPct && clampedPct > 0) {
+    const nDeg = degAtPct(clampedPct);
+    const [nx, ny] = pxAt((powerRIn + powerROut) * 0.5, nDeg);
+    needle = {
+      deg: nDeg,
+      pts: [ptAt(fuelRIn - 2.5, nDeg), ptAt(outerR + 2.6, nDeg)],
+      xPx: Number(nx.toFixed(1)),
+      yPx: Number(ny.toFixed(1)),
+    };
+  }
+
+  return {
+    sizeTier,
+    chamberH,
+    canvasW,
+    cx,
+    cy,
+    outerR,
+    wingR1,
+    wingR2,
+    powerRIn,
+    powerROut,
+    fuelRIn,
+    fuelROut,
+    startDeg,
+    totalSweepDeg,
+    hasPct,
+    clampedPct,
+    gatePct,
+    segments,
+    fuelSegments,
+    bezelArcs,
+    innerLensArc,
+    coreShieldPoly,
+    radarRingArcs,
+    azimuthRays,
+    horizonWingLines,
+    wingInnerArcs,
+    wingOuterArcs,
+    wingPitchTicks,
+    cornerSights,
+    splitGatePts,
+    ticks,
+    minorTicks,
+    compactionGate,
+    needle,
+  };
+}
+
+
 

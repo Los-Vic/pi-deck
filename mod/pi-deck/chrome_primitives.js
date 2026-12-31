@@ -1085,18 +1085,6 @@ export function renderDashedBusLine(lineCol, nodeCol = null, opts = {}) {
         )
         .when(!dashPath, (el) =>
           el.child(div().absolute().top(2.5).left(0).right(0).h(1).bg(lineCol)),
-        )
-        .when(canAnimate, (el) =>
-          el.child(
-            div()
-              .absolute()
-              .top(2)
-              .left(0)
-              .w(10)
-              .h(2)
-              .bg(packetCol)
-              .loop("left", { from: 0, to: travelMax, period: 1600, easing: "ease-in-out" }),
-          ),
         ),
     )
     .when(showNodes, (el) => el.child(div().size(2.5).flex_none().bg(dotColor)));

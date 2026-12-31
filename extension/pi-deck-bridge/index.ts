@@ -2,9 +2,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CockpitUiController, sanitizeSingleLine } from "./cockpit-ui.ts";
+import { CockpitUiController, readDeckTitle, sanitizeSingleLine, sumBranchCost } from "./cockpit-ui.ts";
 import { buildCostLedgerKey, CostLedgerStore } from "./cost-ledger.ts";
 import { HARNESS_ENTRY_TYPE, HarnessStore } from "./harness-store.ts";
+import {
+  TacticalHudOverlay,
+  type HudOverlayAction,
+  type HudOverlaySnapshot,
+} from "./hud-overlay.ts";
+import {
+  formatCompactionCardLines,
+  formatWaveSettlementCardLines,
+  type CompactionMilestoneData,
+  type WaveSettlementData,
+} from "./tui-avionics.ts";
 import {
   buildContextInfo,
   buildModelInfo,
@@ -464,9 +475,19 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     terminalId: HC_TERMINAL_ID,
     isWorking: () => isWorking,
     getPhase: () => cockpit.phase,
+    getPhaseStartedAt: () => cockpit.phaseStartedAt,
+    isCompacting: () => cockpit.compaction.active,
     getTokPerSec: () => cockpit.tokPerSec,
+    getSpeedHistory: () => cockpit.speedHistory,
     getCacheHitPct: () => cockpit.cacheHitPct ?? getSessionCacheHitPct(),
     getActiveTool,
+    getCompactionConfig: (ctx) => {
+      const info = buildContextInfo(ctx);
+      return {
+        enabled: info.compactionEnabled !== false,
+        reserveTokens: typeof info.reserveTokens === "number" ? info.reserveTokens : null,
+      };
+    },
     getRoleId: (ctx) => harnessStore.getRoleIdentity(ctx.cwd, isTrusted(ctx))?.roleId ?? null,
     isRoleWritable: (ctx) => harnessStore.getRoleIdentity(ctx.cwd, isTrusted(ctx))?.writable ?? false,
     getParentAddress: () => harnessStore.selfParentAddress ?? (process.env.HC_PARENT_TERMINAL_ID?.trim() || null),
@@ -512,6 +533,120 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     description: "Toggle Pi Deck tactical Cockpit TUI chrome (on|off|minimal|toggle)",
     handler: async (args, ctx) => {
       cockpitUi.handleToggleCommand(args ?? "", ctx);
+    },
+  });
+
+  const COMPACT_CARD_ENTRY_TYPE = "pi-deck-compact-card";
+  const WAVE_CARD_ENTRY_TYPE = "pi-deck-wave-card";
+
+  if (typeof pi.registerEntryRenderer === "function") {
+    pi.registerEntryRenderer(COMPACT_CARD_ENTRY_TYPE, (entry, _options, theme) => ({
+      render: (width: number) =>
+        formatCompactionCardLines((entry.data ?? {}) as CompactionMilestoneData, width, theme),
+      invalidate: () => {},
+    }));
+    pi.registerEntryRenderer(WAVE_CARD_ENTRY_TYPE, (entry, _options, theme) => ({
+      render: (width: number) =>
+        formatWaveSettlementCardLines((entry.data ?? {}) as WaveSettlementData, width, theme),
+      invalidate: () => {},
+    }));
+  }
+
+  let hudOpen = false;
+  const openTacticalHud = async (ctx: ExtensionContext): Promise<void> => {
+    if (ctx.mode !== "tui") {
+      ctx.ui.notify("/hud requires interactive TUI mode", "warning");
+      return;
+    }
+    if (hudOpen) return;
+    hudOpen = true;
+    try {
+      const buildHudSnapshot = (): HudOverlaySnapshot => {
+        const ctxInfo = buildContextInfo(ctx);
+        let totalCost = 0;
+        try {
+          totalCost = sumBranchCost(ctx.sessionManager.getBranch());
+        } catch {
+          totalCost = 0;
+        }
+        const touchedList = touchedStore.snapshot();
+        const tierBar = !isSubagent
+          ? harnessStore.resolveTierBar(
+              ctx.cwd,
+              isTrusted(ctx),
+              ctx.model?.provider,
+              ctx.model?.id,
+              ctx.thinkingLevel,
+            )
+          : { items: [] };
+        return {
+          deckTitle: readDeckTitle(),
+          terminalId: HC_TERMINAL_ID,
+          modelId: ctx.model?.id || "unknown",
+          provider: ctx.model?.provider || "",
+          thinkingLevel: ctx.thinkingLevel || "off",
+          phase: cockpit.phase,
+          isWorking,
+          tokens: ctxInfo.tokens,
+          contextWindow: ctxInfo.contextWindow,
+          percent: ctxInfo.percent,
+          reserveTokens: typeof ctxInfo.reserveTokens === "number" ? ctxInfo.reserveTokens : null,
+          compactionEnabled: ctxInfo.compactionEnabled !== false,
+          tokPerSec: cockpit.tokPerSec,
+          cacheHitPct: cockpit.cacheHitPct ?? getSessionCacheHitPct(),
+          totalCost,
+          speedHistory: cockpit.speedHistory,
+          liveWorkerCount: isSubagent
+            ? 0
+            : harnessStore.snapshot().filter((w) => w.status === "working" || w.status === "blocked").length,
+          touchedFiles: (Array.isArray(touchedList) ? touchedList : [])
+            .map((f) => ({
+              path: f.relPath || f.absPath || "",
+              added: typeof f.added === "number" ? f.added : 0,
+              removed: typeof f.removed === "number" ? f.removed : 0,
+            }))
+            .filter((f) => Boolean(f.path))
+            .sort((a, b) => b.added + b.removed - (a.added + a.removed)),
+          tiers: Array.isArray(tierBar?.items)
+            ? tierBar.items.map((i) => ({ cmdName: i.cmdName, active: Boolean(i.active) }))
+            : [],
+        };
+      };
+
+      const action = await ctx.ui.custom<HudOverlayAction | null>(
+        (_tui, theme, keybindings, done) =>
+          new TacticalHudOverlay({
+            getSnapshot: buildHudSnapshot,
+            theme,
+            keybindings,
+            done,
+          }),
+        {
+          overlay: true,
+          overlayOptions: {
+            anchor: "center",
+            width: "78%",
+            maxWidth: 86,
+            minWidth: 50,
+          },
+        },
+      );
+      if (action?.type === "tier") {
+        await handleSelectTier(action.cmdName);
+        syncUi(ctx, true);
+        publish(true);
+      } else if (action?.type === "compact") {
+        ctx.compact();
+      }
+    } finally {
+      hudOpen = false;
+    }
+  };
+
+  pi.registerCommand("hud", {
+    description: "Open Pi Deck holographic tactical HUD overlay",
+    handler: async (_args, ctx) => {
+      await openTacticalHud(ctx);
     },
   });
 
@@ -1347,6 +1482,26 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       );
       cockpitUi.syncHarnessWidget(ctx);
       if (changed) publish(true);
+      if (ctx.mode === "tui" && cockpitUi.isEnabled() && combinedReports.length > 1) {
+        const waveWorkers = harnessStore
+          .snapshot()
+          .filter((w) => w.toolCallId === event.toolCallId)
+          .map((w) => ({
+            role: w.role,
+            title: w.title,
+            status: w.status,
+            durationMs:
+              typeof w.endedAt === "number" && typeof w.startedAt === "number"
+                ? Math.max(0, w.endedAt - w.startedAt)
+                : null,
+          }));
+        if (waveWorkers.length > 1) {
+          pi.appendEntry(WAVE_CARD_ENTRY_TYPE, {
+            workers: waveWorkers,
+            durationMs: typeof event.durationMs === "number" ? event.durationMs : null,
+          } satisfies WaveSettlementData);
+        }
+      }
 
       const prePromise = preDispatchSnapshots.get(event.toolCallId);
       preDispatchSnapshots.delete(event.toolCallId);
@@ -1418,6 +1573,16 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       tokensBefore,
       reason: typeof event.reason === "string" ? event.reason : null,
     };
+    if (ctx.mode === "tui" && cockpitUi.isEnabled()) {
+      const afterInfo = buildContextInfo(ctx);
+      pi.appendEntry(COMPACT_CARD_ENTRY_TYPE, {
+        tokensBefore,
+        tokensAfter: afterInfo.tokens,
+        contextWindow: afterInfo.contextWindow,
+        reason: cockpit.compaction.reason,
+        timestamp: cockpit.compaction.lastCompactedAt,
+      } satisfies CompactionMilestoneData);
+    }
     publish();
   });
 

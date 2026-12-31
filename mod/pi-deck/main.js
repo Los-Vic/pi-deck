@@ -142,10 +142,8 @@ import {
 import {
   statusBadgeColor,
   contextBarColor,
-  renderScannerLaser,
-  renderContextHeroGauge,
-  renderOscilloscopeVisor,
-  renderTurnPhaseSpectrum,
+  renderHardwareRelayArray,
+  renderMonolithicFcsVisor,
   renderDiffStatBar,
   overlaySubTelemetryOntoWorker,
 } from "./avionics_viz.js";
@@ -2762,10 +2760,6 @@ export default class PiDeck extends View {
             }),
           ),
       )
-      // Top 30fps GPU sweeping laser scanner while working (clipped strictly to top straight edge)
-      .when(isWorking && mp.ambient, (el) =>
-        el.child(renderScannerLaser(t.working, this.cockpitWidth ?? 240, 68, 2100, 4.5, mp.ambient)),
-      )
       // Main cockpit payload: Upper Dry Carbon Viewport + Middle Embedded HARNESS Wing + Lower Matte Anodized Switch Deck
       .child(
         v_flex()
@@ -2781,8 +2775,8 @@ export default class PiDeck extends View {
               .pl(12)
               .pr(10)
               .pt(11)
-              .pb(15)
-              .gap(9)
+              .pb(14)
+              .gap(7)
           // Row 1: Camera-Lens Model Identity + Subtle Anodized Thinking Badge
           .child(
             v_flex()
@@ -2903,621 +2897,58 @@ export default class PiDeck extends View {
                   ),
               ),
           )
-          // Row 2: Full-Width Centered Primary Context HUD Dial
+          // Row 2: Monolithic FCS Visor (Reactor Tachometer + Coaxial BURN×CACHE Bus + Fused Kinetic Scope)
           .child(
-            div()
-              .w_full()
-              .tooltip(
-                `Context ${tel.context?.estimated ? "~" : ""}${tokensText} / ${winText}${
-                  remainingText ? ` (${remainingText})` : ""
-                }`,
-              )
-              .child(
-                renderContextHeroGauge(
-                  {
-                    pct,
-                    tokensText: `${tel.context?.estimated ? "~" : ""}${tokensText}`,
-                    winText,
-                    freeText: freeShortText,
-                    statusLabel: contextStatusLabel,
-                    color: barCol,
-                    secondaryColor: arcSecondaryCol,
-                    isWorking,
-                    t,
-                    ts,
-                    mp,
-                  },
-                  { compaction: cockpit?.compaction, compactionBudget, now },
-                ),
-              ),
-          )
-          // Row 3: 4 Recessed Smoked Telemetry Pods (BURN | CACHE / THRPT | TTFT)
-          .child(
-            v_flex()
-              .w_full()
-              .gap(5)
-              // Row A: BURN | CACHE
-              .child(
-                h_flex()
-                  .w_full()
-                  .gap(5)
-                  .items_stretch()
-                  // Pod 1: BURN clickable Cost Ledger + 24H cross-session rollup
-                  .child(
-                    v_flex()
-                      .id("deck-burn-ledger")
-                      .flex_1()
-                      .min_w(0)
-                      .relative()
-                      .px(7)
-                      .py(5.5)
-                      .gap(2.5)
-                      .bg("#07070ad4")
-                      .border_1()
-                      .border_color(withAlpha(t.border, "58"))
-                      .overflow_hidden()
-                      .cursor_pointer()
-                      .hover((s) => s.bg("#101016e6"))
-                      .tooltip(
-                        [
-                          costTooltip || "Session cost",
-                          ledger24hText ? `24h total burn: ${ledger24hText}` : null,
-                          "Click to open Cost Ledger",
-                        ]
-                          .filter(Boolean)
-                          .join(" · "),
-                      )
-                      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                      .on_click(() => this.openLedgerModal())
-                      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000aa"))
-                      .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#ffffff0c"))
-                      .child(
-                        h_flex()
-                          .w_full()
-                          .min_w(0)
-                          .items_center()
-                          .justify_between()
-                          .gap(3)
-                          .child(
-                            renderIndexTag({
-                              label: "BURN",
-                              pipCol: t.accent,
-                              textCol: "#c4bfb4",
-                              size: 8.5,
-                            }),
-                          )
-                          .when(Boolean(ledger24hText), (el) =>
-                            el.child(
-                              div()
-                                .min_w(0)
-                                .truncate()
-                                .font_family(monoFont())
-                                .text_size(8)
-                                .text_color("#9096a2")
-                                .child(`24H ${ledger24hText}`),
-                            ),
-                          ),
-                      )
-                      .child(
-                        totalCostText
-                          ? h_flex()
-                              .min_w(0)
-                              .items_baseline()
-                              .gap(1)
-                              .child(
-                                renderCrispText({
-                                  text: costInt,
-                                  font: displayFont(),
-                                  size: 14.5,
-                                  weight: 700,
-                                  lineHeight: 1.05,
-                                  color: pal.ink,
-                                }),
-                              )
-                              .when(Boolean(costDec), (el) =>
-                                el.child(
-                                  div()
-                                    .font_family(monoFont())
-                                    .text_size(10)
-                                    .line_height(1.05)
-                                    .text_color("#949aa6")
-                                    .child(costDec),
-                                ),
-                              )
-                              .when(Boolean(subCostText), (el) =>
-                                el.child(
-                                  div()
-                                    .ml(1.5)
-                                    .font_family(monoFont())
-                                    .text_size(8.5)
-                                    .font_bold()
-                                    .text_color(t.accent)
-                                    .child("Σ"),
-                                ),
-                              )
-                          : h_flex()
-                              .min_w(0)
-                              .items_baseline()
-                              .gap(0.5)
-                              .child(
-                                div()
-                                  .font_family(displayFont())
-                                  .text_size(14.5)
-                                  .line_height(1.05)
-                                  .font_weight(700)
-                                  .text_color("#6d737e")
-                                  .child("$0"),
-                              )
-                              .child(
-                                div()
-                                  .font_family(monoFont())
-                                  .text_size(10)
-                                  .line_height(1.05)
-                                  .text_color("#585d67")
-                                  .child(".00"),
-                              ),
-                      )
-                      .child(
-                        hasSubCostBar
-                          ? h_flex()
-                              .w_full()
-                              .h(2)
-                              .mt(0.5)
-                              .bg("#171920")
-                              .overflow_hidden()
-                              .gap(1)
-                              .tooltip(costTooltip)
-                              .when(mainCostPct > 0, (b) =>
-                                b.child(
-                                  div()
-                                    .id("deck-cost-bar-main")
-                                    .h_full()
-                                    .w(`${Math.max(2, mainCostPct).toFixed(1)}%`)
-                                    .bg(t.accent)
-                                    .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
-                                    .when(!mp.spring && mp.transitions, (s) =>
-                                      s.transition("width", { duration: 240, easing: "ease-out" }),
-                                    ),
-                                ),
-                              )
-                              .when(subCostPct > 0, (b) =>
-                                b.child(
-                                  div()
-                                    .id("deck-cost-bar-sub")
-                                    .h_full()
-                                    .w(`${Math.max(2, subCostPct).toFixed(1)}%`)
-                                    .bg(pal.cool)
-                                    .when(mp.spring, (s) => s.spring("width", { response: 320, damping: 0.85 }))
-                                    .when(!mp.spring && mp.transitions, (s) =>
-                                      s.transition("width", { duration: 240, easing: "ease-out" }),
-                                    ),
-                                ),
-                              )
-                          : div()
-                              .w_full()
-                              .h(2)
-                              .mt(0.5)
-                              .bg("#171920")
-                              .overflow_hidden()
-                              .when((costRollup.totalCost ?? 0) > 0, (b) =>
-                                b.child(div().w_full().h_full().bg(withAlpha(t.accent, "66"))),
-                              ),
-                      ),
-                  )
-                  // Pod 2: CACHE (% + AVG + cool laser bar)
-                  .child(
-                    v_flex()
-                      .flex_1()
-                      .min_w(0)
-                      .relative()
-                      .px(7)
-                      .py(5.5)
-                      .gap(2.5)
-                      .bg("#07070ad4")
-                      .border_1()
-                      .border_color(withAlpha(t.border, "58"))
-                      .overflow_hidden()
-                      .tooltip(cacheTooltip)
-                      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000aa"))
-                      .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#ffffff0c"))
-                      .child(
-                        h_flex()
-                          .w_full()
-                          .min_w(0)
-                          .items_center()
-                          .justify_between()
-                          .gap(3)
-                          .child(
-                            renderIndexTag({
-                              label: "CACHE",
-                              pipCol: pal.cool,
-                              textCol: "#c4bfb4",
-                              size: 8.5,
-                            }),
-                          )
-                          .when(Boolean(cacheSub), (el) =>
-                            el.child(
-                              div()
-                                .min_w(0)
-                                .truncate()
-                                .font_family(monoFont())
-                                .text_size(8)
-                                .text_color("#9096a2")
-                                .child(`AVG ${cacheSub}`),
-                            ),
-                          ),
-                      )
-                      .child(
-                        cachePct !== null
-                          ? renderCrispText({
-                              text: `${cacheParts.num}${cacheParts.unit}`,
-                              font: displayFont(),
-                              size: 14.5,
-                              weight: 700,
-                              lineHeight: 1.05,
-                              color: pal.ink,
-                            })
-                          : h_flex()
-                              .min_w(0)
-                              .items_baseline()
-                              .gap(1)
-                              .child(
-                                div()
-                                  .font_family(displayFont())
-                                  .text_size(14.5)
-                                  .line_height(1.05)
-                                  .font_weight(700)
-                                  .text_color("#6d737e")
-                                  .child("--"),
-                              )
-                              .child(
-                                div()
-                                  .font_family(monoFont())
-                                  .text_size(9)
-                                  .line_height(1.05)
-                                  .text_color("#585d67")
-                                  .child("%"),
-                              ),
-                      )
-                      .child(
-                        div()
-                          .w_full()
-                          .h(2)
-                          .mt(0.5)
-                          .bg("#171920")
-                          .overflow_hidden()
-                          .when(cacheFill > 0, (b) =>
-                            b.child(
-                              div()
-                                .id("deck-hud-bar-CACHE")
-                                .h_full()
-                                .w(`${cacheFill.toFixed(0)}%`)
-                                .bg(cacheBarCol)
-                                .when(mp.spring, (el) =>
-                                  el.spring("width", { response: 320, damping: 0.85 }),
-                                )
-                                .when(!mp.spring && mp.transitions, (el) =>
-                                  el.transition("width", { duration: 240, easing: "ease-out" }),
-                                ),
-                            ),
-                          ),
-                      ),
-                  ),
-              )
-              // Row B: THRPT | TTFT
-              .child(
-                h_flex()
-                  .w_full()
-                  .gap(5)
-                  .items_stretch()
-                  // Pod 3: THRPT
-                  .child(
-                    v_flex()
-                      .flex_1()
-                      .min_w(0)
-                      .relative()
-                      .px(7)
-                      .py(5.5)
-                      .gap(2.5)
-                      .bg("#07070ad4")
-                      .border_1()
-                      .border_color(withAlpha(t.border, "58"))
-                      .overflow_hidden()
-                      .tooltip(
-                        speedLive
-                          ? `Live output throughput: ${formatTokPerSec(speedVal)}${peakSpeedVal !== null ? ` · Peak ${formatTokPerSec(peakSpeedVal)}` : ""}`
-                          : speedActive
-                            ? `Latest turn throughput: ${formatTokPerSec(speedVal)}${peakSpeedVal !== null ? ` · Peak ${formatTokPerSec(peakSpeedVal)}` : ""}`
-                            : peakSpeedVal !== null
-                              ? `Idle · Peak throughput ${formatTokPerSec(peakSpeedVal)}`
-                              : "Output throughput (tok/s) · Calibrated standby",
-                      )
-                      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000aa"))
-                      .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#ffffff0c"))
-                      .child(
-                        h_flex()
-                          .w_full()
-                          .min_w(0)
-                          .items_center()
-                          .justify_between()
-                          .gap(3)
-                          .child(
-                            h_flex()
-                              .flex_none()
-                              .items_center()
-                              .gap(3.5)
-                              .child(
-                                renderIndexTag({
-                                  label: "THRPT",
-                                  pipCol: speedLive ? t.working : pal.steel,
-                                  textCol: "#c4bfb4",
-                                  size: 8.5,
-                                }),
-                              )
-                              .when(speedLive, (el) =>
-                                el.child(
-                                  div()
-                                    .size(4)
-                                    .rounded_full()
-                                    .bg(t.working)
-                                    .when(mp.ambient, (d) =>
-                                      d.loop("opacity", { from: 0.25, to: 1.0, period: 850, easing: "ease-in-out" }),
-                                    ),
-                                ),
-                              ),
-                          )
-                          .when(
-                            peakSpeedVal !== null &&
-                              (this.cockpitWidth ?? this.panelWidth ?? 280) >= 275,
-                            (el) =>
-                              el.child(
-                                div()
-                                  .min_w(0)
-                                  .truncate()
-                                  .font_family(monoFont())
-                                  .text_size(8)
-                                  .font_semibold()
-                                  .text_color(pal.steel)
-                                  .child(
-                                    `PK ${formatTokPerSec(peakSpeedVal).replace(" tok/s", "/s")}`,
-                                  ),
-                              ),
-                          ),
-                      )
-                      .child(
-                        speedActive
-                          ? h_flex()
-                              .min_w(0)
-                              .items_baseline()
-                              .gap(2.5)
-                              .child(
-                                renderCrispText({
-                                  text: speedParts.num,
-                                  font: displayFont(),
-                                  size: 14,
-                                  weight: 700,
-                                  lineHeight: 1.05,
-                                  color: pal.ink,
-                                  truncate: true,
-                                }),
-                              )
-                              .when(Boolean(speedParts.unit), (el) =>
-                                el.child(
-                                  div()
-                                    .flex_none()
-                                    .font_family(monoFont())
-                                    .text_size(8.5)
-                                    .text_color("#949aa6")
-                                    .child(speedParts.unit),
-                                ),
-                              )
-                          : h_flex()
-                              .min_w(0)
-                              .items_baseline()
-                              .gap(2.5)
-                              .when(idlePeakParts !== null, (el) =>
-                                el.child(
-                                  div()
-                                    .flex_none()
-                                    .font_family(monoFont())
-                                    .text_size(8)
-                                    .font_bold()
-                                    .text_color("#7d8490")
-                                    .child("PK"),
-                                ),
-                              )
-                              .child(
-                                div()
-                                  .min_w(0)
-                                  .font_family(displayFont())
-                                  .text_size(14)
-                                  .line_height(1.05)
-                                  .font_weight(700)
-                                  .text_color(idlePeakParts !== null ? "#949aa6" : "#6d737e")
-                                  .truncate()
-                                  .child(idlePeakParts !== null ? idlePeakParts.num : "0.0"),
-                              )
-                              .child(
-                                div()
-                                  .flex_none()
-                                  .font_family(monoFont())
-                                  .text_size(8.5)
-                                  .text_color("#6d737e")
-                                  .child("tok/s"),
-                              ),
-                      )
-                      .child(
-                        div()
-                          .w_full()
-                          .h(2)
-                          .mt(0.5)
-                          .bg("#171920")
-                          .overflow_hidden()
-                          .when(
-                            peakSpeedVal !== null && peakSpeedVal > 0,
-                            (b) => {
-                              const thrptPct = Math.min(
-                                100,
-                                ((speedActive ? speedVal : peakSpeedVal) /
-                                  Math.max(peakSpeedVal, 80)) *
-                                  100,
-                              );
-                              return b.child(
-                                div()
-                                  .h_full()
-                                  .w(`${Math.max(4, thrptPct).toFixed(0)}%`)
-                                  .bg(speedLive ? t.working : withAlpha(pal.steel, "66")),
-                              );
-                            },
-                          ),
-                      ),
-                  )
-                  // Pod 4: TTFT (first-token latency + subtle tool count / error indicator)
-                  .child(
-                    v_flex()
-                      .flex_1()
-                      .min_w(0)
-                      .relative()
-                      .px(7)
-                      .py(5.5)
-                      .gap(2.5)
-                      .bg("#07070ad4")
-                      .border_1()
-                      .border_color(withAlpha(t.border, "58"))
-                      .overflow_hidden()
-                      .tooltip(
-                        [
-                          ttftMs !== null
-                            ? `Time to first token (TTFT): ${formatTtft(ttftMs)}`
-                            : "Time to first token (TTFT)",
-                          toolCalls > 0 ? `${toolCalls} tool ${toolCalls === 1 ? "call" : "calls"}` : null,
-                          toolErrors > 0 ? `${toolErrors} ${toolErrors === 1 ? "error" : "errors"}` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · "),
-                      )
-                      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000aa"))
-                      .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#ffffff0c"))
-                      .child(
-                        h_flex()
-                          .w_full()
-                          .min_w(0)
-                          .items_center()
-                          .justify_between()
-                          .gap(3)
-                          .child(
-                            renderIndexTag({
-                              label: "TTFT",
-                              pipCol: ttftMs !== null && ttftMs > 5000 ? t.working : pal.steel,
-                              textCol: "#c4bfb4",
-                              size: 8.5,
-                            }),
-                          )
-                          .when(toolCalls > 0, (el) =>
-                            el.child(
-                              h_flex()
-                                .min_w(0)
-                                .items_center()
-                                .gap(2.5)
-                                .font_family(monoFont())
-                                .text_size(8)
-                                .child(
-                                  div()
-                                    .min_w(0)
-                                    .truncate()
-                                    .text_color("#9096a2")
-                                    .child(`${toolCalls}T`),
-                                )
-                                .when(toolErrors > 0, (e) =>
-                                  e.child(
-                                    div()
-                                      .flex_none()
-                                      .px(3)
-                                      .bg(withAlpha(t.blocked, "28"))
-                                      .font_bold()
-                                      .text_color(t.blocked)
-                                      .child(`${toolErrors}E`),
-                                  ),
-                                ),
-                            ),
-                          ),
-                      )
-                      .child(
-                        ttftMs !== null
-                          ? h_flex()
-                              .min_w(0)
-                              .items_baseline()
-                              .gap(2)
-                              .child(
-                                renderCrispText({
-                                  text: ttftParts.num,
-                                  font: displayFont(),
-                                  size: 14,
-                                  weight: 700,
-                                  lineHeight: 1.05,
-                                  color: ttftMs > 5000 ? t.working : pal.ink,
-                                  truncate: true,
-                                }),
-                              )
-                              .when(Boolean(ttftParts.unit), (el) =>
-                                el.child(
-                                  div()
-                                    .flex_none()
-                                    .font_family(monoFont())
-                                    .text_size(8.5)
-                                    .text_color(ttftMs > 5000 ? t.working : "#949aa6")
-                                    .child(ttftParts.unit),
-                                ),
-                              )
-                          : h_flex()
-                              .min_w(0)
-                              .items_baseline()
-                              .gap(1.5)
-                              .child(
-                                div()
-                                  .font_family(displayFont())
-                                  .text_size(14)
-                                  .line_height(1.05)
-                                  .font_weight(700)
-                                  .text_color("#6d737e")
-                                  .child("---"),
-                              )
-                              .child(
-                                div()
-                                  .font_family(monoFont())
-                                  .text_size(8.5)
-                                  .text_color("#585d67")
-                                  .child("ms"),
-                              ),
-                      )
-                      .child(
-                        div()
-                          .w_full()
-                          .h(2)
-                          .mt(0.5)
-                          .bg("#171920")
-                          .overflow_hidden()
-                          .when(ttftMs !== null, (b) => {
-                            const ttftHealthPct = Math.max(
-                              12,
-                              Math.min(100, (1 - Math.min(ttftMs, 6000) / 6500) * 100),
-                            );
-                            return b.child(
-                              div()
-                                .h_full()
-                                .w(`${ttftHealthPct.toFixed(0)}%`)
-                                .bg(
-                                  ttftMs > 3500
-                                    ? t.working
-                                    : ttftMs >= 1200
-                                      ? pal.steel
-                                      : pal.cool,
-                                ),
-                            );
-                          }),
-                      ),
-                  ),
-              ),
+            renderMonolithicFcsVisor({
+              pct,
+              tokensText: `${tel.context?.estimated ? "~" : ""}${tokensText}`,
+              winText,
+              freeText: freeShortText,
+              contextTooltip: `Context ${tel.context?.estimated ? "~" : ""}${tokensText} / ${winText}${
+                remainingText ? ` (${remainingText})` : ""
+              }`,
+              statusLabel: contextStatusLabel,
+              color: barCol,
+              compaction: cockpit?.compaction,
+              compactionBudget,
+              totalCostText,
+              costInt,
+              costDec,
+              subCostText,
+              ledger24hText,
+              costTooltip,
+              hasSubCostBar,
+              mainCostPct,
+              subCostPct,
+              totalCostNum: costRollup.totalCost ?? 0,
+              onOpenLedger: () => this.openLedgerModal(),
+              cachePct,
+              cacheParts,
+              cacheSub,
+              cacheFill,
+              cacheBarCol,
+              cacheTooltip,
+              speedVal,
+              speedParts,
+              speedLive,
+              speedActive,
+              peakSpeedVal,
+              idlePeakParts,
+              ttftMs,
+              ttftParts,
+              toolCalls,
+              toolErrors,
+              osc,
+              cockpit,
+              freshness,
+              phaseSpectrum,
+              now,
+              isWorking,
+              visorWidth: this.cockpitWidth ? this.cockpitWidth - 24 : 220,
+              t,
+              ts,
+              mp,
+            }),
           )
           // Row 3 (conditional): Chamfered Tactical Tool Scanner Blade
           .when(Boolean(activeTool), (el) =>
@@ -3549,15 +2980,12 @@ export default class PiDeck extends View {
                     .items_center()
                     .child(
                       div()
+                        .size(4)
                         .flex_none()
-                        .font_family(monoFont())
-                        .text_size(ts.micro)
-                        .font_bold()
-                        .text_color(t.working)
-                        .when(mp.frames, (f) =>
-                          f.frames(activeToolFrames.frames, activeToolFrames.intervalMs),
-                        )
-                        .child(activeToolFrames.frames[0]),
+                        .bg(t.working)
+                        .when(mp.ambient, (d) =>
+                          d.loop("opacity", { from: 0.35, to: 1.0, period: 950, easing: "ease-in-out" }),
+                        ),
                     )
                     .child(
                       div()
@@ -3732,38 +3160,7 @@ export default class PiDeck extends View {
                 ),
             );
           })
-          // Row 4: Turn Phase Flight Spectrum + Streamlined 42px Dual-Trace Oscilloscope Visor
-          .child(
-            v_flex()
-              .w_full()
-              .gap(4)
-              .when(Boolean(phaseSpectrum?.hasData), (el) =>
-                el.child(
-                  renderTurnPhaseSpectrum({
-                    spectrum: phaseSpectrum,
-                    isWorking,
-                    t,
-                  }),
-                ),
-              )
-              .child(
-                renderOscilloscopeVisor({
-                  osc,
-                  cockpit,
-                  now,
-                  turns,
-                  toolCalls,
-                  toolErrors,
-                  freshness,
-                  isWorking,
-                  t,
-                  ts,
-                  mp,
-                  visorWidth: this.cockpitWidth ? this.cockpitWidth - 24 : 220,
-                }),
-              ),
-          )
-          // RG stencil micro-stamp tucked cleanly in upper viewport bottom-left margin (clear of right hazard lock strip)
+          // RG stencil micro-stamp tucked cleanly in upper viewport bottom-left margin
           .child(
             div()
               .absolute()
@@ -3773,7 +3170,7 @@ export default class PiDeck extends View {
               .text_size(7)
               .line_height(1.0)
               .text_color(withAlpha(pal.steel, "68"))
-              .child("CF-2X2 // MK.III"),
+              .child("CF-2X2 // MK.IV"),
           ),
           )
           // Middle Embedded HARNESS Wing (inside smoked glass monolith, default-open)
@@ -5422,18 +4819,6 @@ export default class PiDeck extends View {
           slashCol: isBlocked ? withAlpha(t.blocked, "18") : null,
         }),
       )
-      .when(mp.ambient, (el) =>
-        el.child(
-          renderScannerLaser(
-            podAccent,
-            this.cockpitWidth ? this.cockpitWidth - 16 : 200,
-            56,
-            isBlocked ? 1200 : 1900,
-            3.4,
-            mp.ambient,
-          ),
-        ),
-      )
       .child(
         v_flex()
           .relative()
@@ -5451,7 +4836,6 @@ export default class PiDeck extends View {
               .child(
                 (() => {
                   const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
-                  const spec = phaseFramesSpec(isBlocked ? "blocked" : "streaming");
                   return isQueued
                     ? div()
                         .flex_none()
@@ -5462,20 +4846,19 @@ export default class PiDeck extends View {
                         .child("◇")
                     : isBlocked
                       ? div()
-                          .size(6)
+                          .size(5.5)
                           .flex_none()
                           .bg(t.blocked)
                           .when(mp.ambient, (d) =>
                             d.loop("opacity", { from: 0.3, to: 1.0, period: 750, easing: "ease-in-out" }),
                           )
                       : div()
+                          .size(5)
                           .flex_none()
-                          .font_family(monoFont())
-                          .text_size(9.5)
-                          .font_bold()
-                          .text_color(t.working)
-                          .when(mp.frames, (f) => f.frames(spec.frames, spec.intervalMs))
-                          .child(spec.frames[0]);
+                          .bg(t.working)
+                          .when(mp.ambient, (d) =>
+                            d.loop("opacity", { from: 0.35, to: 1.0, period: 1050, easing: "ease-in-out" }),
+                          );
                 })(),
               )
               .child(
@@ -6205,8 +5588,6 @@ export default class PiDeck extends View {
           ? t.working
           : null;
 
-      const blockedSpec = phaseFramesSpec("blocked");
-      const workingSpec = phaseFramesSpec("streaming");
       const statusGlyphEl = isAgentBlocked
         ? div()
             .flex_none()
@@ -6217,8 +5598,7 @@ export default class PiDeck extends View {
             .when(mp.ambient, (d) =>
               d.loop("opacity", { from: 0.3, to: 1.0, period: 750, easing: "ease-in-out" }),
             )
-            .when(mp.frames, (f) => f.frames(blockedSpec.frames, blockedSpec.intervalMs))
-            .child(blockedSpec.frames[0])
+            .child("▲")
         : isAgentWorking
           ? div()
               .flex_none()
@@ -6226,8 +5606,10 @@ export default class PiDeck extends View {
               .text_size(8.5)
               .font_bold()
               .text_color(t.working)
-              .when(mp.frames, (f) => f.frames(workingSpec.frames, workingSpec.intervalMs))
-              .child(workingSpec.frames[0])
+              .when(mp.ambient, (d) =>
+                d.loop("opacity", { from: 0.35, to: 1.0, period: 1050, easing: "ease-in-out" }),
+              )
+              .child("◈")
           : item.effectiveStatus === "done"
             ? div()
                 .flex_none()
