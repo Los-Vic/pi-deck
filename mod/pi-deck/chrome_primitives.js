@@ -96,6 +96,23 @@ export const DECK_TEXTURE = {
   ACTIVE_SIZE: 4,
 };
 
+// MONOLITH v2 3-tier Tactile Surface Affordance tokens
+export const MONOLITH_SURFACE = {
+  glassBg: "#040507",
+  glassBorder: "#ffffff0c",
+  baseBg: "#090b10",
+  keycapBg: "#12151c",
+  keycapBgHover: "#191d27",
+  keycapTopEdge: "#ffffff20",
+  keycapTopEdgeHover: "#ffffff52",
+  keycapBotEdge: "#000000cc",
+  keycapBorder: "#ffffff14",
+  engagedBg: "#eceae4",
+  engagedFg: "#07080c",
+  lensBg: "#07080cf7",
+  lensBorder: "#ffffff24",
+};
+
 export function deckPalette(t) {
   return {
     ink: "#ebe5d8",

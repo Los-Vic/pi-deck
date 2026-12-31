@@ -1,4 +1,4 @@
-import { View, div, svg, image } from "gpui-kit";
+import { View, div, svg, image, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, ScrollHandle, v_virtual_list, Input, InputState } from "gpui-base";
 import {
   spaces,
@@ -30,6 +30,7 @@ import {
   checking,
 } from "herdr";
 import {
+  MONOLITH_SURFACE,
   deckPalette,
   withAlpha,
   monoFont,
@@ -158,6 +159,23 @@ import {
   renderLedgerModalView,
 } from "./deck_modals.js";
 import { renderHarnessOpticalBay } from "./harness_bay.js";
+import {
+  renderKeycap,
+  renderRecessedGlass,
+  renderOpticalLensShell,
+  renderLensActionButton,
+  wrapHoverLens,
+  wrapPopoverLens,
+  renderDiffBarcode,
+} from "./lens_primitives.js";
+import {
+  renderSlantedPodShell,
+  renderArmedToggleShell,
+  renderMiniHeartbeatWave,
+  renderDiscretePipBar,
+  computeDiffTreemapRects,
+  renderSkillChipShell,
+} from "./mecha_shapes.js";
 
 const FOLDS_STORAGE_KEY = "pi-deck.folds";
 const AGENTS_CHANGED_STORAGE_KEY = "pi-deck.agents.changed";
@@ -615,6 +633,7 @@ export default class PiDeck extends View {
     this.folds = loadFolds();
     this._prevLiveWorkerCount = 0;
     this.spacesList = new DeckSpaceList(cx, !checking());
+    this.ledgerEntries = [];
     this.ledger24hTotal = null;
     this.ledgerLastReadAt = 0;
     this.piSettings = null;
@@ -664,6 +683,8 @@ export default class PiDeck extends View {
     this.dispatchWaitMode = "sync";
     this.dispatchContextFiles = new Set();
     this.touchedActorFilter = "all";
+    this.touchedShowAll = false;
+    this._loupeFetchedKeys = new Set();
     this.panelFocus = cx.focus_handle();
     this.cleaningWorkers = false;
     this.archiveShowAll = false;
@@ -1728,6 +1749,7 @@ export default class PiDeck extends View {
             const rawLedger = await readTextFile(`${dir}/cost-ledger.json`);
             const parsedLedger = parseJsonSafe(rawLedger);
             const entries = Array.isArray(parsedLedger?.entries) ? parsedLedger.entries : [];
+            if (!this.closed) this.ledgerEntries = entries;
             const summary24h = summarizeCostLedger({
               entries,
               liveEntries: this.collectLiveLedgerEntries(),
@@ -2576,7 +2598,6 @@ export default class PiDeck extends View {
       ctxToneKey === "blocked" ? t.ansi1 : ctxToneKey === "working" ? t.ansi3 : t.ansi6 || t.accent;
     const tierItems = Array.isArray(tel.tierBar?.items) ? tel.tierBar.items : [];
     const hasPromptBar = Array.isArray(tel.promptBar) && tel.promptBar.length > 0;
-    const hasHardwareDeck = tierItems.length > 0 || hasPromptBar;
     const isWorking = tel.status === "working";
     const pathTail = formatPathTail(tel.cwd, 2);
     const freshness = computeTelemetryFreshness(tel.updatedAt, tel.status, now);
@@ -2791,7 +2812,7 @@ export default class PiDeck extends View {
             }),
           ),
       )
-      // Main cockpit payload: Upper Dry Carbon Viewport + Middle Embedded HARNESS Wing + Lower Matte Anodized Switch Deck
+      // Main cockpit payload: Upper Dry Carbon Viewport + Flush HARNESS Optical Bay
       .child(
         v_flex()
           .relative()
@@ -2803,134 +2824,603 @@ export default class PiDeck extends View {
               .relative()
               .w_full()
               .min_w(0)
-              .pl(12)
-              .pr(10)
-              .pt(11)
-              .pb(14)
-              .gap(7)
-          // Row 1: Camera-Lens Model Identity + Subtle Anodized Thinking Badge
+              .pl(10)
+              .pr(8)
+              .pt(6)
+              .pb(4)
+              .gap(4)
+          // Row 1: 28px FCS Master Switch Control Strip (Recessed Laser Model Plate + Chamfered Armed Toggle)
           .child(
-            v_flex()
-              .w_full()
-              .min_w(0)
-              .gap(3.5)
-              .child(
-                h_flex()
-                  .w_full()
-                  .min_w(0)
-                  .gap(6)
-                  .items_center()
-                  .child(
-                    div()
-                      .flex_1()
-                      .min_w(0)
-                      .tooltip(modelName)
-                      .child(
-                        renderCrispText({
-                          text: modelName,
-                          font: displayFont(),
-                          size: 15,
-                          weight: 700,
-                          lineHeight: 1.15,
-                          color: pal.ink,
-                          truncate: true,
-                        }),
+            (() => {
+              const canPaint = typeof PathBuilder?.stroke === "function";
+              const stop = (_e, cx) => cx.stop_propagation();
+              const activeTier = tierItems.find((x) => Boolean(x.active)) ?? null;
+              const armedTier = armedTierCmd
+                ? tierItems.find((x) => x.cmdName === armedTierCmd) ?? null
+                : null;
+              const hasDetentPopover = tierItems.length > 0 || hasPromptBar || isWorking;
+              const modelLedCol = pendingAsk
+                ? t.blocked
+                : isWorking
+                  ? t.working
+                  : "#4f5766";
+              const isPinnedNow = Boolean(this.pinnedId && this.targetId === this.pinnedId);
+              const compactAction = (cx) => {
+                if (!this.targetId) return;
+                this.sendBridgeCommand(
+                  this.targetId,
+                  { type: "run_slash", command: "compact", mode: "send" },
+                  cx,
+                  "Compact failed",
+                );
+              };
+
+              const thinkingBarsLit = (() => {
+                if (!thinkingLower || thinkingLower === "off" || thinkingLower === "none") return 0;
+                if (thinkingLower === "minimal" || thinkingLower === "low") return 1;
+                if (thinkingLower === "medium") return 2;
+                return 3;
+              })();
+              const thinkingBarCol =
+                thinkingLower === "max" || thinkingLower === "xhigh"
+                  ? (t.ansi3 || t.working)
+                  : t.accent;
+
+              const modelKeycap = h_flex()
+                .id("deck-model-identity-keycap")
+                .w_full()
+                .h(26)
+                .relative()
+                .bg("#05070b")
+                .border_1()
+                .border_color("#ffffff16")
+                .px(7)
+                .gap(6)
+                .items_center()
+                .overflow_hidden()
+                .cursor_pointer()
+                .hover((s) => s.bg("#0c0f17").border_color("#ffffff30"))
+                // Left 3px full-height pulsing status blade
+                .child(
+                  div()
+                    .absolute()
+                    .left(0)
+                    .top(0)
+                    .bottom(0)
+                    .w(3)
+                    .bg(modelLedCol)
+                    .when((isWorking || Boolean(pendingAsk)) && mp.ambient, (d) =>
+                      d.loop("opacity", {
+                        from: 0.3,
+                        to: 1.0,
+                        period: pendingAsk ? 720 : 950,
+                        easing: "ease-in-out",
+                      }),
+                    ),
+                )
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .truncate()
+                    .font_family(displayFont())
+                    .text_size(11.5)
+                    .font_weight(700)
+                    .line_height(1.1)
+                    .text_color("#eceae4")
+                    .child(modelName),
+                )
+                // Right: 3-Bar Stepped Physical Thinking Indicator (4px, 8px, 12px)
+                .child(
+                  h_flex()
+                    .items_end()
+                    .gap(1.5)
+                    .flex_none()
+                    .h(12)
+                    .child(div().w(2.5).h(4).bg(thinkingBarsLit >= 1 ? thinkingBarCol : "#ffffff16"))
+                    .child(div().w(2.5).h(8).bg(thinkingBarsLit >= 2 ? thinkingBarCol : "#ffffff16"))
+                    .child(div().w(2.5).h(12).bg(thinkingBarsLit >= 3 ? thinkingBarCol : "#ffffff16")),
+                );
+
+              const modelLensContent = renderOpticalLensShell({
+                width: 310,
+                accentCol: pendingAsk ? t.blocked : isWorking ? t.working : t.accent,
+                eyebrow: `${providerName ? String(providerName).toUpperCase() : "MODEL"}${
+                  turns > 0 ? ` · T#${String(turns).padStart(2, "0")}` : ""
+                }`,
+                title: modelName,
+                badge: isCustomModel
+                  ? "CUSTOM"
+                  : pendingAsk
+                    ? "ASK USER"
+                    : isWorking
+                      ? "LIVE"
+                      : "IDLE",
+                t,
+                pal,
+                body: [
+                  h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(6)
+                    .text_size(9.5)
+                    .child(
+                      div()
+                        .text_color(t.muted)
+                        .child(`Thinking: ${thinking ? String(thinking).toUpperCase() : "OFF"}`),
+                    )
+                    .when(Boolean(this.targetId), (el) =>
+                      el.child(
+                        div()
+                          .text_color(isPinnedNow ? t.accent : pal.steel)
+                          .child(isPinnedNow ? `[${this.targetId} · PINNED]` : `[${this.targetId}]`),
                       ),
+                    ),
+                  Boolean(tel.cwd || pathTail.fullPath)
+                    ? div()
+                        .w_full()
+                        .truncate()
+                        .text_size(9)
+                        .text_color("#9096a2")
+                        .child(tel.cwd || pathTail.fullPath)
+                    : null,
+                  h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(6)
+                    .text_size(9)
+                    .child(
+                      div()
+                        .text_color(freshness?.stale ? t.blocked : t.dim)
+                        .child(
+                          freshness?.stale
+                            ? `Telemetry stale (${freshness.label || "old"})`
+                            : `Sync: ${freshness?.label || "live"}`,
+                        ),
+                    )
+                    .when(isCustomModel, (el) =>
+                      el.child(
+                        div()
+                          .px(3)
+                          .bg(withAlpha(t.ansi3, "22"))
+                          .font_bold()
+                          .text_color(t.ansi3)
+                          .child("OUTSIDE TIER"),
+                      ),
+                    ),
+                ],
+                footer: [
+                  isWorking && this.targetId
+                    ? renderLensActionButton({
+                        id: "deck-main-abort",
+                        label: "ABORT ◼",
+                        danger: true,
+                        onClick: (_e, cx) => this.abortMainTurn(cx),
+                        t,
+                        pal,
+                      })
+                    : null,
+                  this.targetId
+                    ? renderLensActionButton({
+                        id: "deck-model-lens-compact",
+                        label: "COMPACT",
+                        onClick: (_e, cx) => compactAction(cx),
+                        t,
+                        pal,
+                      })
+                    : null,
+                  renderLensActionButton({
+                    id: "deck-model-lens-ledger",
+                    label: "LEDGER",
+                    primary: false,
+                    onClick: () => this.openLedgerModal(),
+                    t,
+                    pal,
+                  }),
+                ],
+              });
+
+              let tierDetentEl = null;
+              if (hasDetentPopover) {
+                const detentLabel = armedTierCmd
+                  ? `↻ ${String(armedTierCmd).toUpperCase()}`
+                  : activeTier
+                    ? String(activeTier.cmdName).toUpperCase()
+                    : tierItems.length > 0
+                      ? "TIER"
+                      : "CMD";
+                const detentBg = armedTierCmd
+                  ? t.working
+                  : activeTier
+                    ? t.accent
+                    : undefined;
+                const isDetentActive = Boolean(armedTierCmd || activeTier);
+                const detentTrigger = h_flex()
+                  .id("deck-tier-detent-switch")
+                  .relative()
+                  .flex_none()
+                  .h(26)
+                  .pl(11)
+                  .pr(9)
+                  .gap(4)
+                  .items_center()
+                  .cursor_pointer()
+                  .overflow_hidden()
+                  .hover((s) => s.opacity(0.9))
+                  .child(
+                    renderArmedToggleShell({
+                      fillCol: detentBg || "#1a1f2b",
+                      stripeCol: isDetentActive ? "#00000028" : "#ffffff08",
+                      borderCol: isDetentActive ? "#ffffff55" : "#ffffff24",
+                      active: isDetentActive,
+                      canPaint,
+                    }),
                   )
-                  .when(Boolean(thinking), (e) =>
-                    e.child(
-                      h_flex()
+                  .when(Boolean(armedTierCmd), (el) =>
+                    el.child(
+                      div()
+                        .relative()
+                        .size(4)
                         .flex_none()
-                        .h(18)
-                        .items_center()
-                        .bg(isThinkingActive ? "#09090ce0" : "#070709b8")
-                        .border_1()
-                        .border_color(
-                          isThinkingActive ? withAlpha(t.accent, "80") : pal.hairline,
-                        )
-                        .overflow_hidden()
-                        .tooltip(`Thinking level: ${thinking}`)
-                        .child(
-                          div()
-                            .w(2)
-                            .h_full()
-                            .flex_none()
-                            .bg(isThinkingActive ? t.accent : t.dim),
-                        )
-                        .child(
-                          div()
-                            .px(5)
-                            .font_family(monoFont())
-                            .text_size(8.5)
-                            .font_bold()
-                            .text_color(isThinkingActive ? pal.ink : t.muted)
-                            .child(String(thinking).toUpperCase()),
+                        .rounded_full()
+                        .bg(pal.inkOnPlate)
+                        .when(mp.ambient, (d) =>
+                          d.loop("opacity", {
+                            from: 0.25,
+                            to: 1.0,
+                            period: 650,
+                            easing: "ease-in-out",
+                          }),
                         ),
                     ),
-                  ),
-              )
-              .child(
-                h_flex()
-                  .w_full()
-                  .min_w(0)
-                  .px(5)
-                  .py(2)
-                  .gap(4.5)
-                  .items_center()
-                  .bg("#070709bc")
-                  .border_l(1.5)
-                  .border_color(withAlpha(pal.steel, "66"))
-                  .font_family(monoFont())
-                  .text_size(8.5)
-                  .when(Boolean(providerName), (p) =>
-                    p.child(
-                      div()
-                        .flex_none()
-                        .max_w(96)
-                        .truncate()
-                        .font_semibold()
-                        .text_color("#b8bec8")
-                        .child(String(providerName).toUpperCase()),
-                    ),
                   )
-                  .when(isCustomModel, (p) =>
-                    p.child(
-                      div()
-                        .flex_none()
-                        .px(3)
-                        .bg(withAlpha(t.ansi3, "20"))
-                        .font_bold()
-                        .text_color(t.ansi3)
-                        .child("CUSTOM"),
-                    ),
+                  .child(
+                    div()
+                      .relative()
+                      .font_family(monoFont())
+                      .text_size(9.5)
+                      .font_bold()
+                      .line_height(1.0)
+                      .text_color(isDetentActive ? pal.inkOnPlate : pal.ink)
+                      .child(detentLabel),
                   )
-                  .when(Boolean(pathTail.name), (p) =>
-                    p
-                      .child(div().flex_none().text_color(t.dim).child("·"))
+                  .child(
+                    div()
+                      .relative()
+                      .font_family(monoFont())
+                      .text_size(8.5)
+                      .line_height(1.0)
+                      .text_color(isDetentActive ? pal.inkOnPlate : "#9ea4b0")
+                      .child("▾"),
+                  );
+
+                const fcCol =
+                  fireState.state === "armed"
+                    ? t.working
+                    : fireState.state === "engaged"
+                      ? (t.done ?? t.ansi2)
+                      : t.ansi1;
+                const fcLabel =
+                  fireState.state === "armed"
+                    ? "ARMED"
+                    : fireState.state === "engaged"
+                      ? "ENGAGED"
+                      : "REJECTED";
+                const fcDetail = fireState.message
+                  ? ` · ${fireState.message}`
+                  : fireState.cmdType
+                    ? ` · ${String(fireState.cmdType).toUpperCase()}`
+                    : "";
+
+                const activeCaptionTier = armedTier || activeTier;
+                const tierPopoverContent = renderOpticalLensShell({
+                  width: 256,
+                  accentCol: armedTierCmd ? t.working : t.accent,
+                  eyebrow: "FIRE CONTROL // MODE",
+                  title: activeTier
+                    ? `/${String(activeTier.cmdName).toUpperCase()}`
+                    : tierItems.length > 0
+                      ? "CUSTOM MODEL"
+                      : "SESSION COMMANDS",
+                  badge: fireState.state !== "idle" ? fcLabel : null,
+                  t,
+                  pal,
+                  body: [
+                    tierItems.length > 0
+                      ? v_flex()
+                          .w_full()
+                          .gap(4)
+                          .child(
+                            h_flex()
+                              .id("deck-tier-row")
+                              .w_full()
+                              .flex_wrap()
+                              .gap(4)
+                              .children(
+                                tierItems.map((item) => {
+                                  const active = Boolean(item.active);
+                                  const busy = this.tierBusyCmd === item.cmdName;
+                                  const queued = armedTierCmd === item.cmdName;
+                                  const labelText = `/${String(item.cmdName).toUpperCase()}`;
+                                  return renderKeycap({
+                                    id: `deck-tier-${item.cmdName}`,
+                                    height: 22,
+                                    px: 7,
+                                    gap: 3,
+                                    flex1: tierItems.length <= 4,
+                                    engaged: (active && !queued) || queued,
+                                    engagedBg: queued ? t.working : t.accent,
+                                    engagedFg: pal.inkOnPlate,
+                                    active: false,
+                                    onMouseDown: stop,
+                                    onClick: (_e, cx) => {
+                                      cx?.stop_propagation?.();
+                                      this.selectTier(item.cmdName, cx);
+                                    },
+                                    child: busy
+                                      ? svg("mods/pi-deck/icons/spinner.svg")
+                                          .size(10)
+                                          .text_color(active || queued ? pal.inkOnPlate : t.accent)
+                                          .when(mp.spin, (s) => s.spin(900))
+                                      : div()
+                                          .font_family(monoFont())
+                                          .text_size(9.5)
+                                          .font_bold()
+                                          .text_color(
+                                            active || queued ? pal.inkOnPlate : pal.ink,
+                                          )
+                                          .truncate()
+                                          .child(queued ? `↻ ${labelText}` : labelText),
+                                  });
+                                }),
+                              ),
+                          )
+                          .when(Boolean(activeCaptionTier), (el) =>
+                            el.child(
+                              div()
+                                .w_full()
+                                .text_size(8.5)
+                                .text_color(t.muted)
+                                .truncate()
+                                .child(
+                                  [
+                                    `${activeCaptionTier.provider}/${activeCaptionTier.model}`,
+                                    activeCaptionTier.thinking
+                                      ? `(${activeCaptionTier.thinking})`
+                                      : null,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" "),
+                                ),
+                            ),
+                          )
+                      : null,
+                    fireState.state !== "idle"
+                      ? h_flex()
+                          .w_full()
+                          .px(6)
+                          .py(3)
+                          .gap(5)
+                          .items_center()
+                          .border_l(2)
+                          .border_color(fcCol)
+                          .bg(withAlpha(fcCol, "18"))
+                          .child(
+                            div()
+                              .size(4)
+                              .flex_none()
+                              .rounded_full()
+                              .bg(fcCol),
+                          )
+                          .child(
+                            div()
+                              .flex_1()
+                              .min_w(0)
+                              .text_size(8.5)
+                              .font_bold()
+                              .text_color(fcCol)
+                              .truncate()
+                              .child(`${fcLabel}${fcDetail}`),
+                          )
+                      : null,
+                    isWorking
+                      ? h_flex()
+                          .w_full()
+                          .pt(2)
+                          .border_t(1)
+                          .border_color("#ffffff12")
+                          .child(
+                            renderKeycap({
+                              id: "deck-popover-abort-turn",
+                              height: 22,
+                              px: 8,
+                              fullWidth: true,
+                              active: true,
+                              accentCol: t.ansi1 || t.blocked,
+                              onMouseDown: stop,
+                              onClick: (_e, cx) => {
+                                cx?.stop_propagation?.();
+                                this.abortMainTurn(cx);
+                              },
+                              child: h_flex()
+                                .w_full()
+                                .justify_center()
+                                .items_center()
+                                .font_family(monoFont())
+                                .text_size(9)
+                                .font_bold()
+                                .text_color(t.ansi1 || t.blocked)
+                                .child("ABORT TURN ◼"),
+                            }),
+                          )
+                      : null,
+                    hasPromptBar
+                      ? v_flex()
+                          .w_full()
+                          .pt(3)
+                          .gap(3)
+                          .border_t(1)
+                          .border_color("#ffffff12")
+                          .child(
+                            div()
+                              .text_size(8)
+                              .font_bold()
+                              .text_color(t.dim)
+                              .child("PROMPTS"),
+                          )
+                          .child(
+                            h_flex()
+                              .w_full()
+                              .flex_wrap()
+                              .gap(4)
+                              .children(
+                                tel.promptBar.map((item) => {
+                                  const isProject = item.scope === "project";
+                                  const hasHint = Boolean(item.argumentHint);
+                                  return renderKeycap({
+                                    id: `deck-prompt-${item.name}`,
+                                    height: 20,
+                                    px: 6,
+                                    gap: 3,
+                                    active: isProject,
+                                    accentCol: isProject ? t.accent : undefined,
+                                    onMouseDown: (e, cx) => {
+                                      cx?.stop_propagation?.();
+                                      if (e?.button === "right") {
+                                        this.openCommandModal(item, this.targetId);
+                                      }
+                                    },
+                                    onClick: (_e, cx) => {
+                                      cx?.stop_propagation?.();
+                                      if (hasHint) {
+                                        this.openCommandModal(item, this.targetId);
+                                      } else {
+                                        this.sendBridgeCommand(
+                                          this.targetId,
+                                          { type: "run_slash", command: item.name, mode: "send" },
+                                          cx,
+                                          `/${item.name} failed`,
+                                        );
+                                      }
+                                    },
+                                    child: div()
+                                      .font_family(monoFont())
+                                      .text_size(8.5)
+                                      .font_semibold()
+                                      .text_color(isProject ? pal.ink : t.muted)
+                                      .child(
+                                        `▸ /${String(item.name).toUpperCase()}${hasHint ? "…" : ""}`,
+                                      ),
+                                  });
+                                }),
+                              ),
+                          )
+                      : null,
+                  ],
+                });
+
+                tierDetentEl = wrapPopoverLens({
+                  id: "deck-tier-popover",
+                  anchor: "bottom_right",
+                  trigger: detentTrigger,
+                  content: tierPopoverContent,
+                });
+              }
+
+              const fcStripCol =
+                fireState.state === "armed"
+                  ? t.working
+                  : fireState.state === "engaged"
+                    ? (t.done ?? t.ansi2)
+                    : t.ansi1;
+              const fcStripLabel =
+                fireState.state === "armed"
+                  ? "ARMED"
+                  : fireState.state === "engaged"
+                    ? "ENGAGED"
+                    : "REJECTED";
+              const fcStripDetail = fireState.message
+                ? ` · ${fireState.message}`
+                : fireState.cmdType
+                  ? ` · ${String(fireState.cmdType).toUpperCase()}`
+                  : "";
+
+              return v_flex()
+                .w_full()
+                .min_w(0)
+                .gap(3)
+                .child(
+                  h_flex()
+                    .w_full()
+                    .h(28)
+                    .min_w(0)
+                    .gap(4)
+                    .items_center()
+                    .child(
+                      div()
+                        .flex_1()
+                        .min_w(0)
+                        .child(
+                          wrapHoverLens({
+                            id: "deck-model-identity-lens",
+                            anchor: "top_left",
+                            openDelay: 120,
+                            closeDelay: 220,
+                            trigger: modelKeycap,
+                            content: modelLensContent,
+                          }),
+                        ),
+                    )
+                    .when(Boolean(tierDetentEl), (row) => row.child(tierDetentEl)),
+                )
+                .when(fireState.state !== "idle", (wrap) =>
+                  wrap.child(
+                    h_flex()
+                      .id("deck-fire-control-status")
+                      .w_full()
+                      .h(16)
+                      .px(5)
+                      .gap(4)
+                      .items_center()
+                      .border_l(2)
+                      .border_color(fcStripCol)
+                      .bg(withAlpha(fcStripCol, "18"))
+                      .child(
+                        div()
+                          .size(4)
+                          .rounded_full()
+                          .flex_none()
+                          .bg(fcStripCol)
+                          .when(fireState.state === "armed" && mp.ambient, (d) =>
+                            d.loop("opacity", {
+                              from: 0.25,
+                              to: 1.0,
+                              period: 650,
+                              easing: "ease-in-out",
+                            }),
+                          ),
+                      )
                       .child(
                         div()
                           .flex_1()
                           .min_w(0)
-                          .text_color("#9096a2")
+                          .font_family(monoFont())
+                          .text_size(8.5)
+                          .font_bold()
+                          .text_color(fcStripCol)
                           .truncate()
-                          .tooltip(tel.cwd || pathTail.fullPath)
-                          .child(`◫ ${pathTail.name}`),
+                          .child(`${fcStripLabel}${fcStripDetail}`),
                       ),
-                  )
-                  .when(!pathTail.name, (p) => p.child(div().flex_1()))
-                  .when(turns > 0, (p) =>
-                    p.child(
-                      div()
-                        .flex_none()
-                        .text_color(pal.steel)
-                        .child(`T#${String(turns).padStart(2, "0")}`),
-                    ),
                   ),
-              ),
+                );
+            })(),
           )
           // Row 2: Monolithic FCS Visor (Reactor Tachometer + Coaxial BURN×CACHE Bus + Fused Kinetic Scope)
           .child(
             renderMonolithicFcsVisor({
+              tel,
               pct,
               tokensText: `${tel.context?.estimated ? "~" : ""}${tokensText}`,
               winText,
@@ -2942,6 +3432,11 @@ export default class PiDeck extends View {
               color: barCol,
               compaction: cockpit?.compaction,
               compactionBudget,
+              budget: compactionBudget,
+              costRollup,
+              turns,
+              turnStartedAt: cockpit?.turnStartedAt ?? null,
+              sessionStartedAt: tel?.startedAt ?? null,
               totalCostText,
               costInt,
               costDec,
@@ -2953,6 +3448,17 @@ export default class PiDeck extends View {
               subCostPct,
               totalCostNum: costRollup.totalCost ?? 0,
               onOpenLedger: () => this.openLedgerModal(),
+              onOpenCostLedger: () => this.openLedgerModal(),
+              onCompact: (cx) => {
+                if (!this.targetId) return;
+                this.sendBridgeCommand(
+                  this.targetId,
+                  { type: "run_slash", command: "compact", mode: "send" },
+                  cx,
+                  "Compact failed",
+                );
+              },
+              deck: this,
               cachePct,
               cacheParts,
               cacheSub,
@@ -3204,7 +3710,7 @@ export default class PiDeck extends View {
               .child("CF-2X2 // MK.IV"),
           ),
           )
-          // Middle Embedded HARNESS // BAY Twin Optical Chamber (matches CORE // REACTOR)
+          // Middle Embedded HARNESS // BAY Twin Optical Chamber (seated flush 4px beneath visor)
           .when(hasHarnessWing, (wingWrap) => {
             const wingBlocked = resolvedWorkerCounts.blocked > 0;
             const wingLive = resolvedWorkerCounts.live > 0;
@@ -3213,10 +3719,10 @@ export default class PiDeck extends View {
                 .relative()
                 .w_full()
                 .min_w(0)
-                .pl(12)
-                .pr(10)
-                .pt(8)
-                .pb(8)
+                .pl(10)
+                .pr(8)
+                .pt(4)
+                .pb(6)
                 // Inset machined anodized seam so it never paints across leftEmitterRail or right outer border
                 .child(div().absolute().top(0).left(2).right(2).h(1).bg(withAlpha(t.border, "66")))
                 // Crisp machined groove below the seam on carbon fiber
@@ -3257,213 +3763,7 @@ export default class PiDeck extends View {
                   }),
                 ),
             );
-          })
-          // Lower Matte Anodized Switch Deck (recessed hardware trough for Tier + Prompt shortcuts)
-          .when(hasHardwareDeck, (deckWrap) =>
-            deckWrap.child(
-              v_flex()
-                .relative()
-                .w_full()
-                .min_w(0)
-                .pl(12)
-                .pr(10)
-                .py(7)
-                .gap(5)
-                .child(
-                  renderBottomChamferTrough({
-                    cutX: 4.5,
-                    cutY: hasPromptBar ? 24 : 38,
-                    fillCol: withAlpha(pal.wellBg, "ea"),
-                    seamCol: withAlpha(t.border, "aa"),
-                    insetShadowCol: "#00000077",
-                  }),
-                )
-                // Row 6: Unified Tactile Hardware Mode Switcher
-                .when(tierItems.length > 0, (e) =>
-            e.child(
-              v_flex()
-                .w_full()
-                .gap(3)
-                .child(
-                  h_flex()
-                    .id("deck-tier-row")
-                    .relative()
-                    .w_full()
-                    .when(tierItems.length <= 4, (row) => row.h(24))
-                    .when(tierItems.length > 4, (row) => row.flex_wrap())
-                    .bg("#060608e6")
-                    .border_1()
-                    .border_color(pal.hairline)
-                    .overflow_hidden()
-                    .children(
-                      tierItems.map((item, idx) => {
-                        const active = Boolean(item.active);
-                        const busy = this.tierBusyCmd === item.cmdName;
-                        const queued = armedTierCmd === item.cmdName;
-                        const tip = [
-                          item.description,
-                          `${item.provider}/${item.model} (${item.thinking})`,
-                          queued
-                            ? "Armed: pending confirmation from Pi session"
-                            : isWorking && !active
-                              ? "Click to switch tier (queued by Pi if busy)"
-                              : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ");
-                        const labelText = `/${String(item.cmdName).toUpperCase()}`;
-                        return div()
-                          .id(`deck-tier-${item.cmdName}`)
-                          .relative()
-                          .flex_1()
-                          .min_w(0)
-                          .h(22)
-                          .px(tierItems.length > 4 ? 3 : 4)
-                          .font_family(monoFont())
-                          .text_size(ts.body)
-                          .overflow_hidden()
-                          .flex()
-                          .items_center()
-                          .justify_center()
-                          .cursor_pointer()
-                          .when(idx > 0 && tierItems.length <= 4, (btn) =>
-                            btn.border_l(1).border_color(pal.hairlineSoft),
-                          )
-                          .when(active && !queued, (btn) =>
-                            btn
-                              .bg(t.accent)
-                              .text_color(pal.inkOnPlate)
-                              .font_weight(800)
-                              .child(
-                                div()
-                                  .absolute()
-                                  .top(0)
-                                  .left(0)
-                                  .right(0)
-                                  .h(1)
-                                  .bg("#ffffff48"),
-                              ),
-                          )
-                          .when(queued, (btn) =>
-                            btn
-                              .bg(withAlpha(t.working, "1a"))
-                              .text_color(t.working)
-                              .font_bold()
-                              .child(renderSlashOverlay(withAlpha(t.working, "24"), 1.2, 6)),
-                          )
-                          .when(!active && !queued, (btn) =>
-                            btn
-                              .text_color("#9ea4b0")
-                              .hover((s) =>
-                                s.text_color(pal.ink).bg(withAlpha(t.foreground, "0a")),
-                              ),
-                          )
-                          .tooltip(tip)
-                          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                          .on_click((_e, cx) => this.selectTier(item.cmdName, cx))
-                          .child(
-                            busy
-                              ? svg("mods/pi-deck/icons/spinner.svg")
-                                  .size(10)
-                                  .text_color(active && !queued ? pal.inkOnPlate : t.accent)
-                                  .when(mp.spin, (s) => s.spin(900))
-                              : h_flex()
-                                  .relative()
-                                  .min_w(0)
-                                  .gap(3)
-                                  .items_center()
-                                  .when(queued, (el) =>
-                                    el.child(
-                                      div()
-                                        .size(4)
-                                        .rounded_full()
-                                        .flex_none()
-                                        .bg(t.working)
-                                        .when(mp.ambient, (d) =>
-                                          d.loop("opacity", {
-                                            from: 0.3,
-                                            to: 1.0,
-                                            period: 750,
-                                            easing: "ease-in-out",
-                                          }),
-                                        ),
-                                    ),
-                                  )
-                                  .child(
-                                    div()
-                                      .min_w(0)
-                                      .truncate()
-                                      .child(queued ? `↻ ${labelText}` : labelText),
-                                  ),
-                          );
-                      }),
-                    ),
-                )
-                .when(fireState.state !== "idle", (el) => {
-                  const fcCol =
-                    fireState.state === "armed"
-                      ? t.working
-                      : fireState.state === "engaged"
-                        ? (t.done ?? t.ansi2)
-                        : t.ansi1;
-                  const fcLabel =
-                    fireState.state === "armed"
-                      ? "ARMED"
-                      : fireState.state === "engaged"
-                        ? "ENGAGED"
-                        : "REJECTED";
-                  const fcDetail = fireState.message
-                    ? ` · ${fireState.message}`
-                    : fireState.cmdType
-                      ? ` · ${String(fireState.cmdType).toUpperCase()}`
-                      : "";
-                  return el.child(
-                    h_flex()
-                      .id("deck-fire-control-status")
-                      .w_full()
-                      .px(5)
-                      .py(2)
-                      .gap(5)
-                      .items_center()
-                      .border_l(2)
-                      .border_color(fcCol)
-                      .bg(withAlpha(fcCol, "18"))
-                      .child(
-                        div()
-                          .size(4.5)
-                          .rounded_full()
-                          .flex_none()
-                          .bg(fcCol)
-                          .when(fireState.state === "armed" && mp.ambient, (d) =>
-                            d.loop("opacity", {
-                              from: 0.25,
-                              to: 1.0,
-                              period: 650,
-                              easing: "ease-in-out",
-                            }),
-                          ),
-                      )
-                      .child(
-                        div()
-                          .flex_1()
-                          .min_w(0)
-                          .font_family(monoFont())
-                          .text_size(9)
-                          .font_bold()
-                          .text_color(fcCol)
-                          .truncate()
-                          .child(`${fcLabel}${fcDetail}`),
-                      ),
-                  );
-                }),
-            ),
-          )
-                // Row 7 (conditional): Prompt Shortcut Launch Bar
-                .when(hasPromptBar, (e) =>
-                  e.child(this.renderPromptBar(tel.promptBar, t)),
-                ),
-            ),
-          ),
+          }),
       );
   }
 
@@ -4792,36 +5092,350 @@ export default class PiDeck extends View {
       );
   }
 
+  resolveTouchedLoupePatch(file) {
+    let patchText = file?.latestPatch || file?.netPatch || "";
+    if (!patchText.trim() && this.detailCache) {
+      const details = Object.values(this.detailCache)
+        .map((c) => c?.data)
+        .filter(Boolean);
+      if (details.length > 0) {
+        const [hydrated] = applyDetailToFiles([file], details);
+        patchText = hydrated?.latestPatch || hydrated?.netPatch || "";
+      }
+    }
+    return patchText;
+  }
+
+  maybeHydrateLoupePatch(file, cx) {
+    if (!file || file.hasPatch === false) return;
+    if (this.resolveTouchedLoupePatch(file).trim()) return;
+    const targets = this.collectDiffDetailTargets([file]);
+    if (!targets.length) return;
+    if (!this._loupeFetchedKeys) this._loupeFetchedKeys = new Set();
+    const revKey = targets
+      .map((id) => {
+        const tel = this.telemetryMap[id] ?? this.subTelemetryMap[id] ?? null;
+        return `${id}:${tel?.detailRevision ?? 0}`;
+      })
+      .join("|");
+    const fetchKey = `${file.key}@@${revKey}`;
+    if (this._loupeFetchedKeys.has(fetchKey)) return;
+    this._loupeFetchedKeys.add(fetchKey);
+    cx.spawn(async (cx) => {
+      await Promise.all(
+        targets.map((id) => {
+          const tel = this.telemetryMap[id] ?? this.subTelemetryMap[id] ?? null;
+          return this.loadDetailForTerminal(id, tel?.detailRevision ?? null);
+        }),
+      );
+      if (!this.closed) cx.notify();
+    });
+  }
+
+  buildTouchedOverflowLoupe(files, t) {
+    const pal = deckPalette(t);
+    const items = Array.isArray(files) ? files : [];
+    const totalAdd = items.reduce((s, f) => s + Math.max(0, Number(f.added) || 0), 0);
+    const totalDel = items.reduce((s, f) => s + Math.max(0, Number(f.removed) || 0), 0);
+    const shown = items.slice(0, 12);
+    const extraCount = Math.max(0, items.length - shown.length);
+
+    return renderOpticalLensShell({
+      width: 304,
+      accentCol: t.ansi3,
+      eyebrow: "TOUCHED // OVERFLOW",
+      title: `+${items.length} FILES`,
+      badge: `+${totalAdd} -${totalDel}`,
+      t,
+      pal,
+      body: [
+        v_flex()
+          .w_full()
+          .gap(1)
+          .children(
+            shown.map((f) => {
+              const { name } = splitRelPath(f.displayLabel || f.relPath || f.basename);
+              const markColor = f.mark === "N" ? t.ansi2 : f.mark === "D" ? t.ansi1 : t.ansi3;
+              const add = Math.max(0, Number(f.added) || 0);
+              const del = Math.max(0, Number(f.removed) || 0);
+              return h_flex()
+                .id(`deck-overflow-row-${f.key}`)
+                .w_full()
+                .h(18)
+                .px(4)
+                .gap(5)
+                .items_center()
+                .cursor_pointer()
+                .hover((s) => s.bg("#ffffff0e"))
+                .on_mouse_down("left", (_e, cx) => cx?.stop_propagation?.())
+                .on_click((_ev, cx) => this.selectFileDiff(f, cx))
+                .child(div().w(2.5).h(10).flex_none().bg(markColor))
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .font_family(monoFont())
+                    .text_size(8.5)
+                    .line_height(1.2)
+                    .text_color("#eceae4")
+                    .truncate()
+                    .child(name),
+                )
+                .child(
+                  div()
+                    .flex_none()
+                    .font_family(monoFont())
+                    .text_size(7.5)
+                    .text_color(t.ansi2)
+                    .child(add > 0 ? `+${add}` : ""),
+                )
+                .child(
+                  div()
+                    .flex_none()
+                    .font_family(monoFont())
+                    .text_size(7.5)
+                    .text_color(t.ansi1)
+                    .child(del > 0 ? `-${del}` : ""),
+                );
+            }),
+          )
+          .when(extraCount > 0, (el) =>
+            el.child(
+              div()
+                .w_full()
+                .pt(2)
+                .px(4)
+                .font_family(monoFont())
+                .text_size(7.5)
+                .text_color(t.muted)
+                .child(`… +${extraCount} more in list`),
+            ),
+          ),
+      ],
+      footer: h_flex()
+        .w_full()
+        .justify_end()
+        .child(
+          renderLensActionButton({
+            id: "deck-overflow-lens-expand",
+            label: "EXPAND ALL ▾",
+            t,
+            pal,
+            onClick: (_ev, cx) => {
+              cx?.stop_propagation?.();
+              this.touchedShowAll = true;
+              cx.notify();
+            },
+          }),
+        ),
+    });
+  }
+
+  buildTouchedFileLoupe(file, t) {
+    const pal = deckPalette(t);
+    const { name } = splitRelPath(file.displayLabel || file.relPath || file.basename);
+    const markColor = file.mark === "N" ? t.ansi2 : file.mark === "D" ? t.ansi1 : t.ansi3;
+    const workerCol = file.workerRole ? (t[roleVisual(file.workerRole).colorKey] ?? t.accent) : t.accent;
+    const actorLabel = file.byWorker
+      ? String(file.workerRole || "SUB").toUpperCase()
+      : "MAIN";
+    const fullPath = file.relPath || file.displayLabel || name;
+    const patchText = this.resolveTouchedLoupePatch(file);
+    const previewRows = (() => {
+      if (!patchText || !patchText.trim()) return [];
+      const parsed = parseUnifiedDiff(patchText, { maxLines: 64, maxLineChars: 140 });
+      const skipRe = /^(index |new file mode |deleted file mode |similarity index |rename from |rename to )/;
+      return parsed.rows
+        .filter((row) => row.kind !== "file" && !skipRe.test(String(row.text || "")))
+        .slice(0, 10);
+    })();
+
+    const headerTitle = file.editCount > 1 ? `${name} ×${file.editCount}` : name;
+
+    return renderOpticalLensShell({
+      width: 350,
+      accentCol: file.byWorker ? workerCol : markColor,
+      t,
+      pal,
+      body: [
+        h_flex()
+          .w_full()
+          .items_center()
+          .gap(6)
+          .pb(4)
+          .border_b(1)
+          .border_color("#ffffff12")
+          .child(
+            div()
+              .flex_none()
+              .px(3.5)
+              .py(0.5)
+              .bg(markColor)
+              .font_family(monoFont())
+              .text_size(8.5)
+              .font_bold()
+              .text_color(pal.inkOnPlate)
+              .child(file.mark || "M"),
+          )
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .font_family(monoFont())
+              .text_size(10.5)
+              .font_bold()
+              .text_color(pal.ink)
+              .child(headerTitle),
+          )
+          .child(
+            div()
+              .flex_none()
+              .px(4)
+              .py(0.5)
+              .bg(MONOLITH_SURFACE.glassBg)
+              .border_1()
+              .border_color(withAlpha(file.byWorker ? workerCol : pal.steel, "66"))
+              .font_family(monoFont())
+              .text_size(8)
+              .font_bold()
+              .text_color(file.byWorker ? workerCol : pal.steel)
+              .child(actorLabel),
+          ),
+        h_flex()
+          .w_full()
+          .items_center()
+          .justify_between()
+          .gap(6)
+          .font_family(monoFont())
+          .text_size(9)
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .text_color("#9096a2")
+              .child(fullPath),
+          )
+          .child(
+            h_flex()
+              .flex_none()
+              .gap(4)
+              .font_bold()
+              .child(
+                div()
+                  .text_color(file.added > 0 ? t.ansi2 : t.dim)
+                  .child(`+${file.added || 0}`),
+              )
+              .child(
+                div()
+                  .text_color(file.removed > 0 ? t.ansi1 : t.dim)
+                  .child(`-${file.removed || 0}`),
+              ),
+          ),
+        renderRecessedGlass({
+          padding: 4,
+          child:
+            previewRows.length > 0
+              ? v_flex()
+                  .w_full()
+                  .gap(0)
+                  .children(
+                    previewRows.map((row) => {
+                      const isAdd = row.kind === "+";
+                      const isDel = row.kind === "-";
+                      const isHunk = row.kind === "@";
+                      const prefix = isAdd ? "+" : isDel ? "-" : isHunk ? "" : " ";
+                      return div()
+                        .w_full()
+                        .px(4)
+                        .font_family(monoFont())
+                        .text_size(9)
+                        .line_height(1.33)
+                        .truncate()
+                        .when(isAdd, (el) =>
+                          el.bg(withAlpha(t.ansi2, "14")).text_color(t.ansi2),
+                        )
+                        .when(isDel, (el) =>
+                          el.bg(withAlpha(t.ansi1, "14")).text_color(t.ansi1),
+                        )
+                        .when(isHunk, (el) => el.text_color("#7a869a"))
+                        .when(!isAdd && !isDel && !isHunk, (el) =>
+                          el.text_color("#8d94a0"),
+                        )
+                        .child(`${prefix}${row.text ?? ""}`);
+                    }),
+                  )
+              : div()
+                  .w_full()
+                  .px(4)
+                  .py(3)
+                  .font_family(monoFont())
+                  .text_size(9)
+                  .text_color("#7d8592")
+                  .child("Click to inspect full diff"),
+        }).w_full(),
+      ],
+      footer: [
+        this.targetId && file.relPath
+          ? renderLensActionButton({
+              id: `deck-file-quote-${file.key}`,
+              label: "@ QUOTE",
+              onClick: (_e, cx) => {
+                this.sendBridgeCommand(
+                  this.targetId,
+                  {
+                    type: "quote_to_main",
+                    text: `@${file.relPath} `,
+                    sourceLabel: file.relPath,
+                  },
+                  cx,
+                  "Quote path failed",
+                );
+              },
+              t,
+              pal,
+            })
+          : null,
+        renderLensActionButton({
+          id: `deck-file-full-diff-${file.key}`,
+          label: "FULL DIFF ▸",
+          primary: true,
+          onClick: (_e, cx) => this.selectFileDiff(file, cx),
+          t,
+          pal,
+        }),
+      ],
+    });
+  }
+
   renderTouchedFileRow(file, currentTurn, t, maxChurn = 0) {
     const pal = deckPalette(t);
     const isHot = currentTurn > 0 && file.lastTurn >= currentTurn;
-    const { dir, name } = splitRelPath(file.displayLabel || file.relPath || file.basename);
+    const { name } = splitRelPath(file.displayLabel || file.relPath || file.basename);
     const markColor = file.mark === "N" ? t.ansi2 : file.mark === "D" ? t.ansi1 : t.ansi3;
     const selected = this.selectedDiffKey === file.key;
     const workerCol = file.workerRole ? (t[roleVisual(file.workerRole).colorKey] ?? t.accent) : t.accent;
-    const workerTip = file.byWorker
-      ? `Modified by ${file.workerRole || "sub-agent"}${
-          file.workerName && file.workerName !== file.workerRole ? ` (${file.workerName})` : ""
-        }`
-      : "";
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
     const isHovered = this.hoveredTouchedKey === file.key;
+    const bladeH = selected ? 18 : isHot || isHovered ? 15 : 10;
 
-    return h_flex()
+    const triggerRow = h_flex()
       .id(`deck-file-${file.key}`)
       .relative()
-      .h(26)
+      .w_full()
+      .h(22)
       .flex_none()
-      .px(6)
-      .gap(4.5)
+      .px(5)
+      .gap(6)
       .items_center()
       .overflow_hidden()
       .cursor_pointer()
       .border_b(1)
-      .border_color(pal.hairlineSoft)
-      .when(selected, (e) => e.bg(withAlpha(t.surface, "cc")))
+      .border_color("#ffffff0a")
+      .when(selected, (e) => e.bg(MONOLITH_SURFACE.keycapBgHover))
       .when(!selected, (e) =>
-        e.hover((s) => s.bg(withAlpha(t.foreground, "0a"))),
+        e.hover((s) => s.bg(MONOLITH_SURFACE.keycapBgHover)),
       )
       .on_hover((over, cx) => {
         const prev = this.hoveredTouchedKey;
@@ -4830,151 +5444,65 @@ export default class PiDeck extends View {
           this.hoveredTouchedKey = next;
           cx.notify();
         }
+        if (over) {
+          this.maybeHydrateLoupePatch(file, cx);
+        }
       })
       .when(Boolean(file.absPath), (e) => e.drag_paths([file.absPath]))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => this.selectFileDiff(file, cx))
       .child(
+        file.byWorker
+          ? v_flex()
+              .id(`deck-touched-blade-${file.relPath || file.key}`)
+              .w(2.5)
+              .h(bladeH)
+              .flex_none()
+              .overflow_hidden()
+              .when(mp.spring, (el) => el.spring("height", { response: 200, damping: 0.82 }))
+              .child(div().w_full().flex_1().bg(markColor))
+              .child(div().w_full().flex_1().bg(workerCol))
+          : div()
+              .id(`deck-touched-blade-${file.relPath || file.key}`)
+              .w(2.5)
+              .h(bladeH)
+              .flex_none()
+              .bg(markColor)
+              .when(mp.spring, (el) => el.spring("height", { response: 200, damping: 0.82 })),
+      )
+      .child(
         div()
-          .id(`deck-touched-blade-${file.relPath || file.key}`)
-          .w(2)
-          .h(selected ? 18 : isHot || isHovered ? 14 : 0)
-          .flex_none()
-          .bg(selected || isHot || isHovered ? t.accent : withAlpha(t.border, "66"))
-          .when(mp.spring, (el) => el.spring("height", { response: 200, damping: 0.82 })),
-      )
-      .child(
-        h_flex()
-          .size(14)
-          .flex_none()
-          .items_center()
-          .justify_center()
-          .bg(withAlpha(markColor, "20"))
-          .border_l(1.5)
-          .border_color(markColor)
-          .font_family(monoFont())
-          .text_size(9)
-          .font_bold()
-          .text_color(markColor)
-          .child(file.mark),
-      )
-      .child(
-        h_flex()
-          .relative()
           .flex_1()
           .min_w(0)
-          .overflow_hidden()
-          .when(Boolean(dir), (el) =>
-            el
-              .child(
-                div()
-                  .min_w(0)
-                  .font_family(monoFont())
-                  .text_size(10)
-                  .text_color(t.dim)
-                  .truncate()
-                  .child(dir),
-              )
-              .child(
-                div()
-                  .min_w(0)
-                  .text_size(11.5)
-                  .font_medium()
-                  .text_color(pal.ink)
-                  .truncate()
-                  .child(name),
-              ),
-          )
-          .when(!dir, (el) =>
-            el.child(
-              div()
-                .flex_1()
-                .min_w(0)
-                .text_size(11.5)
-                .font_medium()
-                .text_color(pal.ink)
-                .truncate()
-                .child(name),
-            ),
-          ),
+          .text_size(11)
+          .font_medium()
+          .text_color(pal.ink)
+          .truncate()
+          .child(name),
       )
-      .when(file.editCount > 1 && (isHovered || selected), (e) =>
-        e.child(
-          div()
-            .flex_none()
-            .px(2.5)
-            .py(0.5)
-            .bg(withAlpha(t.surface, "cc"))
-            .font_family(monoFont())
-            .text_size(8.5)
-            .text_color(pal.ink)
-            .child(`×${file.editCount}`),
-        ),
-      )
-      .when(Boolean(file.byWorker), (e) =>
-        e.child(
-          div()
-            .flex_none()
-            .font_family(monoFont())
-            .text_size(9.5)
-            .text_color(workerCol)
-            .tooltip(workerTip)
-            .child("◆"),
-        ),
-      )
-      .child(renderDiffStatBar(file.added, file.removed, t, maxChurn))
       .child(
-        h_flex()
-          .flex_none()
-          .gap(3)
-          .font_family(monoFont())
-          .text_size(9.5)
-          .child(
-            div()
-              .text_color(file.added > 0 ? t.ansi2 : t.dim)
-              .child(file.added > 0 ? `+${formatCompactNum(file.added)}` : "—"),
-          )
-          .child(
-            div()
-              .text_color(file.removed > 0 ? t.ansi1 : t.dim)
-              .child(file.removed > 0 ? `-${formatCompactNum(file.removed)}` : "—"),
-          ),
-      )
-      .when(Boolean(this.targetId && file.relPath && (isHovered || selected)), (e) =>
-        e.child(
-          div()
-            .id(`deck-file-quote-${file.key}`)
-            .size(15)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(withAlpha(t.surface, "cc"))
-            .font_family(monoFont())
-            .text_size(9)
-            .font_bold()
-            .text_color(pal.ink)
-            .cursor_pointer()
-            .tooltip(`Quote @${file.relPath} to main input`)
-            .hover((s) =>
-              s.bg(withAlpha(t.accent, "33")).text_color(pal.ink),
-            )
-            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              this.sendBridgeCommand(
-                this.targetId,
-                {
-                  type: "quote_to_main",
-                  text: `@${file.relPath} `,
-                  sourceLabel: file.relPath,
-                },
-                cx,
-                "Quote path failed",
-              );
-            })
-            .child("@"),
-        ),
+        renderDiffBarcode({
+          added: file.added,
+          removed: file.removed,
+          maxChurn,
+          width: 46,
+          height: 5,
+          t,
+        }),
+      );
+
+    return div()
+      .w_full()
+      .min_w(0)
+      .child(
+        wrapHoverLens({
+          id: `deck-file-lens-${file.key}`,
+          anchor: "top_left",
+          openDelay: 120,
+          closeDelay: 220,
+          trigger: triggerRow.w_full(),
+          content: this.buildTouchedFileLoupe(file, t),
+        }),
       );
   }
 
@@ -5111,13 +5639,13 @@ export default class PiDeck extends View {
   }
 
   renderAgentsSection(agentData, targetId, nonPiAddr, _sortMode, now, t) {
+    const canPaint = typeof PathBuilder?.stroke === "function";
     const pal = deckPalette(t);
     const { ordered } = agentData;
     const stop = (_e, cx) => cx.stop_propagation();
     const activeBoundAddr = nonPiAddr || targetId || null;
     const isManualPin = Boolean(!nonPiAddr && targetId && this.pinnedId && targetId === this.pinnedId);
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
-    const ts = this._ts ?? computeResponsiveTypeScale(this.panelWidth);
 
     const podParts = partitionAgentPods(ordered, activeBoundAddr, {
       maxPods: 4,
@@ -5129,6 +5657,14 @@ export default class PiDeck extends View {
       return null;
     }
 
+    const vis = podParts.visiblePods;
+
+    const focusAgent = (a) => {
+      this.pinnedId = null;
+      if (a.pane) run("pane.focus", { pane: a.pane });
+      else run("agent.focus", { terminal: a.address });
+    };
+
     const renderPod = (item) => {
       const a = item.agent;
       const isSelected = isManualPin
@@ -5139,6 +5675,8 @@ export default class PiDeck extends View {
         item.detail && item.detail !== title ? item.detail : null;
       const agentTel = item.isPi ? this.telemetryMap[a.address] ?? null : null;
       const agentModel = agentTel?.model?.id || "";
+      const agentTokens = agentTel?.context?.tokens ?? null;
+      const agentCtxWin = agentTel?.context?.contextWindow ?? null;
       const agentCtxPct =
         typeof agentTel?.context?.percent === "number" &&
         Number.isFinite(agentTel.context.percent)
@@ -5156,8 +5694,8 @@ export default class PiDeck extends View {
               agentTel?.model?.id || "",
             );
       const agentBudget = resolveCompactionBudget({
-        tokens: agentTel?.context?.tokens ?? null,
-        contextWindow: agentTel?.context?.contextWindow ?? null,
+        tokens: agentTokens,
+        contextWindow: agentCtxWin,
         reserveTokens: agentCompCfg.reserveTokens,
         compactionEnabled: agentCompCfg.enabled,
       });
@@ -5166,51 +5704,22 @@ export default class PiDeck extends View {
       const agentCtxBarColor = t[agentToneKey] ?? contextBarColor(agentCtxPct, t);
       const changedAt = this.agentChanged[a.address]?.at ?? now;
       const ageText = formatAgeShort(now - changedAt);
-      const isHovered = this.hoveredAgent === a.address;
       const isAgentWorking = item.effectiveStatus === "working";
       const isAgentBlocked = item.effectiveStatus === "blocked";
-      const isAgentLive = isAgentWorking || isAgentBlocked;
+      const statusLabel = isAgentBlocked
+        ? "ASK USER"
+        : isAgentWorking
+          ? "WORKING"
+          : item.effectiveStatus === "done"
+            ? "DONE"
+            : "IDLE";
       const statusTone = isAgentBlocked
         ? t.blocked
         : isAgentWorking
           ? t.working
-          : null;
-
-      const statusGlyphEl = isAgentBlocked
-        ? div()
-            .flex_none()
-            .font_family(monoFont())
-            .text_size(8.5)
-            .font_bold()
-            .text_color(t.blocked)
-            .when(mp.ambient, (d) =>
-              d.loop("opacity", { from: 0.3, to: 1.0, period: 750, easing: "ease-in-out" }),
-            )
-            .child("▲")
-        : isAgentWorking
-          ? div()
-              .flex_none()
-              .font_family(monoFont())
-              .text_size(8.5)
-              .font_bold()
-              .text_color(t.working)
-              .when(mp.ambient, (d) =>
-                d.loop("opacity", { from: 0.35, to: 1.0, period: 1050, easing: "ease-in-out" }),
-              )
-              .child("◈")
           : item.effectiveStatus === "done"
-            ? div()
-                .flex_none()
-                .font_family(monoFont())
-                .text_size(8.5)
-                .text_color(t.done || t.ansi2)
-                .child("◆")
-            : div()
-                .flex_none()
-                .font_family(monoFont())
-                .text_size(8.5)
-                .text_color(isSelected ? pal.ink : t.dim)
-                .child(isSelected ? "◈" : "◇");
+            ? (t.done ?? t.ansi2)
+            : pal.steel;
 
       const phaseStr = formatAgentPhaseCallsign({
         phase: agentTel?.cockpit?.phase ?? null,
@@ -5221,272 +5730,1232 @@ export default class PiDeck extends View {
         subtitle: subtitle || "",
       });
 
-      return v_flex()
+      const rawAddr = String(a.address || "");
+      const plateMatch = /^t([a-z0-9]+)$/i.exec(rawAddr);
+      const callsign = plateMatch ? plateMatch[1].toUpperCase() : rawAddr;
+      const podAccentCol = isAgentBlocked
+        ? t.blocked
+        : isSelected
+          ? isAgentWorking
+            ? t.working
+            : t.accent
+          : isAgentWorking
+            ? t.working
+            : null;
+      const pipFilled =
+        agentCtxPct !== null
+          ? Math.max(
+              agentCtxPct > 0 ? 1 : 0,
+              Math.round((mapBilinearContextPct(agentCtxPct) / 100) * 10),
+            )
+          : 0;
+
+      const trigger = v_flex()
         .id(`deck-agent-${a.address}`)
         .relative()
-        .h(38)
-        .flex_1()
-        .min_w(0)
-        .pl(7)
-        .pr(6)
+        .w_full()
+        .h(36)
+        .px(10)
         .py(4)
         .justify_between()
         .overflow_hidden()
         .cursor_pointer()
-        .border_1()
-        .border_color(
-          isSelected
-            ? withAlpha(pal.ink, "aa")
-            : isHovered
-              ? pal.hairline
-              : isAgentLive
-                ? withAlpha(statusTone, "38")
-                : pal.hairlineSoft,
-        )
-        .bg(
-          isSelected
-            ? withAlpha(t.surface, "e6")
-            : isHovered
-              ? withAlpha(t.surface, "a8")
-              : isAgentLive
-                ? withAlpha(t.surface, "78")
-                : withAlpha(t.surface, "48"),
-        )
-        .tooltip([item.spaceName, item.detail, agentModel, item.machine, a.address].filter(Boolean).join(" · "))
-        .on_hover((over, cx) => {
-          const prev = this.hoveredAgent;
-          const next = over ? a.address : prev === a.address ? null : prev;
-          if (next !== prev) {
-            this.hoveredAgent = next;
-            cx.notify();
-          }
-        })
         .on_mouse_down("left", stop)
-        .on_click(() => {
-          this.pinnedId = null;
-          if (a.pane) run("pane.focus", { pane: a.pane });
-          else run("agent.focus", { terminal: a.address });
-        })
-        // Left vertical blade: dedicated to live activity (working / blocked)
+        .on_click(() => focusAgent(a))
+        .hover((s) => s.opacity(0.92))
         .child(
-          div()
-            .id(`deck-agent-blade-${a.address}`)
-            .absolute()
-            .left(0)
-            .top(0)
-            .bottom(0)
-            .w(2)
-            .bg(
-              isAgentLive
-                ? statusTone
-                : isHovered && !isSelected
-                  ? withAlpha(pal.steel, "66")
-                  : "#00000000",
-            )
-            .when(isAgentWorking && mp.ambient, (b) =>
-              b.loop("opacity", { from: 0.4, to: 1.0, period: 1100, easing: "ease-in-out" }),
-            ),
+          renderSlantedPodShell({
+            skewPct: 8,
+            fillFrom: isSelected ? "#202534" : "#10131b",
+            fillTo: isSelected ? "#11141e" : "#080a0f",
+            borderCol: isSelected
+              ? isAgentWorking
+                ? withAlpha(t.working, "bb")
+                : "#ffffff48"
+              : "#ffffff18",
+            accentCol: podAccentCol,
+            engaged: isAgentBlocked,
+            canPaint,
+          }),
         )
-        // Bottom 1.5px context load micro-bar
-        .when(agentCtxPct !== null && agentCtxPct > 0, (el) =>
-          el.child(
-            div()
-              .absolute()
-              .left(isAgentLive ? 2 : 0)
-              .right(0)
-              .bottom(0)
-              .h(1.5)
-              .bg(withAlpha(t.border, "38"))
-              .child(
-                div()
-                  .h_full()
-                  .w(`${Math.max(4, mapBilinearContextPct(agentCtxPct)).toFixed(0)}%`)
-                  .bg(withAlpha(agentCtxBarColor, isSelected ? "cc" : "88")),
-              ),
-          ),
-        )
-        // Top row: terminal badge + name + status/pin
+        // Top row: Mecha Unit Number Plate + live ECG heartbeat wave
         .child(
           h_flex()
             .relative()
             .w_full()
-            .min_w(0)
-            .gap(4)
-            .items_center()
-            .child(
-              div()
-                .flex_none()
-                .px(3)
-                .bg(
-                  isSelected
-                    ? pal.plateBg
-                    : withAlpha(t.background, "77"),
-                )
-                .font_family(monoFont())
-                .text_size(8.5)
-                .font_bold()
-                .text_color(
-                  isSelected
-                    ? pal.inkOnPlate
-                    : isAgentLive
-                      ? statusTone
-                      : t.muted,
-                )
-                .child(a.address),
-            )
-            .child(
-              div()
-                .flex_1()
-                .min_w(0)
-                .truncate()
-                .font_family(displayFont())
-                .text_size(11)
-                .line_height(1.1)
-                .font_weight(isSelected ? 700 : 600)
-                .text_color(
-                  isSelected
-                    ? pal.ink
-                    : isAgentLive
-                      ? withAlpha(pal.ink, "cc")
-                      : t.muted,
-                )
-                .child(title),
-            )
-            .when(isHovered, (el) =>
-              el.child(
-                div()
-                  .id(`deck-agent-pin-${a.address}`)
-                  .p(1)
-                  .flex_none()
-                  .text_color(a.pinned ? t.accent : t.dim)
-                  .cursor_pointer()
-                  .hover((s) => s.text_color(pal.ink))
-                  .tooltip(a.pinned ? "Unpin" : "Pin to top")
-                  .on_mouse_down("left", stop)
-                  .on_click((_e, cx) => {
-                    cx.stop_propagation();
-                    this.toggleAgentPin(a, cx);
-                  })
-                  .child(
-                    svg(`mods/pi-deck/icons/${a.pinned ? "pin-off" : "pin"}.svg`).size(10),
-                  ),
-              ),
-            )
-            .when(!isHovered, (el) => el.child(statusGlyphEl)),
-        )
-        // Bottom micro-telemetry row: phase / sub-count / age
-        .child(
-          h_flex()
-            .relative()
-            .w_full()
-            .min_w(0)
             .items_center()
             .justify_between()
-            .gap(3)
-            .font_family(monoFont())
-            .text_size(8.5)
-            .line_height(1.0)
+            .gap(4)
+            .child(
+              isSelected || isAgentBlocked
+                ? div()
+                    .flex_none()
+                    .h(14)
+                    .px(4)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(isAgentBlocked ? pal.inkOnPlate : "#eceae4")
+                    .font_family(monoFont())
+                    .text_size(9.5)
+                    .font_bold()
+                    .line_height(1.0)
+                    .text_color(isAgentBlocked ? t.blocked : "#0b0d13")
+                    .child(callsign)
+                : div()
+                    .flex_none()
+                    .h(14)
+                    .flex()
+                    .items_center()
+                    .font_family(monoFont())
+                    .text_size(10)
+                    .font_bold()
+                    .line_height(1.0)
+                    .text_color(isAgentWorking ? "#eceae4" : "#9ea4b0")
+                    .child(callsign),
+            )
+            .child(
+              renderMiniHeartbeatWave({
+                series: agentTel?.cockpit?.speedHistory || [],
+                color: isAgentBlocked
+                  ? pal.inkOnPlate
+                  : isAgentWorking
+                    ? t.working
+                    : t.accent,
+                active: isAgentWorking,
+                width: 40,
+                height: 13,
+                canPaint,
+              }),
+            ),
+        )
+        // Bottom row: 10 discrete context fuel pips
+        .child(
+          div()
+            .relative()
+            .w_full()
+            .child(
+              renderDiscretePipBar({
+                filled: pipFilled,
+                total: 10,
+                activeCol: isAgentBlocked ? pal.inkOnPlate : agentCtxBarColor,
+                emptyCol: isAgentBlocked ? "#00000033" : "#ffffff14",
+                height: 3,
+                gap: 1.5,
+              }),
+            ),
+        );
+
+      const lensContent = renderOpticalLensShell({
+        width: 290,
+        accentCol: statusTone,
+        eyebrow: `${a.address}${item.machine ? ` // ${item.machine}` : ""} · ${ageText}`,
+        title,
+        badge: statusLabel,
+        t,
+        pal,
+        body: [
+          agentModel
+            ? h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(6)
+                .text_size(9.5)
+                .child(div().text_color(t.dim).child("MODEL"))
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .text_right()
+                    .truncate()
+                    .font_bold()
+                    .text_color(pal.ink)
+                    .child(agentModel),
+                )
+            : null,
+          agentCtxPct !== null
+            ? v_flex()
+                .w_full()
+                .gap(3)
+                .child(
+                  h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .text_size(9)
+                    .child(
+                      div()
+                        .text_color(t.dim)
+                        .child(`CTX ${Math.round(agentCtxPct)}%`),
+                    )
+                    .child(
+                      div()
+                        .text_color("#9ea4b0")
+                        .child(
+                          `${formatCompactTokens(agentTokens)} / ${formatCompactTokens(agentCtxWin)}`,
+                        ),
+                    ),
+                )
+                .child(
+                  div()
+                    .w_full()
+                    .h(4)
+                    .bg(MONOLITH_SURFACE.glassBg)
+                    .border_1()
+                    .border_color(MONOLITH_SURFACE.glassBorder)
+                    .overflow_hidden()
+                    .child(
+                      div()
+                        .h_full()
+                        .w(`${Math.max(3, Math.min(100, agentCtxPct)).toFixed(0)}%`)
+                        .bg(agentCtxBarColor),
+                    ),
+                )
+            : null,
+          h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(6)
+            .text_size(9)
             .child(
               div()
-                .min_w(0)
                 .flex_1()
+                .min_w(0)
                 .truncate()
-                .text_color(
-                  isAgentBlocked
-                    ? t.blocked
-                    : isAgentWorking
-                      ? t.working
-                      : t.dim,
-                )
-                .child(phaseStr),
+                .text_color(isAgentBlocked ? t.blocked : isAgentWorking ? t.working : t.muted)
+                .child(phaseStr || "—"),
             )
             .when(item.liveChildCount > 0, (el) =>
               el.child(
                 div()
                   .flex_none()
-                  .text_color(t[item.topChildStatus] ?? pal.cool)
                   .font_bold()
+                  .text_color(t[item.topChildStatus] ?? pal.cool)
                   .child(
-                    item.activeChildCount > 0
-                      ? `${item.activeChildCount}▲`
-                      : `${item.liveChildCount}◈`,
+                    `${item.liveChildCount} ${item.liveChildCount === 1 ? "SUB" : "SUBS"}${
+                      item.activeChildCount > 0 ? ` (${item.activeChildCount} LIVE)` : ""
+                    }`,
                   ),
               ),
-            )
-            .child(
-              div()
-                .flex_none()
-                .text_color(t.dim)
-                .child(ageText),
             ),
+          subtitle
+            ? div()
+                .w_full()
+                .truncate()
+                .text_size(8.5)
+                .text_color(t.dim)
+                .child(subtitle)
+            : null,
+        ],
+        footer: [
+          renderLensActionButton({
+            id: `deck-agent-lens-focus-${a.address}`,
+            label: "FOCUS",
+            onClick: () => focusAgent(a),
+            t,
+            pal,
+          }),
+          renderLensActionButton({
+            id: `deck-agent-pin-${a.address}`,
+            label: a.pinned ? "UNPIN" : "PIN",
+            onClick: (_e, cx) => this.toggleAgentPin(a, cx),
+            t,
+            pal,
+          }),
+          isAgentWorking
+            ? renderLensActionButton({
+                id: `deck-agent-lens-abort-${a.address}`,
+                label: "ABORT ◼",
+                danger: true,
+                onClick: (_e, cx) => {
+                  this.sendBridgeCommand(
+                    a.address,
+                    { type: "abort_turn" },
+                    cx,
+                    "Abort turn failed",
+                  );
+                },
+                t,
+                pal,
+              })
+            : null,
+        ],
+      });
+
+      return div()
+        .flex_1()
+        .min_w(0)
+        .child(
+          wrapHoverLens({
+            id: `deck-agent-lens-${a.address}`,
+            anchor: "top_left",
+            openDelay: 120,
+            closeDelay: 220,
+            trigger: trigger.w_full(),
+            content: lensContent,
+          }),
         );
     };
-
-    const podRows = [];
-    const vis = podParts.visiblePods;
-    for (let i = 0; i < vis.length; i += 2) {
-      const a = vis[i];
-      const b = vis[i + 1];
-      const row = h_flex().w_full().gap(4.5).flex_none().child(renderPod(a));
-      if (b) {
-        row.child(renderPod(b));
-      } else {
-        row.child(
-          div()
-            .flex_1()
-            .min_w(0)
-            .h(38)
-            .pl(7)
-            .pr(6)
-            .border_1()
-            .border_color("#00000000"),
-        );
-      }
-      podRows.push(row);
-    }
 
     const hasOverflow = podParts.overflowIdle.length > 0;
     const canCollapseOverflow = this.folds.agentsOverflow && ordered.length > 4;
 
-    return v_flex()
+    const overflowKeycap = hasOverflow
+      ? wrapHoverLens({
+          id: "deck-agents-overflow-lens",
+          anchor: "top_left",
+          openDelay: 120,
+          closeDelay: 200,
+          trigger: renderKeycap({
+            id: "deck-agents-overflow-toggle",
+            height: 36,
+            px: 5,
+            gap: 2,
+            onMouseDown: stop,
+            onClick: (_e, cx) => this.toggleFold("agentsOverflow", cx),
+            child: div()
+              .font_family(monoFont())
+              .text_size(9)
+              .font_bold()
+              .text_color(t.muted)
+              .child(`+${podParts.overflowIdle.length}`),
+          }),
+          content: renderOpticalLensShell({
+            width: 240,
+            eyebrow: "AGENTS // OVERFLOW",
+            title: `${podParts.overflowIdle.length} idle agent${podParts.overflowIdle.length === 1 ? "" : "s"}`,
+            t,
+            pal,
+            body: podParts.overflowIdle.slice(0, 8).map((x) =>
+              h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(6)
+                .text_size(9)
+                .child(div().font_bold().text_color(pal.ink).child(x.agent.address))
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .truncate()
+                    .text_right()
+                    .text_color(t.dim)
+                    .child(x.spaceName || x.label || "idle"),
+                ),
+            ),
+            footer: [
+              renderLensActionButton({
+                id: "deck-agents-overflow-expand",
+                label: "EXPAND ALL",
+                primary: true,
+                onClick: (_e, cx) => this.toggleFold("agentsOverflow", cx),
+                t,
+                pal,
+              }),
+            ],
+          }),
+        })
+      : canCollapseOverflow
+        ? renderKeycap({
+            id: "deck-agents-overflow-toggle",
+            height: 36,
+            px: 5,
+            gap: 2,
+            onMouseDown: stop,
+            onClick: (_e, cx) => this.toggleFold("agentsOverflow", cx),
+            child: div()
+              .font_family(monoFont())
+              .text_size(9)
+              .font_bold()
+              .text_color(t.muted)
+              .child("▴"),
+          })
+        : null;
+
+    return h_flex()
       .id("deck-agents-pods")
       .w_full()
       .flex_none()
-      .gap(4)
-      .children(podRows)
-      .when(hasOverflow || canCollapseOverflow, (el) =>
-        el.child(
-          h_flex()
-            .id("deck-agents-overflow-toggle")
+      .gap(3)
+      .items_center()
+      .when(canCollapseOverflow, (el) => el.flex_wrap())
+      .children(vis.map(renderPod))
+      .when(Boolean(overflowKeycap), (el) => el.child(overflowKeycap));
+  }
+
+  renderMechaChassisFooter(targetId, t, minHeight = 80) {
+    const canPaint = typeof PathBuilder?.stroke === "function";
+    const rawTarget = String(targetId || "").trim();
+    const unitMatch = /^t([a-z0-9]+)$/i.exec(rawTarget);
+    const unitStamp = rawTarget
+      ? (unitMatch ? unitMatch[1] : rawTarget).toUpperCase()
+      : "02";
+    const cornerAccentPath =
+      canPaint && globalThis.window?.paint_path
+        ? PathBuilder.fill()
+            .move_to("100%", "0%")
+            .line_to("100%", "100%")
+            .line_to("0%", "100%")
+            .close()
+            .build()
+        : null;
+    const barcodeWidths = [6, 2, 4, 1.5, 5, 2, 8, 2, 4, 1.5];
+
+    const regCorner = (top, left) =>
+      div()
+        .absolute()
+        .when(top, (e) => e.top(4))
+        .when(!top, (e) => e.bottom(4))
+        .when(left, (e) => e.left(4))
+        .when(!left, (e) => e.right(4))
+        .size(5)
+        .child(
+          div()
+            .absolute()
+            .left(0)
+            .right(0)
+            .when(top, (e) => e.top(0))
+            .when(!top, (e) => e.bottom(0))
+            .h(1)
+            .bg("#ffffff2a"),
+        )
+        .child(
+          div()
+            .absolute()
+            .top(0)
+            .bottom(0)
+            .when(left, (e) => e.left(0))
+            .when(!left, (e) => e.right(0))
+            .w(1)
+            .bg("#ffffff2a"),
+        );
+
+    return renderRecessedGlass({
+      id: "deck-chassis-footer",
+      bg: "#040507",
+      borderCol: "#ffffff10",
+      children: [
+        renderSlashOverlay("#ffffff04", 1.0, 10),
+        regCorner(true, true),
+        regCorner(true, false),
+        regCorner(false, true),
+        regCorner(false, false),
+        // Right-weighted low-opacity Mecha Unit stencil
+        div()
+          .absolute()
+          .right(10)
+          .bottom(2)
+          .opacity(0.11)
+          .child(
+            svg("mods/pi-deck/icons/mecha-unit-02.svg")
+              .w(104)
+              .h(70)
+              .text_color(t.accent),
+          ),
+        // Left-bottom unit stamp + decorative precision barcode
+        v_flex()
+          .absolute()
+          .left(10)
+          .bottom(8)
+          .gap(3)
+          .child(
+            div()
+              .font_family(monoFont())
+              .text_size(7.5)
+              .font_bold()
+              .line_height(1.0)
+              .text_color("#434a57")
+              .child(`UNIT // ${unitStamp}`),
+          )
+          .child(
+            h_flex()
+              .h(3)
+              .gap(1.5)
+              .items_center()
+              .children(
+                barcodeWidths.map((bw) =>
+                  div().w(bw).h(3).bg("#ffffff1c"),
+                ),
+              ),
+          ),
+        // Bold bottom-right 8px vermilion 45° corner accent
+        div()
+          .absolute()
+          .right(0)
+          .bottom(0)
+          .size(8)
+          .when(Boolean(cornerAccentPath), (el) =>
+            el.child(
+              globalThis.window
+                .paint_path(cornerAccentPath, t.accent)
+                .absolute()
+                .inset_0(),
+            ),
+          )
+          .when(!cornerAccentPath, (el) => el.bg(t.accent)),
+      ],
+    })
+      .flex_1()
+      .w_full()
+      .min_h(minHeight);
+  }
+
+  renderSkillsCartridgeRack(tel, targetId, t, now = Date.now()) {
+    const canPaint = typeof PathBuilder?.stroke === "function";
+    const pal = deckPalette(t);
+    const stop = (_e, cx) => cx.stop_propagation();
+    const cyanCol = "#5fb399";
+    const amberCol = "#e5a93c";
+    const dimSlateCol = "#525a68";
+
+    const skills = tel?.skills && typeof tel.skills === "object" ? tel.skills : null;
+    const loaded = Array.isArray(skills?.loaded) ? skills.loaded : [];
+    const available = Array.isArray(skills?.available) ? skills.available : [];
+    const availableCount = Number.isFinite(Number(skills?.availableCount))
+      ? Math.max(0, Number(skills.availableCount))
+      : available.length;
+    const fullCount = Number.isFinite(Number(skills?.fullCount))
+      ? Math.max(0, Number(skills.fullCount))
+      : loaded.filter((s) => s?.status === "full").length;
+    const partialCount = Number.isFinite(Number(skills?.partialCount))
+      ? Math.max(0, Number(skills.partialCount))
+      : loaded.filter((s) => s?.status === "partial").length;
+    const compactedCount = Number.isFinite(Number(skills?.compactedCount))
+      ? Math.max(0, Number(skills.compactedCount))
+      : loaded.filter((s) => s?.status === "compacted").length;
+
+    const statusRank = { full: 3, partial: 2, compacted: 1 };
+    const loadedStatusByName = new Map();
+    for (const sk of loaded) {
+      if (!sk || !sk.name) continue;
+      const st = sk.status === "partial" || sk.status === "compacted" ? sk.status : "full";
+      const prev = loadedStatusByName.get(sk.name);
+      if (!prev || (statusRank[st] || 0) > (statusRank[prev] || 0)) {
+        loadedStatusByName.set(sk.name, st);
+      }
+    }
+
+    const buildCatalogLens = () => {
+      const cap = 14;
+      const shown = available.slice(0, cap);
+      const overflow = Math.max(0, available.length - shown.length);
+      const lensAccent =
+        fullCount > 0 ? cyanCol : partialCount > 0 ? amberCol : pal.steel;
+
+      const bodyItems =
+        shown.length === 0
+          ? [
+              div()
+                .font_family(monoFont())
+                .text_size(9)
+                .text_color(t.dim)
+                .child(
+                  skills
+                    ? "No discovered skills reported for this session."
+                    : "Skill telemetry unavailable (reload extension).",
+                ),
+            ]
+          : [
+              ...shown.map((sk, idx) => {
+                const st = loadedStatusByName.get(sk?.name) || "idle";
+                const pillLabel =
+                  st === "full"
+                    ? "FULL"
+                    : st === "partial"
+                      ? "PART"
+                      : st === "compacted"
+                        ? "CMP"
+                        : "IDLE";
+                const pillCol =
+                  st === "full"
+                    ? cyanCol
+                    : st === "partial"
+                      ? amberCol
+                      : st === "compacted"
+                        ? "#6c7484"
+                        : "#5c6472";
+                const pillBg =
+                  st === "full"
+                    ? withAlpha(cyanCol, "20")
+                    : st === "partial"
+                      ? withAlpha(amberCol, "1e")
+                      : "#ffffff08";
+                const skName = String(sk?.name || "unknown");
+                const skDesc = String(sk?.description || "").trim();
+
+                return h_flex()
+                  .id(`deck-skill-catalog-row-${idx}-${skName}`)
+                  .w_full()
+                  .min_w(0)
+                  .gap(5)
+                  .px(4)
+                  .py(3)
+                  .items_start()
+                  .bg("#07090f")
+                  .border_1()
+                  .border_color("#ffffff0e")
+                  .cursor_pointer()
+                  .hover((s) => s.bg("#101520").border_color(withAlpha(pillCol, "70")))
+                  .on_mouse_down("left", stop)
+                  .on_click((_ev, cx) => {
+                    cx?.stop_propagation?.();
+                    if (!targetId) return;
+                    this.sendBridgeCommand(
+                      targetId,
+                      { type: "run_slash", command: `skill:${skName}`, mode: "draft" },
+                      cx,
+                      "Skill draft failed",
+                    );
+                  })
+                  .child(
+                    div()
+                      .flex_none()
+                      .w(30)
+                      .px(2)
+                      .py(1)
+                      .bg(pillBg)
+                      .border_1()
+                      .border_color(withAlpha(pillCol, "44"))
+                      .font_family(monoFont())
+                      .text_size(7.5)
+                      .font_bold()
+                      .line_height(1.0)
+                      .text_color(pillCol)
+                      .child(pillLabel),
+                  )
+                  .child(
+                    v_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .gap(1)
+                      .child(
+                        div()
+                          .w_full()
+                          .truncate()
+                          .font_family(monoFont())
+                          .text_size(9)
+                          .font_bold()
+                          .line_height(1.1)
+                          .text_color(st === "idle" ? pal.ink : pillCol === cyanCol ? "#eceae4" : st === "partial" ? "#e5c88a" : "#9aa3b2")
+                          .child(skName),
+                      )
+                      .when(Boolean(skDesc), (col) =>
+                        col.child(
+                          div()
+                            .w_full()
+                            .truncate()
+                            .font_family(monoFont())
+                            .text_size(8)
+                            .line_height(1.15)
+                            .text_color("#7b8494")
+                            .child(skDesc),
+                        ),
+                      ),
+                  );
+              }),
+              ...(overflow > 0
+                ? [
+                    div()
+                      .pt(2)
+                      .font_family(monoFont())
+                      .text_size(8)
+                      .text_color("#6c7484")
+                      .child(`+${overflow} more skills`),
+                  ]
+                : []),
+            ];
+
+      return renderOpticalLensShell({
+        width: 304,
+        accentCol: lensAccent,
+        eyebrow: "NEURAL // SKILL CATALOG",
+        title: skills
+          ? `${fullCount} FULL · ${availableCount} TOTAL`
+          : "CATALOG STANDBY",
+        badge: "SKILLS",
+        t,
+        pal,
+        body: bodyItems,
+      });
+    };
+
+    const buildSkillDetailLens = (sk, chipKey) => {
+      const st = sk?.status === "partial" || sk?.status === "compacted" ? sk.status : "full";
+      const accentCol = st === "full" ? cyanCol : st === "partial" ? amberCol : "#6c7484";
+      const badgeLabel = st === "full" ? "FULL" : st === "partial" ? "PARTIAL" : "PRE-CMP";
+      const skName = String(sk?.name || "unknown");
+      const scopeLabel = String(sk?.scope || "LOCAL").toUpperCase();
+      const viaLabel =
+        sk?.via === "command"
+          ? "/skill:"
+          : sk?.via === "history"
+            ? "HIST"
+            : "READ";
+      const ageLabel =
+        typeof sk?.loadedAt === "number" && sk.loadedAt > 0
+          ? formatAgeShort(Math.max(0, now - sk.loadedAt))
+          : "—";
+      const refs = Array.isArray(sk?.refsRead) ? sk.refsRead.filter(Boolean) : [];
+      const shownRefs = refs.slice(0, 4);
+      const tailPath = sk?.filePath ? formatPathTail(sk.filePath, 3).shortPath : "";
+      const desc = String(sk?.description || "").trim();
+
+      const bodyItems = [];
+      if (desc) {
+        bodyItems.push(
+          div()
             .w_full()
-            .h(20)
-            .px(6)
-            .items_center()
-            .justify_between()
-            .bg(withAlpha(t.surface, "44"))
-            .border_1()
-            .border_color(pal.hairlineSoft)
             .font_family(monoFont())
             .text_size(8.5)
-            .text_color(t.muted)
-            .hover((s) => s.bg(withAlpha(t.surface, "aa")).text_color(pal.ink))
-            .cursor_pointer()
-            .on_mouse_down("left", stop)
-            .on_click((_e, cx) => this.toggleFold("agentsOverflow", cx))
+            .line_height(1.25)
+            .text_color("#c4c9d4")
+            .child(desc),
+        );
+      }
+
+      bodyItems.push(
+        h_flex()
+          .w_full()
+          .items_center()
+          .justify_between()
+          .pt(2)
+          .border_t(1)
+          .border_color("#ffffff10")
+          .font_family(monoFont())
+          .text_size(8.5)
+          .child(
+            h_flex()
+              .gap(4)
+              .items_center()
+              .child(div().text_color(t.dim).child("VIA"))
+              .child(div().text_color(pal.ink).font_bold().child(viaLabel)),
+          )
+          .child(
+            h_flex()
+              .gap(4)
+              .items_center()
+              .child(div().text_color(t.dim).child("AGE"))
+              .child(div().text_color(pal.ink).font_bold().child(ageLabel)),
+          ),
+      );
+
+      if (st === "compacted") {
+        bodyItems.push(
+          div()
+            .w_full()
+            .px(5)
+            .py(3)
+            .bg("#0e1118")
+            .border_l(2)
+            .border_color("#6c7484")
+            .font_family(monoFont())
+            .text_size(8)
+            .line_height(1.2)
+            .text_color("#8b94a4")
+            .child("Loaded before last compaction · reload to refresh verbatim instructions"),
+        );
+      } else if (st === "partial") {
+        bodyItems.push(
+          div()
+            .w_full()
+            .px(5)
+            .py(3)
+            .bg(withAlpha(amberCol, "14"))
+            .border_l(2)
+            .border_color(amberCol)
+            .font_family(monoFont())
+            .text_size(8)
+            .line_height(1.2)
+            .text_color("#e5c88a")
+            .child("Partially read (truncated) · full SKILL.md not yet in context"),
+        );
+      }
+
+      if (shownRefs.length > 0) {
+        bodyItems.push(
+          v_flex()
+            .w_full()
+            .gap(2)
+            .pt(2)
+            .border_t(1)
+            .border_color("#ffffff10")
             .child(
               div()
-                .truncate()
-                .child(
-                  hasOverflow
-                    ? `▸ +${podParts.overflowIdle.length} IDLE (${podParts.overflowIdle
-                        .slice(0, 3)
-                        .map((x) => x.agent.address)
-                        .join(" · ")})`
-                    : "▴ FOLD IDLE AGENTS",
-                ),
+                .font_family(monoFont())
+                .text_size(7.5)
+                .font_bold()
+                .text_color(cyanCol)
+                .child(`REFS READ (${refs.length})`),
+            )
+            .children(
+              shownRefs.map((refPath) =>
+                div()
+                  .w_full()
+                  .truncate()
+                  .font_family(monoFont())
+                  .text_size(8)
+                  .text_color("#9ca6b6")
+                  .child(`· ${String(refPath)}`),
+              ),
+            )
+            .when(refs.length > shownRefs.length, (col) =>
+              col.child(
+                div()
+                  .font_family(monoFont())
+                  .text_size(7.5)
+                  .text_color("#6c7484")
+                  .child(`+${refs.length - shownRefs.length} more`),
+              ),
             ),
-        ),
+        );
+      }
+
+      if (tailPath) {
+        bodyItems.push(
+          div()
+            .w_full()
+            .truncate()
+            .pt(2)
+            .border_t(1)
+            .border_color("#ffffff0e")
+            .font_family(monoFont())
+            .text_size(7.5)
+            .text_color("#636c7a")
+            .child(tailPath),
+        );
+      }
+
+      return renderOpticalLensShell({
+        width: 296,
+        accentCol,
+        eyebrow: `SKILL // ${scopeLabel}`,
+        title: skName,
+        badge: badgeLabel,
+        t,
+        pal,
+        body: bodyItems,
+        footer: [
+          renderLensActionButton({
+            id: `deck-skill-draft-${chipKey}`,
+            label: "DRAFT /skill",
+            accentCol,
+            onClick: (_ev, cx) => {
+              if (!targetId) return;
+              this.sendBridgeCommand(
+                targetId,
+                { type: "run_slash", command: `skill:${skName}`, mode: "draft" },
+                cx,
+                "Skill draft failed",
+              );
+            },
+            t,
+            pal,
+          }),
+          renderLensActionButton({
+            id: `deck-skill-load-${chipKey}`,
+            label: "LOAD NOW",
+            primary: true,
+            accentCol,
+            onClick: (_ev, cx) => {
+              if (!targetId) return;
+              this.sendBridgeCommand(
+                targetId,
+                { type: "run_slash", command: `skill:${skName}`, mode: "send" },
+                cx,
+                "Skill load failed",
+              );
+            },
+            t,
+            pal,
+          }),
+        ],
+      });
+    };
+
+    // Micro-Slot LED Dot Array (up to 18 square 3.5×3.5px dots)
+    const maxSlots = 18;
+    const totalDots = Math.min(
+      maxSlots,
+      Math.max(availableCount, fullCount + partialCount + compactedCount),
+    );
+    const slotCols = [];
+    for (let i = 0; i < totalDots; i++) {
+      if (i < fullCount) slotCols.push(cyanCol);
+      else if (i < fullCount + partialCount) slotCols.push(amberCol);
+      else if (i < fullCount + partialCount + compactedCount) slotCols.push("#4b5362");
+      else slotCols.push("#ffffff14");
+    }
+
+    const glyphCol =
+      fullCount > 0 ? cyanCol : partialCount > 0 ? amberCol : "#5c6472";
+    const countText = skills ? `${fullCount}/${availableCount}` : "—";
+
+    const rulerTrigger = h_flex()
+      .id("deck-skills-ruler")
+      .w_full()
+      .h(18)
+      .px(5)
+      .gap(5)
+      .items_center()
+      .justify_between()
+      .bg("#06080d")
+      .border_b(1)
+      .border_color("#ffffff10")
+      .cursor_pointer()
+      .hover((s) => s.bg("#0b0f17"))
+      .child(
+        h_flex()
+          .flex_none()
+          .gap(4)
+          .items_center()
+          .child(
+            div()
+              .font_family(monoFont())
+              .text_size(9.5)
+              .line_height(1.0)
+              .text_color(glyphCol)
+              .child("❖"),
+          )
+          .child(
+            div()
+              .font_family(monoFont())
+              .text_size(8.5)
+              .font_bold()
+              .line_height(1.0)
+              .text_color(fullCount > 0 ? "#eceae4" : partialCount > 0 ? "#e5c88a" : "#7d8592")
+              .child(countText),
+          )
+          .when(partialCount > 0, (row) =>
+            row.child(
+              div()
+                .font_family(monoFont())
+                .text_size(7.5)
+                .font_bold()
+                .line_height(1.0)
+                .text_color(amberCol)
+                .child(`+${partialCount}`),
+            ),
+          ),
+      )
+      .child(
+        h_flex()
+          .items_center()
+          .gap(2)
+          .children(slotCols.map((col) => div().size(3.5).bg(col))),
       );
+
+    const rulerEl = div()
+      .w_full()
+      .child(
+        wrapHoverLens({
+          id: "deck-skills-catalog-lens",
+          anchor: "top_left",
+          openDelay: 120,
+          closeDelay: 220,
+          trigger: rulerTrigger,
+          content: buildCatalogLens(),
+        }),
+      );
+
+    let bodyEl;
+    if (loaded.length === 0) {
+      const tickOffsets = [10, 24, 38, 52, 66, 80, 90];
+      const emptySlotTrigger = h_flex()
+        .id("deck-skills-empty-bay")
+        .relative()
+        .w_full()
+        .h(24)
+        .px(6)
+        .items_center()
+        .justify_center()
+        .bg("#040507")
+        .cursor_pointer()
+        .hover((s) => s.bg("#080b11"))
+        .children(
+          tickOffsets.map((pct) =>
+            div()
+              .absolute()
+              .left(`${pct}%`)
+              .top(0)
+              .w(1)
+              .h(3)
+              .bg("#ffffff0e"),
+          ),
+        )
+        .children(
+          tickOffsets.map((pct) =>
+            div()
+              .absolute()
+              .left(`${pct}%`)
+              .bottom(0)
+              .w(1)
+              .h(3)
+              .bg("#ffffff0e"),
+          ),
+        )
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(8)
+            .font_bold()
+            .line_height(1.0)
+            .text_color(dimSlateCol)
+            .child(skills ? "◇ 0 LOADED" : "—"),
+        );
+
+      bodyEl = div()
+        .w_full()
+        .child(
+          wrapHoverLens({
+            id: "deck-skills-empty-catalog-lens",
+            anchor: "top_left",
+            openDelay: 120,
+            closeDelay: 220,
+            trigger: emptySlotTrigger,
+            content: buildCatalogLens(),
+          }),
+        );
+    } else {
+      const nameCounts = new Map();
+      const chips = loaded.map((sk) => {
+        const rawName = String(sk?.name || "unknown");
+        const count = (nameCounts.get(rawName) || 0) + 1;
+        nameCounts.set(rawName, count);
+        const chipKey = count > 1 ? `${rawName}-${count}` : rawName;
+        const st = sk?.status === "partial" || sk?.status === "compacted" ? sk.status : "full";
+        const isFull = st === "full";
+        const isPartial = st === "partial";
+        const leadingGlyph = isFull ? "❖" : isPartial ? "◈" : "◇";
+        const glyphColor = isFull ? cyanCol : isPartial ? amberCol : "#656e7e";
+        const labelColor = isFull ? "#eceae4" : isPartial ? "#e5c88a" : "#78808f";
+        const refsCount = Array.isArray(sk?.refsRead) ? sk.refsRead.length : 0;
+
+        const chipEl = h_flex()
+          .id(`deck-skill-chip-${chipKey}`)
+          .relative()
+          .h(20)
+          .pl(6)
+          .pr(6)
+          .gap(3.5)
+          .items_center()
+          .overflow_hidden()
+          .cursor_pointer()
+          .hover((s) => s.opacity(0.92))
+          .on_mouse_down("left", stop)
+          .child(
+            renderSkillChipShell({
+              status: st,
+              accentCol: cyanCol,
+              canPaint,
+            }),
+          )
+          .child(
+            div()
+              .relative()
+              .flex_none()
+              .font_family(monoFont())
+              .text_size(8.5)
+              .line_height(1.0)
+              .text_color(glyphColor)
+              .child(leadingGlyph),
+          )
+          .child(
+            div()
+              .relative()
+              .max_w(130)
+              .truncate()
+              .font_family(monoFont())
+              .text_size(9)
+              .when(isFull, (el) => el.font_bold())
+              .line_height(1.0)
+              .text_color(labelColor)
+              .child(rawName),
+          )
+          .when(refsCount > 0, (el) =>
+            el.child(
+              div()
+                .relative()
+                .flex_none()
+                .font_family(monoFont())
+                .text_size(7.5)
+                .font_bold()
+                .line_height(1.0)
+                .text_color(cyanCol)
+                .child(`+${refsCount}`),
+            ),
+          );
+
+        return wrapHoverLens({
+          id: `deck-skill-lens-${chipKey}`,
+          anchor: "top_left",
+          openDelay: 120,
+          closeDelay: 220,
+          trigger: chipEl,
+          content: buildSkillDetailLens(sk, chipKey),
+        });
+      });
+
+      bodyEl = h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap(4)
+        .p(5)
+        .bg("#040507")
+        .children(chips);
+    }
+
+    return v_flex()
+      .id("deck-skills-rack")
+      .w_full()
+      .flex_none()
+      .bg("#040507")
+      .border_1()
+      .border_color("#ffffff10")
+      .overflow_hidden()
+      .child(rulerEl)
+      .child(bodyEl);
+  }
+
+  renderNeuralSkillsBay(tel, targetId, now, t) {
+    const pal = deckPalette(t);
+    const isWorkingNow = tel?.status === "working";
+
+    // A. Compact 14px 30-Cell Cognitive Duty-Cycle Matrix (2 rows x 15 cells)
+    const spectrum = summarizeTurnPhaseSpectrum({
+      phaseHistory: tel?.cockpit?.phaseHistory,
+      phase: tel?.cockpit?.phase,
+      phaseStartedAt: tel?.cockpit?.phaseStartedAt,
+      isWorking: isWorkingNow,
+      now,
+    });
+    const segByKey = new Map();
+    if (spectrum.hasData) {
+      for (const s of spectrum.segments) segByKey.set(s.key, s);
+    }
+    const thinkSeg = segByKey.get("thinking") || { ms: 0, pct: 0, durLabel: "0ms" };
+    const toolSeg = segByKey.get("tool") || { ms: 0, pct: 0, durLabel: "0ms" };
+    const streamSeg = segByKey.get("streaming") || { ms: 0, pct: 0, durLabel: "0ms" };
+
+    const cellCols = new Array(30).fill("#ffffff0d");
+    if (spectrum.hasData && spectrum.totalMs > 0) {
+      const totalCells = 30;
+      const defs = [
+        { ms: thinkSeg.ms, col: t.accent },
+        { ms: toolSeg.ms, col: pal.cool || t.ansi6 },
+        { ms: streamSeg.ms, col: t.ansi3 || t.working },
+      ].filter((d) => d.ms > 0);
+      const raw = defs.map((d) => Math.max(1, Math.round((d.ms / spectrum.totalMs) * totalCells)));
+      let sum = raw.reduce((a, b) => a + b, 0);
+      while (sum > totalCells) {
+        let maxIdx = 0;
+        for (let i = 1; i < raw.length; i++) {
+          if (raw[i] > raw[maxIdx]) maxIdx = i;
+        }
+        if (raw[maxIdx] <= 1) break;
+        raw[maxIdx] -= 1;
+        sum -= 1;
+      }
+      while (sum < totalCells && raw.length > 0) {
+        let maxIdx = 0;
+        for (let i = 1; i < defs.length; i++) {
+          if (defs[i].ms > defs[maxIdx].ms) maxIdx = i;
+        }
+        raw[maxIdx] += 1;
+        sum += 1;
+      }
+      let cursor = 0;
+      for (let i = 0; i < defs.length; i++) {
+        for (let j = 0; j < raw[i] && cursor < totalCells; j++) {
+          cellCols[cursor++] = defs[i].col;
+        }
+      }
+    }
+
+    const dutyRow = (startIdx) =>
+      h_flex()
+        .w_full()
+        .gap(1.5)
+        .children(
+          cellCols.slice(startIdx, startIdx + 15).map((col) =>
+            div().flex_1().h(3.5).bg(col),
+          ),
+        );
+
+    const fmtPct = (ms) =>
+      spectrum.totalMs > 0 ? `${Math.round((ms / spectrum.totalMs) * 100)}%` : "0%";
+    const fmtMs = (ms) =>
+      ms > 0 ? `${formatDuration(ms)} (${Math.round(ms)}ms)` : "0ms";
+
+    const dutyLens = renderOpticalLensShell({
+      width: 264,
+      accentCol: isWorkingNow ? t.working : pal.cool,
+      eyebrow: "TELEMETRY // DUTY CYCLE",
+      title: spectrum.hasData ? formatDuration(spectrum.totalMs) : "STANDBY",
+      badge: isWorkingNow ? "LIVE" : "IDLE",
+      t,
+      pal,
+      body: [
+        h_flex()
+          .w_full()
+          .items_center()
+          .justify_between()
+          .text_size(9)
+          .child(div().text_color(t.accent).font_bold().child(`THINK ${fmtPct(thinkSeg.ms)}`))
+          .child(div().text_color(pal.ink).child(fmtMs(thinkSeg.ms))),
+        h_flex()
+          .w_full()
+          .items_center()
+          .justify_between()
+          .text_size(9)
+          .child(div().text_color(pal.cool || t.ansi6).font_bold().child(`TOOL ${fmtPct(toolSeg.ms)}`))
+          .child(div().text_color(pal.ink).child(fmtMs(toolSeg.ms))),
+        h_flex()
+          .w_full()
+          .items_center()
+          .justify_between()
+          .text_size(9)
+          .child(div().text_color(t.ansi3 || t.working).font_bold().child(`STREAM ${fmtPct(streamSeg.ms)}`))
+          .child(div().text_color(pal.ink).child(fmtMs(streamSeg.ms))),
+      ],
+    });
+
+    const dutyMatrixEl = div()
+      .w_full()
+      .child(
+        wrapHoverLens({
+          id: "deck-duty-matrix-lens",
+          anchor: "top_left",
+          openDelay: 120,
+          closeDelay: 200,
+          trigger: v_flex()
+            .id("deck-duty-cycle-matrix")
+            .w_full()
+            .h(14)
+            .px(4)
+            .justify_center()
+            .gap(1.5)
+            .bg("#040507")
+            .border_1()
+            .border_color("#ffffff10")
+            .child(dutyRow(0))
+            .child(dutyRow(15)),
+          content: dutyLens,
+        }),
+      );
+
+    // B. Neural Skills Cartridge Rack (replaces 7-Day Burn histogram)
+    const skillsRackEl = this.renderSkillsCartridgeRack(tel, targetId, t, now);
+
+    return v_flex()
+      .id("deck-neural-bay")
+      .w_full()
+      .flex_none()
+      .gap(4)
+      .child(dutyMatrixEl)
+      .child(skillsRackEl);
   }
 
   renderNonPiCard(item, t) {
@@ -6196,8 +7665,6 @@ export default class PiDeck extends View {
       .child(
         div()
           .relative()
-          .pt(4)
-          .pb(2)
           .child(
             renderSpacesSectionHeader({
               count: allSpaces.length,
@@ -6437,191 +7904,213 @@ export default class PiDeck extends View {
       .when(isSidebar || bare, (el) => el.bg(t.chrome))
       .when(!isSidebar && (isFloat || !bare), (el) => el.bg(t.background).border_1().border_color(t.border))
       .child(renderGrainOverlay(0.28))
-      // Slim 26px Bridge Status & Controls Strip (crisp contrast, no fog opacity)
+      // Ultra-minimal utility strip (18px right-aligned micro-instrument bar in sidebar mode)
       .child(
-        h_flex()
-          .relative()
-          .h(26)
-          .flex_none()
-          .px(8)
-          .gap(4)
-          .items_center()
-          .bg(withAlpha(t.surface, "66"))
-          .border_b(1)
-          .border_color(pal.hairlineSoft)
-          .overflow_hidden()
-          .child(
-            div()
-              .absolute()
-              .bottom(0)
-              .left(8)
-              .w(20)
-              .h(1.5)
-              .bg(stateToneCol),
-          )
-          .child(
-            svg("mods/pi-deck/icons/emblem-deck.svg")
-              .size(11.5)
-              .flex_none()
-              .text_color(
-                darkState.mode === "cruise"
-                  ? pal.steel
-                  : darkState.mode === "alert"
-                    ? t.blocked
-                    : t.accent,
-              ),
-          )
-          .child(
-            h_flex()
-              .id("deck-masthead-title")
-              .min_w(0)
-              .px(2)
-              .gap(3)
-              .items_center()
-              .font_family(displayFont())
-              .text_size(10.5)
-              .font_weight(700)
-              .cursor_pointer()
-              .hover((s) => s.bg(withAlpha(t.foreground, "0a")))
-              .tooltip(`${deckTitle} · Click to configure title`)
-              .on_mouse_down("left", stop)
-              .on_click(() => this.openTitleModal())
-              .when(Boolean(titleSegs.lead), (el) =>
-                el.child(div().flex_none().text_color(pal.ink).child(titleSegs.lead)),
-              )
-              .when(Boolean(titleSegs.sep), (el) =>
-                el.child(div().flex_none().text_size(9.5).text_color(pal.steel).child(titleSegs.sep)),
-              )
-              .child(
+        (() => {
+          const makeUtilKey = ({ id, label, icon, active = false, accentCol, eyebrow, title, badge, onClick }) =>
+            wrapHoverLens({
+              id: `${id}-lens`,
+              anchor: "top_left",
+              openDelay: 180,
+              closeDelay: 180,
+              trigger: renderKeycap({
+                id,
+                height: isSidebar ? 14 : 15,
+                px: icon ? 3 : 4,
+                gap: 0,
+                active,
+                accentCol: accentCol || t.accent,
+                onMouseDown: stop,
+                onClick,
+                child: icon
+                  ? icon
+                  : div()
+                      .font_family(monoFont())
+                      .text_size(isSidebar ? 8 : 8.5)
+                      .font_bold()
+                      .line_height(1.0)
+                      .text_color(active ? (accentCol || t.accent) : t.muted)
+                      .child(label),
+              }),
+              content: renderOpticalLensShell({
+                width: 210,
+                accentCol: accentCol || t.accent,
+                eyebrow,
+                title,
+                badge,
+                t,
+                pal,
+              }),
+            });
+
+          return h_flex()
+            .id("deck-utility-strip")
+            .relative()
+            .h(isSidebar ? 18 : 20)
+            .flex_none()
+            .px(6)
+            .gap(3)
+            .items_center()
+            .bg(isSidebar ? "#06070b" : MONOLITH_SURFACE.glassBg)
+            .border_b(1)
+            .border_color("#ffffff0c")
+            .overflow_hidden()
+            .when(!isSidebar || darkState.mode === "alert", (bar) =>
+              bar.child(
                 div()
-                  .min_w(0)
-                  .truncate()
-                  .text_color(t.muted)
-                  .child(titleSegs.rest),
+                  .absolute()
+                  .bottom(0)
+                  .left(6)
+                  .w(16)
+                  .h(1)
+                  .bg(stateToneCol),
               ),
-          )
-          .child(
-            darkState.mode === "alert"
-              ? renderInvertedPlate({
-                  label: "ALERT",
-                  bg: t.blocked,
-                  fg: pal.inkOnPlate,
-                  size: 8,
-                  px: 4.5,
-                  py: 0.5,
-                })
-              : mainWorking || darkState.mode === "engaged"
-                ? renderInvertedPlate({
-                    label: "LIVE",
-                    bg: t.accent,
-                    fg: pal.inkOnPlate,
-                    size: 8,
-                    px: 4.5,
-                    py: 0.5,
-                  })
-                : div()
-                    .size(4)
-                    .rounded_full()
+            )
+            .when(!isSidebar, (bar) =>
+              bar
+                .child(
+                  svg("mods/pi-deck/icons/emblem-deck.svg")
+                    .size(10)
                     .flex_none()
-                    .bg(pal.cool),
-          )
-          .child(div().flex_1())
-          .child(
-            div()
-              .id("deck-motion-toggle")
-              .size(20)
-              .flex()
-              .items_center()
-              .justify_center()
-              .font_family(monoFont())
-              .text_size(9.5)
-              .font_bold()
-              .text_color(mp.mode === "full" ? t.accent : mp.mode === "subtle" ? t.muted : t.dim)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(pal.ink))
-              .tooltip(motionTip)
-              .on_mouse_down("left", stop)
-              .on_click((_e, cx) => this.cycleMotionMode(cx))
-              .child(motionGlyph),
-          )
-          .child(
-            div()
-              .id("deck-sound-toggle")
-              .size(20)
-              .flex()
-              .items_center()
-              .justify_center()
-              .font_family(monoFont())
-              .text_size(9.5)
-              .font_bold()
-              .text_color(soundMode === "subtle" ? t.accent : t.dim)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(pal.ink))
-              .tooltip(soundTip)
-              .on_mouse_down("left", stop)
-              .on_click((_e, cx) => this.cycleSoundMode(cx))
-              .child(soundGlyph),
-          )
-          .child(
-            div()
-              .id("deck-ledger-shortcut")
-              .size(20)
-              .flex()
-              .items_center()
-              .justify_center()
-              .font_family(monoFont())
-              .text_size(9.5)
-              .font_bold()
-              .text_color(t.muted)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(pal.ink))
-              .tooltip("Cost Ledger (L)")
-              .on_mouse_down("left", stop)
-              .on_click(() => this.openLedgerModal())
-              .child("$"),
-          )
-          .child(
-            div()
-              .id("deck-refresh")
-              .size(20)
-              .flex()
-              .items_center()
-              .justify_center()
-              .text_color(t.muted)
-              .cursor_pointer()
-              .hover((s) => s.bg(t.hover).text_color(pal.ink))
-              .tooltip("Refresh Deck (R)")
-              .on_mouse_down("left", stop)
-              .on_click((_e, cx) => this.refreshAll(cx, true))
-              .child(
-                this.loading
+                    .text_color(
+                      darkState.mode === "cruise"
+                        ? pal.steel
+                        : darkState.mode === "alert"
+                          ? t.blocked
+                          : t.accent,
+                    ),
+                )
+                .child(
+                  h_flex()
+                    .id("deck-masthead-title")
+                    .min_w(0)
+                    .px(2)
+                    .gap(3)
+                    .items_center()
+                    .font_family(displayFont())
+                    .text_size(9.5)
+                    .font_weight(700)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(MONOLITH_SURFACE.keycapBgHover))
+                    .on_mouse_down("left", stop)
+                    .on_click(() => this.openTitleModal())
+                    .when(Boolean(titleSegs.lead), (el) =>
+                      el.child(div().flex_none().text_color(pal.ink).child(titleSegs.lead)),
+                    )
+                    .when(Boolean(titleSegs.sep), (el) =>
+                      el.child(div().flex_none().text_size(8.5).text_color(pal.steel).child(titleSegs.sep)),
+                    )
+                    .child(
+                      div()
+                        .min_w(0)
+                        .truncate()
+                        .text_color(t.muted)
+                        .child(titleSegs.rest),
+                    ),
+                ),
+            )
+            .when(isSidebar && darkState.mode === "alert", (bar) =>
+              bar.child(
+                h_flex()
+                  .id("deck-masthead-title")
+                  .min_w(0)
+                  .px(2)
+                  .gap(3)
+                  .items_center()
+                  .cursor_pointer()
+                  .hover((s) => s.bg(MONOLITH_SURFACE.keycapBgHover))
+                  .on_mouse_down("left", stop)
+                  .on_click(() => this.openTitleModal())
+                  .child(
+                    div()
+                      .size(4)
+                      .flex_none()
+                      .rounded_full()
+                      .bg(t.blocked),
+                  )
+                  .child(
+                    div()
+                      .font_family(monoFont())
+                      .text_size(7.5)
+                      .font_bold()
+                      .line_height(1.0)
+                      .text_color(t.blocked)
+                      .child("ALERT"),
+                  ),
+              ),
+            )
+            .child(div().flex_1())
+            .child(
+              makeUtilKey({
+                id: "deck-motion-toggle",
+                label: motionGlyph,
+                active: mp.mode === "full",
+                eyebrow: "PREFS // MOTION",
+                title: `Motion: ${mp.mode.toUpperCase()}`,
+                badge: "CYCLE",
+                onClick: (_e, cx) => this.cycleMotionMode(cx),
+              }),
+            )
+            .child(
+              makeUtilKey({
+                id: "deck-sound-toggle",
+                label: soundGlyph,
+                active: soundMode === "subtle",
+                eyebrow: "PREFS // AUDIO",
+                title: `Sound: ${soundMode.toUpperCase()}`,
+                badge: "TOGGLE",
+                onClick: (_e, cx) => this.cycleSoundMode(cx),
+              }),
+            )
+            .child(
+              makeUtilKey({
+                id: "deck-ledger-shortcut",
+                label: "$",
+                eyebrow: "TELEMETRY // LEDGER",
+                title: "Open Cost Ledger",
+                badge: "L",
+                onClick: () => this.openLedgerModal(),
+              }),
+            )
+            .child(
+              makeUtilKey({
+                id: "deck-refresh",
+                eyebrow: "SYNC // REFRESH",
+                title: "Refresh telemetry",
+                badge: "R",
+                onClick: (_e, cx) => this.refreshAll(cx, true),
+                icon: this.loading
                   ? svg("mods/pi-deck/icons/spinner.svg")
-                      .size(11.5)
+                      .size(9.5)
                       .text_color(t.accent)
                       .when(mp.spin, (s) => s.spin(900))
-                  : svg("mods/pi-deck/refresh.svg").size(11.5),
+                  : svg("mods/pi-deck/refresh.svg").size(9.5).text_color(t.muted),
+              }),
+            )
+            .child(
+              makeUtilKey({
+                id: "deck-settings-shortcut",
+                label: "⚙",
+                eyebrow: "SYSTEM // PREFS",
+                title: "Deck & Herdr settings",
+                onClick: () => run("app.settings"),
+              }),
+            )
+            .when(isFloat, (el) =>
+              el.child(
+                makeUtilKey({
+                  id: "deck-float-close",
+                  eyebrow: "WINDOW",
+                  title: "Close overlay",
+                  onClick: () => {
+                    const id = props()?.overlay;
+                    if (id) closeOverlay(id);
+                  },
+                  icon: svg("mods/pi-deck/icons/x.svg").size(9.5).text_color(t.muted),
+                }),
               ),
-          )
-          .when(isFloat, (el) =>
-            el.child(
-              div()
-                .id("deck-float-close")
-                .size(20)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_color(t.muted)
-                .hover((s) => s.bg(t.hover).text_color(pal.ink))
-                .tooltip("Close window")
-                .on_mouse_down("left", stop)
-                .on_click(() => {
-                  const id = props()?.overlay;
-                  if (id) closeOverlay(id);
-                })
-                .child(svg("mods/pi-deck/icons/x.svg").size(11.5)),
-            ),
-          ),
+            );
+        })(),
       )
       // Main scrollable body
       .child(
@@ -6648,228 +8137,45 @@ export default class PiDeck extends View {
                   ),
                 ),
               )
-              // Layer 1B: 2-Column Tactical Agent Blade Pods (auto-hides when single focused agent)
+              // Layer 1B: 22px Fused Signal Rail (auto-hides when single focused agent)
               .when(Boolean(agentsEl), (body) => body.child(agentsEl))
-              // Layer 2: Centerpiece Monolith — COCKPIT Reactor Chassis
+              // Layer 2: Centerpiece Monolith — COCKPIT Optical Core (no thick ear-tab header)
               .child(
                 v_flex()
                   .w_full()
                   .flex_none()
-                  .my(3)
                   .gap(0)
-                  .child(
-                    h_flex()
-                      .w_full()
-                      .h(22)
-                      .items_end()
-                      .gap(3.5)
-                      .overflow_hidden()
-                      // Left: trapezoidal industrial ear-tab (de-numbered hierarchy)
-                      .child(
-                        h_flex()
-                          .relative()
-                          .h(22)
-                          .pl(8)
-                          .pr(13)
-                          .gap(4.5)
-                          .items_center()
-                          .flex_none()
-                          .child(
-                            renderTopChamferTab({
-                              openBottom: true,
-                              cutX: 10,
-                              cutY: 32,
-                              fillFrom: earPaintCol,
-                              fillTo: null,
-                              carbonWeave: false,
-                              borderCol: earPaintCol,
-                              topAccentCol: withAlpha("#ffffff", "44"),
-                              bevelCol: withAlpha("#ffffff", "33"),
-                            }),
-                          )
-                          .child(
-                            div()
-                              .relative()
-                              .w(7)
-                              .flex_none()
-                              .font_family(monoFont())
-                              .text_size(ts.micro)
-                              .font_bold()
-                              .text_color(pal.inkOnPlate)
-                              .child("◈"),
-                          )
-                          .child(
-                            div()
-                              .relative()
-                              .font_family(displayFont())
-                              .text_size(10.5)
-                              .font_weight(800)
-                              .text_color(pal.inkOnPlate)
-                              .child("COCKPIT"),
-                          )
-                          .when(Boolean(headerBadgeAddr), (el) =>
-                            el.child(
-                              h_flex()
-                                .id("deck-target-badge")
-                                .relative()
-                                .h(14)
-                                .px(4)
-                                .gap(3.5)
-                                .items_center()
-                                .bg(pal.inkOnPlate)
-                                .when(isPinnedTarget, (b) =>
-                                  b.border_1().border_color(withAlpha("#ffffff", "55")),
-                                )
-                                .font_family(monoFont())
-                                .text_size(8.5)
-                                .font_bold()
-                                .text_color(pal.ink)
-                                .when(isPinnedTarget, (b) =>
-                                  b
-                                    .cursor_pointer()
-                                    .hover((s) =>
-                                      s
-                                        .bg(withAlpha(pal.inkOnPlate, "cc"))
-                                        .border_color(withAlpha("#ffffff", "aa")),
-                                    ),
-                                )
-                                .tooltip(
-                                  nonPiTarget
-                                    ? `Focused ${nonPiTarget.agent.program?.name || "agent"} (${headerBadgeAddr})`
-                                    : isPinnedTarget
-                                      ? "Pinned (click to unpin)"
-                                      : "Auto-bound to orchestrator",
-                                )
-                                .on_mouse_down("left", stop)
-                                .on_click((_e, cx) => {
-                                  if (nonPiTarget || !isPinnedTarget) return;
-                                  this.pinnedId = null;
-                                  this.hoveredSettledKey = null;
-                                  this.hoveredTouchedKey = null;
-                                  this.hoveredRoleId = null;
-                                  this.hoveredSeqId = null;
-                                  this.hoveredArchiveHeader = false;
-                                  this.refreshAll(cx, true);
-                                })
-                                .child(
-                                  (!nonPiTarget && mainWorking) || headerBadgeStatus === "working"
-                                    ? svg("mods/pi-deck/icons/spinner.svg")
-                                        .size(8)
-                                        .text_color(t.working)
-                                        .when(mp.spin, (s) => s.spin(900))
-                                    : div().size(3.5).rounded_full().bg(statusBadgeColor(headerBadgeStatus, t)),
-                                )
-                                .child(div().child(headerBadgeAddr))
-                                .when(isPinnedTarget, (e) =>
-                                  e.child(
-                                    svg("mods/pi-deck/icons/pin.svg")
-                                      .size(8)
-                                      .text_color(pal.ink),
-                                  ),
-                                ),
-                            ),
-                          ),
-                      )
-                      .child(div().flex_1())
-                      .when(!nonPiTarget && mainWorking && Boolean(targetId), (el) => {
-                        const headerCtrlPx = (this.panelWidth ?? 280) < 330 ? 4.5 : 5.5;
-                        return el.child(
+                  // Flush compact badge bar ONLY for non-Pi focused targets
+                  .when(Boolean(nonPiTarget && headerBadgeAddr), (el) =>
+                    el.child(
+                      h_flex()
+                        .w_full()
+                        .h(18)
+                        .px(5)
+                        .gap(4)
+                        .items_center()
+                        .bg(MONOLITH_SURFACE.glassBg)
+                        .border_t(1)
+                        .border_l(1)
+                        .border_r(1)
+                        .border_color(MONOLITH_SURFACE.glassBorder)
+                        .font_family(monoFont())
+                        .text_size(8.5)
+                        .child(
                           div()
-                            .id("deck-main-abort")
-                            .relative()
-                            .flex_none()
-                            .h(18)
-                            .px(headerCtrlPx)
-                            .mb(2)
-                            .bg(t.ansi1 || t.blocked)
-                            .font_family(monoFont())
-                            .text_size(8.5)
-                            .font_weight(800)
-                            .text_color(pal.inkOnPlate)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .hover((s) => s.opacity(0.88))
-                            .tooltip("Soft-abort current main session turn")
-                            .on_mouse_down("left", stop)
-                            .on_click((_e, cx) => this.abortMainTurn(cx))
-                            .child("■ ABORT"),
-                        );
-                      })
-                      .when(Boolean(headerBadgeAddr), (el) => {
-                        const headerPanelW = this.panelWidth ?? 280;
-                        if (!nonPiTarget && tel) {
-                          const isW = tel.status === "working";
-                          if (isW && headerPanelW < 260) return el;
-                          const phaseMeta = cockpitPhaseMeta(tel.cockpit ?? null, isW, workerCounts.working ?? 0);
-                          const phaseCol = t[phaseMeta.colorKey] ?? pal.steel;
-                          const phaseElapsedMs =
-                            isW && typeof tel.cockpit?.phaseStartedAt === "number"
-                              ? Math.max(0, now - tel.cockpit.phaseStartedAt)
-                              : isW && typeof tel.cockpit?.turnStartedAt === "number"
-                                ? Math.max(0, now - tel.cockpit.turnStartedAt)
-                                : null;
-                          const showElapsed = phaseElapsedMs !== null && phaseMeta.key !== "idle" && headerPanelW >= 400;
-                          const phaseText = showElapsed
-                            ? `${phaseMeta.label} · ${formatDuration(phaseElapsedMs)}`
-                            : phaseMeta.label;
-                          return el.child(
-                            h_flex()
-                              .min_w(0)
-                              .overflow_hidden()
-                              .h(18)
-                              .px(5)
-                              .mb(2)
-                              .gap(4)
-                              .items_center()
-                              .bg(
-                                phaseMeta.key === "idle"
-                                  ? "#00000000"
-                                  : withAlpha(phaseCol, "1a"),
-                              )
-                              .when(phaseMeta.key !== "idle", (pill) =>
-                                pill.border_l(1.5).border_color(phaseCol),
-                              )
-                              .child(
-                                div()
-                                  .size(4)
-                                  .flex_none()
-                                  .rounded_full()
-                                  .bg(phaseMeta.key === "idle" ? pal.steel : phaseCol)
-                                  .when(phaseMeta.key !== "idle" && mp.ambient, (d) =>
-                                    d.loop("opacity", {
-                                      from: 0.3,
-                                      to: 1.0,
-                                      period: 950,
-                                      easing: "ease-in-out",
-                                    }),
-                                  ),
-                              )
-                              .child(
-                                div()
-                                  .relative()
-                                  .min_w(0)
-                                  .truncate()
-                                  .font_family(monoFont())
-                                  .text_size(ts.micro)
-                                  .font_bold()
-                                  .text_color(phaseMeta.key === "idle" ? pal.steel : phaseCol)
-                                  .child(phaseText),
-                              ),
-                          );
-                        }
-                        return el.child(
+                            .size(4)
+                            .rounded_full()
+                            .bg(statusBadgeColor(headerBadgeStatus, t)),
+                        )
+                        .child(div().font_bold().text_color(pal.ink).child(headerBadgeAddr))
+                        .child(div().flex_1())
+                        .child(
                           div()
-                            .min_w(0)
-                            .truncate()
-                            .mb(2)
-                            .font_family(monoFont())
-                            .text_size(ts.micro)
                             .font_bold()
                             .text_color(headerBadgeStatus === "working" ? t.working : pal.steel)
-                            .child(headerBadgeStatus === "working" ? "● WORKING" : "● IDLE"),
-                        );
-                      }),
+                            .child(headerBadgeStatus === "working" ? "WORKING" : "IDLE"),
+                        ),
+                    ),
                   )
                   // Flush cockpit / focused session card
                   .when(Boolean(nonPiTarget), (el) =>
@@ -6882,11 +8188,12 @@ export default class PiDeck extends View {
                   .when(!nonPiTarget && Boolean(targetId) && !tel, (e) =>
                     e.child(
                       div()
-                        .p(10)
-                        .bg(t.surface)
+                        .p(8)
+                        .bg(MONOLITH_SURFACE.glassBg)
                         .border_1()
-                        .border_color(t.border)
-                        .text_size(11.5)
+                        .border_color(MONOLITH_SURFACE.glassBorder)
+                        .font_family(monoFont())
+                        .text_size(10)
                         .text_color(t.dim)
                         .child(`Waiting for telemetry from ${targetId}…`),
                     ),
@@ -6897,7 +8204,9 @@ export default class PiDeck extends View {
               )
               .when(!nonPiTarget && Boolean(targetId), (el) =>
                 el
-                  // Layer 3: State-Driven Breathing TOUCHED Drawer (HARNESS is fused inside #deck-cockpit-card)
+                  // Layer 3: NEURAL BAY — 14px Duty-Cycle Matrix + Neural Skills Cartridge Rack
+                  .child(this.renderNeuralSkillsBay(tel, targetId, now, t))
+                  // Layer 4: TOUCHED — moved to the very bottom (+ Mecha Chassis Footer)
                   .child(
                     (() => {
                       const touchedAutoActive = touchedFiles.length > 0;
@@ -6909,156 +8218,606 @@ export default class PiDeck extends View {
                         return h_flex()
                           .id("deck-touched-clean-strip")
                           .w_full()
-                          .h(24)
-                          .px(6)
+                          .h(14)
+                          .px(4)
+                          .gap(6)
                           .items_center()
-                          .justify_between()
-                          .bg(withAlpha(t.background, "88"))
-                          .border_1()
-                          .border_color(pal.hairlineSoft)
+                          .bg("#05070b")
+                          .border_b(1)
+                          .border_color("#ffffff0e")
                           .font_family(monoFont())
-                          .text_size(8.5)
-                          .text_color(t.dim)
-                          .child(
-                            h_flex()
-                              .gap(4.5)
-                              .items_center()
-                              .child(div().text_color(pal.cool).child("◇"))
-                              .child("TOUCHED"),
-                          )
-                          .child("WORKSPACE CLEAN");
+                          .text_size(7.5)
+                          .text_color("#434a57")
+                          .child(div().w(6).h(1).bg("#ffffff1c"))
+                          .child("TOUCHED // CLEAN")
+                          .child(div().flex_1().h(1).bg("#ffffff0c"));
                       }
-                      return v_flex()
-                        .w_full()
-                        .gap(4)
-                        .child(
-                          this.renderSectionHeader({
-                            index: null,
-                            id: "deck-touched-header",
-                            open: touchedOpen,
-                            title: "TOUCHED",
-                            count: touchedTotals.files,
-                            right: h_flex()
-                              .id("deck-touched-all")
-                              .relative()
-                              .h(18)
-                              .px(6.5)
-                              .gap(4)
-                              .items_center()
-                              .overflow_hidden()
-                              .cursor_pointer()
-                              .tooltip("View combined diff matrix")
-                              .on_mouse_down("left", stop)
-                              .on_click((_e, cx) => {
-                                cx.stop_propagation();
-                                this.selectCombinedDiff(touchedFiles, cx);
-                              })
-                              .child(
-                                renderChamferFrame({
-                                  cutX: 9,
-                                  cutY: 28,
-                                  fillFrom:
-                                    this.selectedDiffKey === "__all__"
-                                      ? withAlpha(t.accent, "28")
-                                      : withAlpha(t.background, "aa"),
-                                  borderCol:
-                                    this.selectedDiffKey === "__all__"
-                                      ? t.accent
-                                      : withAlpha(t.border, "aa"),
-                                  accentCol: this.selectedDiffKey === "__all__" ? t.accent : null,
-                                }),
-                              )
-                              .child(renderDiffStatBar(touchedTotals.added, touchedTotals.removed, t))
-                              .child(
-                                h_flex()
-                                  .relative()
-                                  .gap(3)
-                                  .font_family(monoFont())
-                                  .text_size(9)
-                                  .font_bold()
-                                  .child(div().text_color(t.ansi2).child(`+${formatCompactNum(touchedTotals.added)}`))
-                                  .child(
-                                    div()
-                                      .text_color(touchedTotals.removed > 0 ? t.ansi1 : t.dim)
-                                      .child(touchedTotals.removed > 0 ? `-${formatCompactNum(touchedTotals.removed)}` : "—"),
-                                  ),
-                              ),
-                            onClick: (_e, cx) =>
+
+                      const touchedActors = extractTouchedActors(touchedFiles);
+                      const activeActor =
+                        touchedActors.some((a) => a.id === this.touchedActorFilter)
+                          ? this.touchedActorFilter
+                          : "all";
+                      const isFiltered = activeActor !== "all";
+                      const filteredTouched = filterTouchedFiles(touchedFiles, activeActor);
+                      const filteredAdded = filteredTouched.reduce(
+                        (sum, f) => sum + Math.max(0, Number(f.added) || 0),
+                        0,
+                      );
+                      const filteredRemoved = filteredTouched.reduce(
+                        (sum, f) => sum + Math.max(0, Number(f.removed) || 0),
+                        0,
+                      );
+                      const totalFilteredChurn = filteredAdded + filteredRemoved;
+                      const maxChurn = Math.max(
+                        1,
+                        ...filteredTouched.map((f) => (Number(f.added) || 0) + (Number(f.removed) || 0)),
+                      );
+                      const barW = Math.max(
+                        44,
+                        Math.min(240, Math.round((this.panelWidth ?? 296) - 140)),
+                      );
+                      const hasOverflowFiles = filteredTouched.length > 6;
+                      const visibleRows =
+                        !this.touchedShowAll && hasOverflowFiles
+                          ? filteredTouched.slice(0, 6)
+                          : filteredTouched;
+                      const overflowFiles =
+                        !this.touchedShowAll && hasOverflowFiles
+                          ? filteredTouched.slice(6)
+                          : [];
+                      const treemapRects = computeDiffTreemapRects(filteredTouched, {
+                        maxTiles: 9,
+                      });
+
+                      const filterTrigger = renderKeycap({
+                        id: "deck-touched-filter-keycap",
+                        height: 18,
+                        px: 5,
+                        gap: 3,
+                        signifier: "caret",
+                        engaged: isFiltered,
+                        engagedBg: t.accent,
+                        engagedFg: pal.inkOnPlate,
+                        signifierCol: isFiltered ? pal.inkOnPlate : "#7a8290",
+                        child: div()
+                          .font_family(monoFont())
+                          .text_size(9)
+                          .font_bold()
+                          .line_height(1.0)
+                          .text_color(isFiltered ? pal.inkOnPlate : pal.ink)
+                          .child(String(filteredTouched.length)),
+                      });
+
+                      const filterPopover = renderOpticalLensShell({
+                        width: 224,
+                        accentCol: isFiltered ? t.accent : pal.steel,
+                        eyebrow: "TOUCHED // ACTOR FILTER",
+                        title: isFiltered
+                          ? `Filtered: ${String(activeActor).toUpperCase()}`
+                          : `All actors (${touchedTotals.files})`,
+                        t,
+                        pal,
+                        body: [
+                          h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(4)
+                            .children(
+                              touchedActors.map((actor) => {
+                                const on = activeActor === actor.id;
+                                return renderKeycap({
+                                  id: `deck-touched-actor-${actor.id}`,
+                                  height: 20,
+                                  px: 6,
+                                  gap: 3,
+                                  engaged: on,
+                                  engagedBg: t.accent,
+                                  engagedFg: pal.inkOnPlate,
+                                  onMouseDown: stop,
+                                  onClick: (_ev, cx) => {
+                                    cx?.stop_propagation?.();
+                                    this.touchedActorFilter = actor.id;
+                                    cx.notify();
+                                  },
+                                  child: div()
+                                    .font_family(monoFont())
+                                    .text_size(8.5)
+                                    .font_bold()
+                                    .text_color(on ? pal.inkOnPlate : pal.ink)
+                                    .child(`${actor.label} ${actor.count}`),
+                                });
+                              }),
+                            ),
+                        ],
+                        footer: [
+                          renderLensActionButton({
+                            id: "deck-touched-toggle-open",
+                            label: touchedOpen ? "HIDE" : "SHOW",
+                            onClick: (_ev, cx) =>
                               this.toggleBreathingDrawer("touchedOverride", touchedAutoActive, cx),
                             t,
+                            pal,
                           }),
+                          renderLensActionButton({
+                            id: "deck-touched-all",
+                            label: "ALL DIFF ▸",
+                            primary: true,
+                            onClick: (_ev, cx) => this.selectCombinedDiff(filteredTouched, cx),
+                            t,
+                            pal,
+                          }),
+                        ],
+                      });
+
+                      return v_flex()
+                        .w_full()
+                        .gap(2)
+                        // 18px Overview Bar: [<count> ▾] [===churn barcode===] +add -del
+                        .child(
+                          h_flex()
+                            .id("deck-touched-header")
+                            .w_full()
+                            .h(18)
+                            .gap(5)
+                            .items_center()
+                            .child(
+                              wrapPopoverLens({
+                                id: "deck-touched-filter-popover",
+                                anchor: "bottom_left",
+                                trigger: filterTrigger,
+                                content: filterPopover,
+                              }),
+                            )
+                            .child(
+                              h_flex()
+                                .id("deck-touched-overview-bar")
+                                .flex_1()
+                                .min_w(0)
+                                .h(18)
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .on_mouse_down("left", stop)
+                                .on_click((_e, cx) => {
+                                  cx.stop_propagation();
+                                  this.selectCombinedDiff(filteredTouched, cx);
+                                })
+                                .child(
+                                  renderDiffBarcode({
+                                    added: filteredAdded,
+                                    removed: filteredRemoved,
+                                    maxChurn: totalFilteredChurn,
+                                    width: barW,
+                                    height: 5,
+                                    t,
+                                  }),
+                                ),
+                            )
+                            .child(
+                              h_flex()
+                                .flex_none()
+                                .gap(3)
+                                .font_family(monoFont())
+                                .text_size(8.5)
+                                .text_color("#7d8592")
+                                .cursor_pointer()
+                                .on_mouse_down("left", stop)
+                                .on_click((_e, cx) =>
+                                  this.toggleBreathingDrawer("touchedOverride", touchedAutoActive, cx),
+                                )
+                                .child(
+                                  div()
+                                    .text_color(filteredAdded > 0 ? "#7d8592" : t.dim)
+                                    .child(`+${formatCompactNum(filteredAdded)}`),
+                                )
+                                .child(
+                                  div()
+                                    .text_color(filteredRemoved > 0 ? "#7d8592" : t.dim)
+                                    .child(
+                                      filteredRemoved > 0
+                                        ? `-${formatCompactNum(filteredRemoved)}`
+                                        : "—",
+                                    ),
+                                ),
+                            ),
                         )
                         .when(touchedOpen, (e) => {
-                          const touchedActors = extractTouchedActors(touchedFiles);
-                          const activeActor =
-                            touchedActors.some((a) => a.id === this.touchedActorFilter)
-                              ? this.touchedActorFilter
-                              : "all";
-                          const filteredTouched = filterTouchedFiles(touchedFiles, activeActor);
-                          const maxChurn = Math.max(
-                            1,
-                            ...filteredTouched.map((f) => (Number(f.added) || 0) + (Number(f.removed) || 0)),
-                          );
-                          return e.child(
-                            v_flex()
-                              .relative()
-                              .w_full()
-                              .gap(0)
-                              .when(touchedActors.length > 2, (list) =>
-                              list.child(
-                                h_flex()
-                                  .relative()
-                                  .w_full()
-                                  .px(2)
-                                  .pb(4)
-                                  .gap(3.5)
-                                  .flex_wrap()
-                                  .items_center()
-                                  .children(
-                                    touchedActors.map((actor) => {
-                                      const on = activeActor === actor.id;
-                                      return div()
-                                        .id(`deck-touched-actor-${actor.id}`)
-                                        .h(16)
-                                        .px(5)
-                                        .when(on, (el) =>
-                                          el
-                                            .bg(pal.plateBg)
-                                            .text_color(pal.inkOnPlate)
-                                            .font_weight(700),
-                                        )
-                                        .when(!on, (el) =>
-                                          el
-                                            .border_1()
-                                            .border_color(pal.hairlineSoft)
-                                            .text_color(t.muted)
-                                            .hover((s) =>
-                                              s
-                                                .border_color(pal.hairline)
-                                                .bg(withAlpha(t.foreground, "0a"))
-                                                .text_color(pal.ink),
-                                            ),
-                                        )
-                                        .font_family(monoFont())
-                                        .text_size(8.5)
-                                        .flex()
-                                        .items_center()
+                          const treemapH = 92;
+                          const treemapInnerH = treemapH - 2;
+                          return e
+                            .child(
+                              div()
+                                .id("deck-touched-treemap")
+                                .relative()
+                                .w_full()
+                                .h(treemapH)
+                                .bg("#040507")
+                                .border_1()
+                                .border_color("#ffffff12")
+                                .overflow_hidden()
+                                .children(
+                                  treemapRects.map((r, rIdx) => {
+                                    const y0 = Math.round((r.yPct / 100) * treemapInnerH);
+                                    const y1 = Math.round(((r.yPct + r.hPct) / 100) * treemapInnerH);
+                                    const tileH = Math.max(8, y1 - y0 - 2);
+                                    const posWrap = div()
+                                      .absolute()
+                                      .left(`${r.xPct.toFixed(2)}%`)
+                                      .top(y0 + 1)
+                                      .w(`${r.wPct.toFixed(2)}%`)
+                                      .h(tileH)
+                                      .px(1)
+                                      .overflow_hidden();
+
+                                    if (r.isOverflow) {
+                                      const ovFiles = Array.isArray(r.item.files) ? r.item.files : [];
+                                      const ovMax = Math.max(
+                                        1,
+                                        ...ovFiles.map(
+                                          (ov) =>
+                                            Math.max(0, Number(ov?.added) || 0) +
+                                            Math.max(0, Number(ov?.removed) || 0),
+                                        ),
+                                      );
+                                      const ovCells = ovFiles.slice(0, 16);
+                                      const ovTrigger = div()
+                                        .id(`deck-treemap-overflow-${rIdx}`)
+                                        .relative()
+                                        .w_full()
+                                        .h(tileH)
+                                        .bg("#080a0f")
+                                        .border_1()
+                                        .border_color("#ffffff22")
+                                        .overflow_hidden()
                                         .cursor_pointer()
+                                        .hover((s) => s.bg("#121620").border_color("#ffffff55"))
                                         .on_mouse_down("left", stop)
                                         .on_click((_ev, cx) => {
-                                          cx.stop_propagation();
-                                          this.touchedActorFilter = actor.id;
+                                          cx?.stop_propagation?.();
+                                          this.touchedShowAll = true;
                                           cx.notify();
                                         })
-                                        .child(`${actor.label} ${actor.count}`);
-                                    }),
-                                  ),
-                              ),
+                                        // Subtle hatched cargo bay backing
+                                        .child(renderSlashOverlay("#ffffff0c", 1.0, 5))
+                                        // Real-data colored sub-mosaic of hidden files
+                                        .child(
+                                          h_flex()
+                                            .absolute()
+                                            .inset(2)
+                                            .flex_wrap()
+                                            .gap(1.5)
+                                            .content_start()
+                                            .overflow_hidden()
+                                            .children(
+                                              ovCells.map((ov) => {
+                                                const ovMarkCol =
+                                                  ov.mark === "N"
+                                                    ? t.ansi2
+                                                    : ov.mark === "D"
+                                                      ? t.ansi1
+                                                      : t.ansi3;
+                                                const ovChurn =
+                                                  Math.max(0, Number(ov?.added) || 0) +
+                                                  Math.max(0, Number(ov?.removed) || 0);
+                                                const alpha =
+                                                  ovChurn >= ovMax * 0.7
+                                                    ? "bb"
+                                                    : ovChurn >= ovMax * 0.35
+                                                      ? "80"
+                                                      : "52";
+                                                return div()
+                                                  .w(5)
+                                                  .h(5)
+                                                  .flex_none()
+                                                  .bg(withAlpha(ovMarkCol, alpha));
+                                              }),
+                                            ),
+                                        )
+                                        // Crisp corner-anchored overflow badge + chamfer cue
+                                        .child(
+                                          h_flex()
+                                            .absolute()
+                                            .right(1)
+                                            .bottom(1)
+                                            .px(3)
+                                            .h(12)
+                                            .gap(2)
+                                            .items_center()
+                                            .bg("#040507e0")
+                                            .border_t(1)
+                                            .border_l(1)
+                                            .border_color("#ffffff2c")
+                                            .child(
+                                              div()
+                                                .font_family(monoFont())
+                                                .text_size(7.5)
+                                                .font_bold()
+                                                .line_height(1.1)
+                                                .text_color("#eceae4")
+                                                .child(`+${r.item.count}`),
+                                            )
+                                            .child(
+                                              div()
+                                                .font_family(monoFont())
+                                                .text_size(6)
+                                                .line_height(1.0)
+                                                .text_color(t.ansi3)
+                                                .child("◢"),
+                                            ),
+                                        );
+
+                                      return posWrap.child(
+                                        wrapHoverLens({
+                                          id: `deck-treemap-overflow-lens-${rIdx}`,
+                                          anchor: "top_left",
+                                          openDelay: 120,
+                                          closeDelay: 220,
+                                          trigger: ovTrigger,
+                                          content: this.buildTouchedOverflowLoupe(ovFiles, t),
+                                        }),
+                                      );
+                                    }
+
+                                    const f = r.item;
+                                    const markColor =
+                                      f.mark === "N"
+                                        ? t.ansi2
+                                        : f.mark === "D"
+                                          ? t.ansi1
+                                          : t.ansi3;
+                                    const isHot = currentTurn > 0 && f.lastTurn >= currentTurn;
+                                    const isSelected = this.selectedDiffKey === f.key;
+                                    const workerCol = f.workerRole
+                                      ? (t[roleVisual(f.workerRole).colorKey] ?? t.accent)
+                                      : t.accent;
+                                    const { name } = splitRelPath(
+                                      f.displayLabel || f.relPath || f.basename,
+                                    );
+                                    const showName = r.wPct >= 20 && tileH >= 14;
+                                    const showPct = r.wPct >= 26 && tileH >= 28;
+
+                                    const tileEl = v_flex()
+                                      .id(`deck-treemap-${f.key}`)
+                                      .relative()
+                                      .w_full()
+                                      .h(tileH)
+                                      .px(3.5)
+                                      .py(2)
+                                      .justify_between()
+                                      .overflow_hidden()
+                                      .cursor_pointer()
+                                      .bg(withAlpha(markColor, isSelected ? "3c" : isHot ? "28" : "18"))
+                                      .border_1()
+                                      .border_color(
+                                        isSelected
+                                          ? "#eceae4aa"
+                                          : isHot
+                                            ? withAlpha(markColor, "cc")
+                                            : withAlpha(markColor, "52"),
+                                      )
+                                      .hover((s) =>
+                                        s
+                                          .bg(withAlpha(markColor, "38"))
+                                          .border_color(withAlpha(markColor, "ee")),
+                                      )
+                                      .on_hover((over, cx) => {
+                                        if (over) this.maybeHydrateLoupePatch(f, cx);
+                                      })
+                                      .on_mouse_down("left", stop)
+                                      .on_click((_ev, cx) => this.selectFileDiff(f, cx))
+                                      .when(isHot && mp.ambient, (el) =>
+                                        el.child(
+                                          div()
+                                            .absolute()
+                                            .top(0)
+                                            .left(0)
+                                            .right(0)
+                                            .h(1.5)
+                                            .bg(markColor)
+                                            .loop("opacity", {
+                                              from: 0.35,
+                                              to: 1.0,
+                                              period: 900,
+                                              easing: "ease-in-out",
+                                            }),
+                                        ),
+                                      )
+                                      .when(Boolean(f.byWorker), (el) =>
+                                        el.child(
+                                          div()
+                                            .absolute()
+                                            .top(0)
+                                            .left(0)
+                                            .size(3.5)
+                                            .bg(workerCol),
+                                        ),
+                                      )
+                                      .when(showName, (el) =>
+                                        el.child(
+                                          div()
+                                            .relative()
+                                            .w_full()
+                                            .truncate()
+                                            .font_family(monoFont())
+                                            .text_size(8)
+                                            .font_bold()
+                                            .line_height(1.2)
+                                            .text_color("#eceae4")
+                                            .child(name),
+                                        ),
+                                      )
+                                      .when(showPct, (el) =>
+                                        el.child(
+                                          div()
+                                            .relative()
+                                            .font_family(monoFont())
+                                            .text_size(7.5)
+                                            .font_bold()
+                                            .line_height(1.1)
+                                            .text_color(withAlpha(markColor, "ee"))
+                                            .child(`${Math.round(r.sharePct)}%`),
+                                        ),
+                                      );
+
+                                    return posWrap.child(
+                                      wrapHoverLens({
+                                        id: `deck-treemap-lens-${f.key}`,
+                                        anchor: "top_left",
+                                        openDelay: 120,
+                                        closeDelay: 220,
+                                        trigger: tileEl,
+                                        content: this.buildTouchedFileLoupe(f, t),
+                                      }),
+                                    );
+                                  }),
+                                ),
                             )
-                            .children(filteredTouched.map((f) => this.renderTouchedFileRow(f, currentTurn, t, maxChurn))),
-                        );
+                            .child(
+                              v_flex()
+                                .relative()
+                                .w_full()
+                                .gap(0)
+                                .bg(MONOLITH_SURFACE.glassBg)
+                                .border_1()
+                                .border_color(MONOLITH_SURFACE.glassBorder)
+                                .children(
+                                  visibleRows.map((f) =>
+                                    this.renderTouchedFileRow(f, currentTurn, t, maxChurn),
+                                  ),
+                                )
+                              .when(overflowFiles.length > 0, (list) =>
+                                list.child(
+                                  h_flex()
+                                    .id("deck-touched-fingerprint-strip")
+                                    .w_full()
+                                    .h(20)
+                                    .px(4)
+                                    .gap(2)
+                                    .items_center()
+                                    .justify_between()
+                                    .bg(MONOLITH_SURFACE.baseBg)
+                                    .border_t(1)
+                                    .border_color("#ffffff0a")
+                                    .child(
+                                      h_flex()
+                                        .flex_1()
+                                        .min_w(0)
+                                        .gap(2)
+                                        .items_center()
+                                        .overflow_hidden()
+                                        .children(
+                                          overflowFiles.slice(0, 24).map((f) => {
+                                            const markColor =
+                                              f.mark === "N"
+                                                ? t.ansi2
+                                                : f.mark === "D"
+                                                  ? t.ansi1
+                                                  : t.ansi3;
+                                            const workerCol = f.workerRole
+                                              ? (t[roleVisual(f.workerRole).colorKey] ?? t.accent)
+                                              : t.accent;
+                                            const barEl = (
+                                              f.byWorker
+                                                ? v_flex()
+                                                    .id(`deck-touched-fp-${f.key}`)
+                                                    .w(8)
+                                                    .h(10)
+                                                    .flex_none()
+                                                    .overflow_hidden()
+                                                    .cursor_pointer()
+                                                    .child(div().w_full().flex_1().bg(markColor))
+                                                    .child(div().w_full().h(3).bg(workerCol))
+                                                : div()
+                                                    .id(`deck-touched-fp-${f.key}`)
+                                                    .w(8)
+                                                    .h(10)
+                                                    .flex_none()
+                                                    .bg(markColor)
+                                                    .cursor_pointer()
+                                            )
+                                              .hover((s) => s.opacity(0.85))
+                                              .on_hover((over, cx) => {
+                                                if (over) this.maybeHydrateLoupePatch(f, cx);
+                                              })
+                                              .on_mouse_down("left", stop)
+                                              .on_click((_ev, cx) => this.selectFileDiff(f, cx));
+
+                                            return wrapHoverLens({
+                                              id: `deck-touched-fp-lens-${f.key}`,
+                                              anchor: "top_left",
+                                              openDelay: 120,
+                                              closeDelay: 220,
+                                              trigger: barEl,
+                                              content: this.buildTouchedFileLoupe(f, t),
+                                            });
+                                          }),
+                                        ),
+                                    )
+                                    .child(
+                                      renderKeycap({
+                                        id: "deck-touched-show-all",
+                                        height: 15,
+                                        px: 5,
+                                        onMouseDown: stop,
+                                        onClick: (_ev, cx) => {
+                                          cx?.stop_propagation?.();
+                                          this.touchedShowAll = true;
+                                          cx.notify();
+                                        },
+                                        child: div()
+                                          .font_family(monoFont())
+                                          .text_size(8)
+                                          .font_bold()
+                                          .text_color(pal.ink)
+                                          .child(`+${overflowFiles.length}`),
+                                      }),
+                                    ),
+                                ),
+                              )
+                              .when(this.touchedShowAll && hasOverflowFiles, (list) =>
+                                list.child(
+                                  h_flex()
+                                    .w_full()
+                                    .h(20)
+                                    .px(4)
+                                    .items_center()
+                                    .justify_end()
+                                    .bg(MONOLITH_SURFACE.baseBg)
+                                    .border_t(1)
+                                    .border_color("#ffffff0a")
+                                    .child(
+                                      renderKeycap({
+                                        id: "deck-touched-show-top8",
+                                        height: 15,
+                                        px: 5,
+                                        onMouseDown: stop,
+                                        onClick: (_ev, cx) => {
+                                          cx?.stop_propagation?.();
+                                          this.touchedShowAll = false;
+                                          cx.notify();
+                                        },
+                                        child: div()
+                                          .font_family(monoFont())
+                                          .text_size(8)
+                                          .font_bold()
+                                          .text_color(t.muted)
+                                          .child("▴ TOP 6"),
+                                      }),
+                                    ),
+                                ),
+                              ),
+                          );
                         });
                     })(),
+                  )
+                  // Bottom Obsidian Bay: Mecha Chassis Footer (full-height when clean, compact below populated TOUCHED)
+                  .child(
+                    this.renderMechaChassisFooter(
+                      targetId,
+                      t,
+                      touchedFiles.length > 0 ? 56 : 80,
+                    ),
                   ),
               ),
           )

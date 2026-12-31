@@ -1,22 +1,23 @@
-import { div, svg, PathBuilder, Background } from "gpui-kit";
+import { div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { run, shared } from "herdr";
 import {
+  MONOLITH_SURFACE,
   withAlpha,
   monoFont,
-  displayFont,
   deckPalette,
-  buildStrokePath,
-  buildPolygonFill,
-  buildChamferVertices,
-  getCachedLinearGradient,
   renderGradientOverlay,
   renderSlashOverlay,
   renderInvertedPlate,
-  renderIndexTag,
-  renderSmokedVisorWell,
   toLayoutPx,
 } from "./chrome_primitives.js";
+import {
+  renderRecessedGlass,
+  renderKeycap,
+  renderOpticalLensShell,
+  renderLensActionButton,
+  wrapHoverLens,
+} from "./lens_primitives.js";
 import {
   roleVisual,
   isInprocWorker,
@@ -36,38 +37,18 @@ import {
   extractSwarmCommonPrefix,
   computeHarnessPodGridColumns,
   formatPodToolBadge,
-  buildPodTurnFuelCells,
   partitionHarnessDagStages,
   summarizeSwarmActivity,
   selectSequencerWindow,
 } from "./deck_model.js";
 import { contextBarColor, renderHardwareRelayArray } from "./avionics_viz.js";
+import {
+  renderOrdnancePodShell,
+  renderRoleEmblemVector,
+  renderDiscretePipBar,
+} from "./mecha_shapes.js";
 
-const POD_PATH_CACHE_MAX = 48;
-const podPathCache = new Map();
-
-function getCachedPodPaths(cutX, cutY, dashed = false) {
-  const key = `pod:${cutX}:${cutY}:${dashed ? 1 : 0}`;
-  if (podPathCache.has(key)) {
-    const hit = podPathCache.get(key);
-    podPathCache.delete(key);
-    podPathCache.set(key, hit);
-    return hit;
-  }
-  const verts = buildChamferVertices(cutX, cutY, 0.4, 0.6);
-  const fillPath = buildPolygonFill(verts);
-  const strokePath = buildStrokePath(verts, 1.0, true, dashed ? [3, 3] : null);
-  const bevelTR = buildStrokePath([verts[1], verts[2]], 1.35, false);
-  const leftRail = buildStrokePath([verts[4], verts[5], verts[0]], 1.6, false);
-  const topSpecular = buildStrokePath([verts[0], verts[1]], 0.9, false);
-  const entry = { fillPath, strokePath, bevelTR, leftRail, topSpecular };
-  if (podPathCache.size >= POD_PATH_CACHE_MAX) {
-    const oldest = podPathCache.keys().next().value;
-    if (oldest !== undefined) podPathCache.delete(oldest);
-  }
-  podPathCache.set(key, entry);
-  return entry;
-}
+const canPaint = typeof PathBuilder?.stroke === "function";
 
 function resolveRoleColor(roleId, t, pal) {
   const rv = roleVisual(roleId);
@@ -107,99 +88,283 @@ function rawWorkerCallsign(w) {
   return String(rv.short || w?.role || "UNIT").toUpperCase();
 }
 
-function renderArmorPodShell({
-  cutX = 6.5,
-  cutY = 18,
-  borderCol,
-  accentCol,
-  leftRailCol,
-  fillFrom = "#0d1016ec",
-  fillTo = "#07080cf4",
-  isHovered = false,
-  isDashed = false,
-  isBlocked = false,
-  pulseRail = false,
-  canPaint = true,
-}) {
-  if (!canPaint) {
-    return div()
-      .absolute()
-      .inset_0()
-      .bg(fillFrom)
-      .border_1()
-      .border_color(borderCol);
-  }
-  const paths = getCachedPodPaths(cutX, cutY, isDashed);
-  const fillBg = Background?.linear_gradient
-    ? getCachedLinearGradient(145, fillFrom, fillTo, "oklab")
-    : fillFrom;
+function clampText(raw, maxLen = 220) {
+  const s = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+}
 
+function renderMetricPill(label, col, bgCol = "#0c0f15") {
   return div()
-    .absolute()
-    .inset_0()
-    .when(Boolean(paths.fillPath), (el) =>
-      el.child(globalThis.window.paint_path(paths.fillPath, fillBg).absolute().inset_0()),
-    )
-    .when(isBlocked, (el) =>
-      el.child(renderSlashOverlay(withAlpha(accentCol, "1a"), 1.2, 7)),
-    )
-    .when(Boolean(paths.strokePath), (el) =>
-      el.child(globalThis.window.paint_path(paths.strokePath, borderCol).absolute().inset_0()),
-    )
-    .when(Boolean(paths.topSpecular && !isDashed), (el) =>
-      el.child(
-        globalThis.window
-          .paint_path(paths.topSpecular, isHovered ? "#ffffff22" : "#ffffff0e")
-          .absolute()
-          .inset_0(),
-      ),
-    )
-    .when(Boolean(paths.bevelTR && accentCol && !isDashed), (el) =>
-      el.child(globalThis.window.paint_path(paths.bevelTR, accentCol).absolute().inset_0()),
-    )
-    .when(Boolean(paths.leftRail && leftRailCol && !isDashed), (el) =>
-      el.child(
-        div()
-          .absolute()
-          .inset_0()
-          .when(pulseRail, (r) =>
-            r.loop("opacity", { from: 0.48, to: 1.0, period: 1150, easing: "ease-in-out" }),
-          )
-          .child(globalThis.window.paint_path(paths.leftRail, leftRailCol).absolute().inset_0()),
-      ),
-    );
-}
-
-function renderTurnFuelGauge(turn, maxTurnsHint, accentCol, cellsCount = 5) {
-  const cells = buildPodTurnFuelCells(turn, maxTurnsHint, cellsCount);
-  return h_flex()
     .flex_none()
-    .items_center()
-    .gap(1.5)
-    .children(
-      cells.map((st) =>
-        div()
-          .w(3)
-          .h(6.5)
-          .bg(
-            st === "active"
-              ? accentCol
-              : st === "filled"
-                ? withAlpha(accentCol, "88")
-                : "#ffffff12",
-          )
-          .border_1()
-          .border_color(st === "empty" ? "#ffffff1a" : withAlpha(accentCol, "aa")),
-      ),
-    );
+    .px(4)
+    .py(1)
+    .bg(bgCol)
+    .border_1()
+    .border_color(withAlpha(col, "48"))
+    .font_family(monoFont())
+    .text_size(8)
+    .font_bold()
+    .line_height(1.1)
+    .text_color(col)
+    .child(String(label ?? ""));
 }
 
+/**
+ * Unified Floating Worker Optical Lens (replaces native tooltips & LOCK // strip).
+ */
+function renderWorkerOpticalLens({
+  deck,
+  w,
+  allWorkers,
+  mainTouched,
+  now,
+  t,
+  pal,
+}) {
+  const roleCol = resolveRoleColor(w.role, t, pal);
+  const roleShort = resolveRoleShortCode(w.role);
+  const isInproc = isInprocWorker(w);
+  const isOverlay = w.isolation === "overlay";
+  const isLive = Boolean(w.status === "working" || w.status === "blocked" || w.dagState === "queued" || w.dagState === "verifying");
+  const isBlocked = w.status === "blocked";
+  const isBlockedReport = w.reportStatus === "blocked";
+  const isSkipped = w.status === "skipped";
+  const isOk = !isLive && (w.status === "completed" || w.status === "done") && !isBlockedReport;
+
+  const modeTag = isInproc ? (isOverlay ? "INPROC · OVL" : "INPROC") : "PTY";
+  const statusLabel = isBlocked
+    ? "BLOCKED"
+    : w.dagState === "queued"
+      ? "QUEUED"
+      : w.dagState === "verifying"
+        ? "VERIFYING"
+        : isLive
+          ? "LIVE"
+          : isBlockedReport
+            ? "BLK RPT"
+            : isOk
+              ? "DONE"
+              : isSkipped
+                ? "SKIPPED"
+                : String(w.status || "FAILED").toUpperCase();
+
+  const statusCol = isBlocked || isBlockedReport
+    ? t.blocked
+    : isLive
+      ? t.working
+      : isOk
+        ? t.ansi2
+        : isSkipped
+          ? pal.steel
+          : t.ansi1;
+
+  const elapsedMs =
+    typeof w.durationMs === "number"
+      ? w.durationMs
+      : Math.max(0, now - (w.startedAt ?? now));
+  const durLabel =
+    w.status === "timeout"
+      ? "T/O"
+      : w.status === "aborted"
+        ? "ABT"
+        : isSkipped
+          ? "SKIP"
+          : formatDuration(elapsedMs);
+
+  const toolBadge = isLive ? formatPodToolBadge(w) : null;
+  const ctxPct =
+    typeof w.subContextPercent === "number" && Number.isFinite(w.subContextPercent)
+      ? Math.max(0, Math.min(100, w.subContextPercent))
+      : null;
+  const ctxCol = t[computeContextTone(ctxPct)] ?? contextBarColor(ctxPct, t);
+  const tps = w.cockpit?.tokPerSec ?? w.usage?.tokPerSec;
+  const costText = formatCost(w.subCost);
+  const touchedCount = w.subTouchedTotals?.files ?? w.modifiedFilesCount ?? 0;
+
+  const primaryDetail = isLive
+    ? toolBadge?.target
+      ? `${toolBadge.verb} ${toolBadge.target}`
+      : w.taskPreview || toolBadge?.verb || ""
+    : w.skipReason || w.error || w.taskPreview || "";
+
+  const secondaryDetail =
+    isLive && toolBadge?.target && w.taskPreview
+      ? clampText(w.taskPreview, 180)
+      : "";
+
+  const bodyItems = [];
+  if (primaryDetail) {
+    bodyItems.push(
+      div()
+        .w_full()
+        .min_w(0)
+        .text_size(9.5)
+        .line_height(1.3)
+        .text_color(isLive ? "#d8d6cf" : "#c4c1b8")
+        .child(clampText(primaryDetail, 220)),
+    );
+  }
+  if (secondaryDetail) {
+    bodyItems.push(
+      div()
+        .w_full()
+        .min_w(0)
+        .text_size(8.5)
+        .line_height(1.25)
+        .text_color("#7e8592")
+        .child(secondaryDetail),
+    );
+  }
+  if (w.writable) {
+    bodyItems.push(
+      div()
+        .font_family(monoFont())
+        .text_size(8)
+        .font_bold()
+        .text_color(t.ansi2)
+        .child("RW WORKSPACE"),
+    );
+  }
+
+  const metricPills = [];
+  if (ctxPct !== null) metricPills.push(renderMetricPill(`CTX ${Math.round(ctxPct)}%`, ctxCol));
+  if (typeof tps === "number" && tps > 0) metricPills.push(renderMetricPill(formatTokPerSec(tps), pal.cool));
+  if (costText) metricPills.push(renderMetricPill(costText, "#d4d0c7"));
+  if (touchedCount > 0) metricPills.push(renderMetricPill(`${touchedCount}F`, t.accent));
+  if (w.turn > 0) metricPills.push(renderMetricPill(`T${w.turn}`, "#9aa1ae"));
+
+  if (metricPills.length > 0) {
+    bodyItems.push(
+      h_flex()
+        .w_full()
+        .gap(3.5)
+        .flex_wrap()
+        .pt(2)
+        .children(metricPills),
+    );
+  }
+
+  const footerItems = [];
+  if (isLive) {
+    if (w.address && !isInproc) {
+      footerItems.push(
+        renderLensActionButton({
+          id: `deck-lens-focus-${workerPodKey(w)}`,
+          label: "FOCUS",
+          accentCol: pal.cool,
+          onClick: () => run("agent.focus", { terminal: w.address }),
+          t,
+          pal,
+        }),
+      );
+    }
+    footerItems.push(
+      renderLensActionButton({
+        id: `deck-lens-dossier-${workerPodKey(w)}`,
+        label: "DOSSIER",
+        accentCol: roleCol,
+        primary: true,
+        onClick: () => deck.openWorkerDossier(w, allWorkers, mainTouched),
+        t,
+        pal,
+      }),
+    );
+    const canAbortInproc = isInproc && typeof deck?.abortWorkerTurn === "function" && (w.terminalId || w.address);
+    const canKillPty = !isInproc && typeof deck?.killWorker === "function" && w.address;
+    if (canAbortInproc || canKillPty) {
+      footerItems.push(
+        renderLensActionButton({
+          id: `deck-lens-abort-${workerPodKey(w)}`,
+          label: "ABORT ◼",
+          danger: true,
+          onClick: (_e, cx) => {
+            if (canAbortInproc) {
+              deck.abortWorkerTurn(w, cx);
+            } else {
+              deck.killWorker(w.address, cx);
+            }
+          },
+          t,
+          pal,
+        }),
+      );
+    }
+  } else {
+    if (touchedCount > 0) {
+      footerItems.push(
+        renderLensActionButton({
+          id: `deck-lens-files-${workerPodKey(w)}`,
+          label: `FILES (${touchedCount})`,
+          accentCol: t.accent,
+          onClick: () => deck.openWorkerDossier(w, allWorkers, mainTouched),
+          t,
+          pal,
+        }),
+      );
+    }
+    footerItems.push(
+      renderLensActionButton({
+        id: `deck-lens-report-${workerPodKey(w)}`,
+        label: "OPEN REPORT",
+        accentCol: roleCol,
+        primary: true,
+        onClick: () => deck.openWorkerDossier(w, allWorkers, mainTouched),
+        t,
+        pal,
+      }),
+    );
+  }
+
+  return renderOpticalLensShell({
+    width: 310,
+    accentCol: isBlocked || isBlockedReport ? t.blocked : isLive ? t.working : roleCol,
+    eyebrow: `${roleShort} // ${modeTag}`,
+    title: rawWorkerCallsign(w),
+    badge: h_flex()
+      .flex_none()
+      .items_center()
+      .gap(4)
+      .child(
+        div()
+          .px(4)
+          .py(1)
+          .bg(withAlpha(statusCol, "20"))
+          .border_1()
+          .border_color(withAlpha(statusCol, "66"))
+          .font_family(monoFont())
+          .text_size(8)
+          .font_bold()
+          .line_height(1.1)
+          .text_color(statusCol)
+          .child(statusLabel),
+      )
+      .child(
+        div()
+          .font_family(monoFont())
+          .text_size(8.5)
+          .font_bold()
+          .text_color("#9ea4b0")
+          .child(durLabel),
+      ),
+    body: bodyItems,
+    footer: footerItems,
+    t,
+    pal,
+  });
+}
+
+/**
+ * Row 1: 48px Heavy Armored Weapon Bays (`Ordnance Pods`) with custom vector
+ * role emblems, mechanical sighting `+`, and recessed discrete ammo pip rail.
+ */
 function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
   if (!Array.isArray(configuredRoles) || configuredRoles.length === 0) return null;
   const validRoles = configuredRoles.filter((item) =>
     Boolean(typeof item === "string" ? item : item?.roleId || item?.id),
   );
   if (validRoles.length === 0) return null;
+
   const cols = computeRoleGridColumns(
     validRoles.length,
     Math.max(160, (deck.cockpitWidth ?? deck.panelWidth ?? 280) - 24),
@@ -210,29 +375,87 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
   }
   const roleStats = summarizeRoleWorkers(validRoles, workers);
 
-  const renderKey = (roleItem, colIdx) => {
-    const roleId =
-      typeof roleItem === "string" ? roleItem : roleItem?.roleId || roleItem?.id || "";
-    const rv = roleVisual(roleId);
+  const renderRoleKey = (roleItem) => {
+    const isObj = roleItem && typeof roleItem === "object";
+    const roleId = isObj ? roleItem.roleId || roleItem.id || "" : String(roleItem ?? "");
     const roleCol = resolveRoleColor(roleId, t, pal);
-    const callsign = String(rv.short || roleId).toUpperCase();
+    const callsign = resolveRoleShortCode(roleId);
     const stats = roleStats[roleId] ?? { live: 0, working: 0, blocked: 0, settled: 0, total: 0 };
     const isHovered = deck.hoveredRoleId === roleId;
     const hasLive = stats.live > 0;
     const isBlocked = stats.blocked > 0;
     const activeCol = isBlocked ? t.blocked : stats.working > 0 ? t.working : roleCol;
+    const isEngaged = hasLive || isHovered;
+    const pipFilled = Math.min(6, hasLive ? stats.live : stats.settled);
 
-    return h_flex()
+    const hintParts = [];
+    if (isObj && roleItem.model) hintParts.push(String(roleItem.model));
+    if (isObj && roleItem.writable) hintParts.push("RW");
+    if (isObj && roleItem.permission) hintParts.push(String(roleItem.permission));
+
+    const roleLens = renderOpticalLensShell({
+      width: 260,
+      accentCol: activeCol,
+      eyebrow: "ROLE // DISPATCH",
+      title: String(roleId).toUpperCase(),
+      badge: isBlocked
+        ? `!${stats.blocked} BLK`
+        : hasLive
+          ? `${stats.live} LIVE`
+          : "READY",
+      t,
+      pal,
+      body: [
+        h_flex()
+          .w_full()
+          .gap(4)
+          .flex_wrap()
+          .child(renderMetricPill(`LIVE ${stats.live}`, hasLive ? activeCol : "#767e8c"))
+          .child(renderMetricPill(`DONE ${stats.settled}`, stats.settled > 0 ? pal.cool : "#767e8c"))
+          .when(stats.blocked > 0, (el) =>
+            el.child(renderMetricPill(`BLK ${stats.blocked}`, t.blocked)),
+          ),
+        hintParts.length > 0
+          ? div()
+              .font_family(monoFont())
+              .text_size(8.5)
+              .text_color("#9ea4b0")
+              .child(hintParts.join(" · "))
+          : null,
+        isObj && roleItem.description
+          ? div()
+              .text_size(8.5)
+              .line_height(1.25)
+              .text_color("#7d8592")
+              .child(clampText(roleItem.description, 160))
+          : null,
+      ],
+      footer: renderLensActionButton({
+        id: `deck-role-lens-btn-${roleId}`,
+        label: "DISPATCH ▸",
+        accentCol: roleCol,
+        primary: true,
+        onClick: (_e, cx) => {
+          deck.openRoleDispatchModal(roleId, deck.targetId);
+          cx?.notify();
+        },
+        t,
+        pal,
+      }),
+    });
+
+    const pod = v_flex()
       .id(`deck-role-bay-${roleId}`)
+      .w_full()
+      .h(48)
       .relative()
-      .flex_1()
-      .min_w(0)
-      .h(20)
       .overflow_hidden()
       .cursor_pointer()
-      .when(colIdx > 0, (el) => el.border_l(1).border_color("#ffffff12"))
-      .when(hasLive, (el) => el.bg(withAlpha(activeCol, "14")))
-      .when(!hasLive && isHovered, (el) => el.bg("#ffffff0b"))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        deck.openRoleDispatchModal(roleId, deck.targetId);
+        cx.notify();
+      })
       .on_hover((hovered, cx) => {
         const prev = deck.hoveredRoleId;
         const next = hovered ? roleId : prev === roleId ? null : prev;
@@ -241,120 +464,180 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
           cx.notify();
         }
       })
-      .tooltip(
-        `Dispatch to ${roleId}${hasLive ? ` · ${stats.live} active` : stats.settled > 0 ? ` · ${stats.settled} ran` : ""}`,
-      )
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        deck.openRoleDispatchModal(roleId, deck.targetId);
-        cx.notify();
-      })
+      // Dual-chamfered 45° heavy armor shell
       .child(
-        div()
-          .id(`deck-role-rail-${roleId}`)
-          .absolute()
-          .top(0)
-          .left(0)
-          .right(0)
-          .h(1.5)
-          .bg(hasLive ? activeCol : isHovered ? withAlpha(roleCol, "aa") : withAlpha(roleCol, "32"))
-          .when(hasLive && mp.ambient, (d) =>
-            d.loop("opacity", {
-              from: 0.45,
+        renderOrdnancePodShell({
+          cutX: 11,
+          cutY: 20,
+          fillFrom: hasLive ? "#1d2232" : isHovered ? "#1a1f2d" : "#141822",
+          fillTo: hasLive ? "#0e121c" : isHovered ? "#0c0f17" : "#0a0d13",
+          borderCol: isHovered ? withAlpha(roleCol, "88") : "#ffffff1c",
+          accentCol: activeCol,
+          active: isEngaged,
+          canPaint,
+        }),
+      )
+      // Subtle pulsing top live bar inside chamfered top armor cap
+      .when(hasLive && mp.ambient, (el) =>
+        el.child(
+          div()
+            .id(`deck-role-rail-${roleId}`)
+            .absolute()
+            .top(0)
+            .left("11%")
+            .right(1)
+            .h(2)
+            .bg(activeCol)
+            .loop("opacity", {
+              from: 0.4,
               to: 1.0,
               period: isBlocked ? 700 : 1200,
               easing: "ease-in-out",
             }),
-          ),
+        ),
       )
+      // Top-right crisp mechanical sighting `+` trigger mark
+      .child(
+        div()
+          .absolute()
+          .top(3)
+          .right(5)
+          .font_family(monoFont())
+          .text_size(9.5)
+          .font_bold()
+          .line_height(1)
+          .text_color(isHovered ? roleCol : hasLive ? activeCol : "#8f97a6")
+          .child("+"),
+      )
+      // Upper Armored Chamber: custom vector emblem + mecha callsign + live/blocked plate
       .child(
         h_flex()
           .relative()
           .flex_1()
-          .min_w(0)
-          .px(5.5)
-          .gap(3.5)
+          .min_h(0)
+          .w_full()
+          .pl(7)
+          .pr(12)
+          .pt(5)
+          .pb(2)
+          .gap(5)
           .items_center()
           .child(
-            div()
-              .flex_none()
-              .font_family(monoFont())
-              .text_size(8)
-              .font_bold()
-              .text_color(hasLive ? activeCol : isHovered ? roleCol : "#6d7482")
-              .child(rv.glyph || "◈"),
+            renderRoleEmblemVector({
+              roleId,
+              color: activeCol,
+              size: 20,
+              active: isEngaged,
+              canPaint,
+            }),
           )
           .child(
-            div()
-              .flex_1()
+            h_flex()
               .min_w(0)
-              .font_family(monoFont())
-              .text_size(8)
-              .font_bold()
-              .text_color(isHovered || hasLive ? pal.ink : "#9ea4b0")
-              .truncate()
-              .child(callsign),
-          )
-          .child(
-            isBlocked
-              ? renderInvertedPlate({
-                  label: `!${stats.blocked}`,
-                  bg: t.blocked,
-                  fg: pal.inkOnPlate,
-                  size: 7.5,
-                  px: 3.5,
-                  py: 0.5,
-                })
-              : hasLive
-                ? renderInvertedPlate({
-                    label: String(stats.live),
-                    bg: activeCol,
-                    fg: pal.inkOnPlate,
-                    size: 7.5,
-                    px: 3.5,
-                    py: 0.5,
-                  })
-                : stats.settled > 0
-                  ? div()
-                      .flex_none()
-                      .font_family(monoFont())
-                      .text_size(7.5)
-                      .font_semibold()
-                      .text_color(isHovered ? roleCol : "#5c6370")
-                      .child(String(stats.settled))
-                  : div()
-                      .flex_none()
-                      .font_family(monoFont())
-                      .text_size(8)
-                      .font_bold()
-                      .text_color(isHovered ? roleCol : "#4f5662")
-                      .child("+"),
+              .flex_1()
+              .items_center()
+              .gap(3.5)
+              .child(
+                div()
+                  .min_w(0)
+                  .truncate()
+                  .font_family(monoFont())
+                  .text_size(10)
+                  .font_bold()
+                  .line_height(1)
+                  .text_color(isEngaged ? "#eceae4" : "#c2c6ce")
+                  .child(callsign),
+              )
+              .when(isBlocked, (el) =>
+                el.child(
+                  div()
+                    .flex_none()
+                    .child(
+                      renderInvertedPlate({
+                        label: `!${stats.blocked}`,
+                        bg: t.blocked,
+                        fg: pal.inkOnPlate,
+                        size: 7.5,
+                        px: 3.5,
+                        py: 0.5,
+                      }),
+                    ),
+                ),
+              )
+              .when(!isBlocked && hasLive, (el) =>
+                el.child(
+                  div()
+                    .flex_none()
+                    .child(
+                      renderInvertedPlate({
+                        label: String(stats.live),
+                        bg: activeCol,
+                        fg: pal.inkOnPlate,
+                        size: 7.5,
+                        px: 3.5,
+                        py: 0.5,
+                      }),
+                    ),
+                ),
+              ),
           ),
+      )
+      // Lower Recessed Ammo Rail: 6 discrete sortie/ammo charge pips
+      .child(
+        h_flex()
+          .relative()
+          .flex_none()
+          .h(10)
+          .w_full()
+          .pl(10)
+          .pr(9)
+          .items_center()
+          .child(
+            renderDiscretePipBar({
+              filled: pipFilled,
+              total: 6,
+              activeCol: hasLive ? activeCol : withAlpha(roleCol, "bb"),
+              emptyCol: "#ffffff12",
+              height: 3.5,
+              gap: 2,
+            }),
+          ),
+      );
+
+    return div()
+      .flex_1()
+      .min_w(0)
+      .child(
+        wrapHoverLens({
+          id: `deck-role-lens-${roleId}`,
+          anchor: "top_left",
+          trigger: pod,
+          content: roleLens,
+        }),
       );
   };
 
   return v_flex()
-    .relative()
     .w_full()
-    .flex_none()
-    .bg("#05060ae6")
-    .border_b(1)
-    .border_color("#ffffff10")
+    .gap(3)
     .children(
-      rows.map((rowItems, rowIdx) => {
+      rows.map((rowItems) => {
         const padCount = validRoles.length > cols ? Math.max(0, cols - rowItems.length) : 0;
         const row = h_flex()
           .w_full()
-          .when(rowIdx > 0, (r) => r.border_t(1).border_color("#ffffff0e"))
-          .children(rowItems.map((item, colIdx) => renderKey(item, colIdx)));
+          .gap(3)
+          .children(rowItems.map((item) => renderRoleKey(item)));
         for (let p = 0; p < padCount; p++) {
-          row.child(div().flex_1().border_l(1).border_color("#ffffff0e"));
+          row.child(div().flex_1().min_w(0));
         }
         return row;
       }),
     );
 }
 
+/**
+ * Dark Cockpit alert strip — rendered ONLY when `blockedWorkers.length > 0`.
+ */
 function renderBlockedInterceptStrip(deck, blockedWorkers, now, t, mp) {
   if (!Array.isArray(blockedWorkers) || blockedWorkers.length === 0) return null;
   const w = blockedWorkers[0];
@@ -370,21 +653,21 @@ function renderBlockedInterceptStrip(deck, blockedWorkers, now, t, mp) {
   const label = askSummary
     ? `ASK // ${rv.short.toUpperCase()}: ${askSummary}`
     : blockedWorkers.length > 1
-      ? `ALERT // ${blockedWorkers.length} UNITS BLOCKED (${rv.short.toUpperCase()})`
-      : `ALERT // ${rv.short.toUpperCase()} [${w.title || w.termName}] BLOCKED`;
+      ? `${blockedWorkers.length} BLOCKED · ${rv.short.toUpperCase()}`
+      : `${rv.short.toUpperCase()} [${w.title || w.termName}] BLOCKED`;
 
   return h_flex()
     .id(`deck-blocked-banner-${w.address || w.id}`)
     .relative()
     .w_full()
     .flex_none()
-    .h(22)
-    .px(7)
+    .h(20)
+    .px(6)
     .gap(5)
     .items_center()
     .overflow_hidden()
-    .bg(withAlpha(t.blocked, "22"))
-    .border_b(1)
+    .bg(withAlpha(t.blocked, "24"))
+    .border_1()
     .border_color(withAlpha(t.blocked, "88"))
     .cursor_pointer()
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -400,6 +683,7 @@ function renderBlockedInterceptStrip(deck, blockedWorkers, now, t, mp) {
       div()
         .relative()
         .size(4.5)
+        .rounded_full()
         .flex_none()
         .bg(t.blocked)
         .when(mp.ambient, (d) =>
@@ -423,49 +707,43 @@ function renderBlockedInterceptStrip(deck, blockedWorkers, now, t, mp) {
         .relative()
         .flex_none()
         .font_family(monoFont())
-        .text_size(8)
+        .text_size(7.5)
         .font_bold()
         .text_color(t.blocked)
         .child(formatDuration(elapsedMs)),
     );
 }
 
-function renderLiveArmorPod({
+/**
+ * Compact 26px Raised Live Armor Keycap for active workers.
+ */
+function renderLiveArmorKeycap({
   deck,
   w,
   displayCallsign,
-  cols,
   allWorkers,
   mainTouched,
   now,
   t,
   pal,
   mp,
-  canPaint,
 }) {
   const key = workerPodKey(w);
   const roleCol = resolveRoleColor(w.role, t, pal);
   const roleShort = resolveRoleShortCode(w.role);
   const isBlocked = w.status === "blocked";
-  const isInproc = isInprocWorker(w);
-  const isOverlay = w.isolation === "overlay";
   const isQueued = w.dagState === "queued";
   const isVerifying = w.dagState === "verifying";
-  const isHovered = deck.hoveredPodKey === key;
-  const confirmingKill = deck.confirmKillAddr === w.address;
 
   const elapsedMs =
     typeof w.durationMs === "number"
       ? w.durationMs
       : Math.max(0, now - (w.startedAt ?? now));
-
   const ctxPct =
     typeof w.subContextPercent === "number" && Number.isFinite(w.subContextPercent)
       ? Math.max(0, Math.min(100, w.subContextPercent))
       : null;
   const ctxCol = t[computeContextTone(ctxPct)] ?? contextBarColor(ctxPct, t);
-  const touchedCount = w.subTouchedTotals?.files ?? w.modifiedFilesCount ?? 0;
-
   const toolBadge = formatPodToolBadge(w);
   const toolCol = resolveToolToneColor(toolBadge.tone, t, pal);
   const podAccent = isBlocked
@@ -475,27 +753,7 @@ function renderLiveArmorPod({
       : isQueued
         ? pal.steel
         : roleCol;
-
-  const isCompact3 = cols >= 3;
-  const isHero1 = cols === 1;
-  const podH = isCompact3 ? 42 : isHero1 ? 56 : 51;
-  const cutX = isCompact3 ? 8.5 : isHero1 ? 3.2 : 6.2;
-  const cutY = isCompact3 ? 21 : 18;
-
-  const modeGlyph = isInproc
-    ? isOverlay
-      ? "⚡OVL"
-      : "⚡"
-    : w.address
-      ? String(w.address).split("/").pop().slice(0, 6)
-      : "PTY";
-  const modeCol = isInproc ? (isOverlay ? t.accent : pal.cool) : "#7f8794";
-
-  const statusText = isQueued
-    ? "QUEUE"
-    : isVerifying
-      ? "VRFY"
-      : formatDuration(elapsedMs);
+  const statusText = isQueued ? "QUE" : isVerifying ? "VFY" : formatDuration(elapsedMs);
   const statusCol = isBlocked
     ? t.blocked
     : isVerifying
@@ -504,407 +762,142 @@ function renderLiveArmorPod({
         ? pal.steel
         : t.working;
 
-  const depLabel =
-    isQueued && Array.isArray(w.dependsOn) && w.dependsOn.length > 0
-      ? `← ${w.dependsOn.slice(0, 2).join(",")}`
-      : null;
+  const lens = renderWorkerOpticalLens({
+    deck,
+    w,
+    allWorkers,
+    mainTouched,
+    now,
+    t,
+    pal,
+  });
 
-  const ptyMicroBtn = (id, label, tip, danger, onClick) =>
-    div()
-      .id(id)
-      .h(13)
-      .px(3.5)
-      .bg(danger ? withAlpha(t.ansi1, "28") : "#0b0d12ee")
-      .border_1()
-      .border_color(danger ? withAlpha(t.ansi1, "99") : "#ffffff28")
-      .font_family(monoFont())
-      .text_size(7.5)
-      .font_bold()
-      .text_color(danger ? t.ansi1 : pal.ink)
-      .flex()
-      .items_center()
-      .cursor_pointer()
-      .tooltip(tip)
-      .hover((s) =>
-        s
-          .border_color(danger ? t.ansi1 : t.accent)
-          .bg(danger ? withAlpha(t.ansi1, "40") : withAlpha(t.accent, "28")),
-      )
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        onClick(cx);
-      })
-      .child(label);
-
-  const showPtyHoverActions = Boolean(isHovered && w.isLive && w.address && !isInproc);
-
-  const tooltipLines = [
-    rawWorkerCallsign(w),
-    `${String(w.role || "worker").toUpperCase()} · ${isInproc ? (isOverlay ? "INPROC·OVERLAY" : "INPROC") : w.address || "PTY"}${w.writable ? " · RW" : ""}`,
-    w.turn > 0 ? `Turn ${w.turn}${w.maxTurnsHint ? `/${w.maxTurnsHint}` : ""}` : null,
-    toolBadge.target ? `${toolBadge.verb} ${toolBadge.target}` : toolBadge.verb,
-    ctxPct !== null ? `Context ${Math.round(ctxPct)}%` : null,
-    w.taskPreview || null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-
-  return v_flex()
+  const pod = h_flex()
     .id(`deck-worker-${key}`)
     .relative()
-    .flex_1()
-    .min_w(0)
-    .h(podH)
+    .w_full()
+    .h(26)
+    .pl(6.5)
+    .pr(5)
+    .gap(4)
+    .items_center()
     .overflow_hidden()
+    .bg(isBlocked ? withAlpha(t.blocked, "18") : isQueued ? "#0c0f15" : MONOLITH_SURFACE.keycapBg)
+    .border_l(1)
+    .border_r(1)
+    .border_color(isBlocked ? withAlpha(t.blocked, "88") : MONOLITH_SURFACE.keycapBorder)
     .cursor_pointer()
-    .tooltip(tooltipLines)
-    .on_hover((hovered, cx) => {
-      const prev = deck.hoveredPodKey;
-      const next = hovered ? key : prev === key ? null : prev;
-      if (next !== prev) {
-        deck.hoveredPodKey = next;
-        cx.notify();
-      }
-    })
+    .hover((h) => h.bg(MONOLITH_SURFACE.keycapBgHover).border_color(withAlpha(podAccent, "aa")))
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click(() => deck.openWorkerDossier(w, allWorkers, mainTouched))
-    .child(
-      renderArmorPodShell({
-        cutX,
-        cutY,
-        borderCol: isHovered
-          ? withAlpha(podAccent, "cc")
-          : isQueued
-            ? "#ffffff20"
-            : withAlpha(podAccent, isBlocked ? "aa" : "58"),
-        accentCol: isHovered ? podAccent : withAlpha(podAccent, "99"),
-        leftRailCol: podAccent,
-        fillFrom: isHovered ? "#131720f2" : isQueued ? "#08090de0" : "#0c0f15ec",
-        fillTo: isHovered ? "#090b10f6" : "#06070bf2",
-        isHovered,
-        isDashed: isQueued,
-        isBlocked,
-        pulseRail: !isQueued && mp.ambient,
-        canPaint,
-      }),
-    )
-    // Hover corner sight pip at top-left
-    .when(isHovered, (el) =>
-      el.child(
-        div()
-          .absolute()
-          .top(0)
-          .left(0)
-          .size(4)
-          .border_t(1.2)
-          .border_l(1.2)
-          .border_color(podAccent),
-      ),
-    )
-    // Pod body
-    .child(
-      v_flex()
-        .relative()
-        .flex_1()
-        .min_w(0)
-        .pl(6.5)
-        .pr(isCompact3 ? 5 : 6.5)
-        .pt(isCompact3 ? 3.5 : 4)
-        .pb(3)
-        .justify_between()
-        // Row 1: Role + Mode + Turn + Elapsed
-        .child(
-          h_flex()
-            .w_full()
-            .min_w(0)
-            .gap(3)
-            .items_center()
-            .child(
-              isQueued
-                ? div()
-                    .flex_none()
-                    .font_family(monoFont())
-                    .text_size(7)
-                    .font_bold()
-                    .text_color(pal.steel)
-                    .child("◇")
-                : div()
-                    .size(3.5)
-                    .flex_none()
-                    .bg(statusCol)
-                    .when(mp.ambient, (d) =>
-                      d.loop("opacity", {
-                        from: 0.3,
-                        to: 1.0,
-                        period: isBlocked ? 650 : 1050,
-                        easing: "ease-in-out",
-                      }),
-                    ),
-            )
-            .child(
-              div()
-                .flex_none()
-                .font_family(monoFont())
-                .text_size(7)
-                .font_bold()
-                .text_color(roleCol)
-                .child(roleShort),
-            )
-            .when(!isCompact3, (r) =>
-              r.child(
-                div()
-                  .flex_none()
-                  .font_family(monoFont())
-                  .text_size(6.5)
-                  .font_bold()
-                  .text_color(modeCol)
-                  .child(modeGlyph),
-              ),
-            )
-            .when(w.writable && !isCompact3, (r) =>
-              r.child(
-                div()
-                  .flex_none()
-                  .size(3)
-                  .bg(t.ansi2)
-                  .tooltip("Writable (RW)"),
-              ),
-            )
-            .child(div().flex_1())
-            .when(w.turn > 0 && !isCompact3, (r) =>
-              r.child(
-                div()
-                  .flex_none()
-                  .font_family(monoFont())
-                  .text_size(7)
-                  .font_semibold()
-                  .text_color("#7d8592")
-                  .child(`T${w.turn}`),
-              ),
-            )
-            .child(
-              div()
-                .flex_none()
-                .font_family(monoFont())
-                .text_size(7.5)
-                .font_bold()
-                .text_color(statusCol)
-                .child(statusText),
-            ),
-        )
-        // Row 2: Stripped unique callsign (+ inline snippet for hero 1-col pod)
-        .child(
-          h_flex()
-            .w_full()
-            .min_w(0)
-            .gap(5)
-            .items_center()
-            .child(
-              div()
-                .when(isHero1, (d) => d.flex_none(), (d) => d.flex_1())
-                .min_w(0)
-                .font_family(monoFont())
-                .text_size(isCompact3 ? 8.5 : 9.5)
-                .font_bold()
-                .text_color(isQueued ? "#8b929e" : pal.ink)
-                .truncate()
-                .child(displayCallsign.toUpperCase()),
-            )
-            .when(isHero1 && Boolean(w.taskPreview), (r) =>
-              r.child(
-                div()
-                  .flex_1()
-                  .min_w(0)
-                  .text_size(8.5)
-                  .text_color("#7d8592")
-                  .truncate()
-                  .child(w.taskPreview),
-              ),
-            ),
-        )
-        // Row 3: Active Tool Verb / Deps + Turn Fuel Cells (or PTY Hover Actions)
-        .child(
-          h_flex()
-            .w_full()
-            .min_w(0)
-            .gap(3.5)
-            .items_center()
-            .when(showPtyHoverActions, (r) =>
-              r
-                .child(
-                  ptyMicroBtn(`dw-f-${key}`, "◎", "Focus pane", false, () =>
-                    run("agent.focus", { terminal: w.address }),
-                  ),
-                )
-                .child(
-                  ptyMicroBtn(`dw-p-${key}`, "◫", "Peek pane", false, () =>
-                    run("terminal.peek", { terminal: w.address }),
-                  ),
-                )
-                .child(
-                  ptyMicroBtn(
-                    `dw-k-${key}`,
-                    confirmingKill ? "KILL?" : "×",
-                    confirmingKill ? "Confirm kill" : "Kill worker pane",
-                    confirmingKill,
-                    (cx) => deck.killWorker(w.address, cx),
-                  ),
-                )
-                .child(div().flex_1()),
-            )
-            .when(!showPtyHoverActions, (r) =>
-              r
-                .child(
-                  h_flex()
-                    .flex_1()
-                    .min_w(0)
-                    .gap(2.5)
-                    .items_center()
-                    .child(
-                      div()
-                        .flex_none()
-                        .font_family(monoFont())
-                        .text_size(7)
-                        .font_bold()
-                        .text_color(depLabel ? pal.steel : toolCol)
-                        .child(depLabel ? depLabel : `▸ ${toolBadge.verb}`),
-                    )
-                    .when(isHero1 && Boolean(toolBadge.target), (sub) =>
-                      sub.child(
-                        div()
-                          .flex_1()
-                          .min_w(0)
-                          .font_family(monoFont())
-                          .text_size(7.5)
-                          .text_color("#8b929e")
-                          .truncate()
-                          .child(toolBadge.target),
-                      ),
-                    )
-                    .when(touchedCount > 0 && !isCompact3, (sub) =>
-                      sub.child(
-                        div()
-                          .flex_none()
-                          .px(2.5)
-                          .bg(withAlpha(t.accent, "22"))
-                          .font_family(monoFont())
-                          .text_size(6.5)
-                          .font_bold()
-                          .text_color(t.accent)
-                          .child(`${touchedCount}F`),
-                      ),
-                    ),
-                )
-                .when(!isCompact3 && !isQueued, (sub) =>
-                  sub.child(
-                    renderTurnFuelGauge(
-                      w.turn,
-                      w.maxTurnsHint,
-                      isVerifying ? (t.ansi3 ?? t.working) : toolCol,
-                      isHero1 ? 6 : 5,
-                    ),
-                  ),
-                )
-                .when(isCompact3 && w.turn > 0, (sub) =>
-                  sub.child(
-                    div()
-                      .flex_none()
-                      .font_family(monoFont())
-                      .text_size(6.5)
-                      .text_color("#7d8592")
-                      .child(`T${w.turn}`),
-                  ),
-                ),
-            ),
-        ),
-    )
-    // Bottom 2px flush Context% energy bar (or subtle energy rail)
+    // 1px top specular bevel & bottom shadow edge
+    .child(div().absolute().top(0).left(0).right(0).h(1).bg(MONOLITH_SURFACE.keycapTopEdge))
+    .child(div().absolute().bottom(0).left(0).right(0).h(1).bg(MONOLITH_SURFACE.keycapBotEdge))
+    // Left 3px pulsing role/status blade
     .child(
       div()
-        .relative()
-        .w_full()
-        .h(2)
-        .bg("#040507dd")
-        .when(ctxPct !== null && ctxPct > 0, (bar) =>
-          bar.child(
-            div()
-              .id(`deck-worker-ctx-${key}`)
-              .h_full()
-              .w(`${Math.max(4, Math.min(100, ctxPct)).toFixed(1)}%`)
-              .bg(ctxCol),
-          ),
-        )
-        .when((ctxPct === null || ctxPct <= 0) && !isQueued, (bar) =>
-          bar.child(
-            div()
-              .h_full()
-              .w(isVerifying ? "100%" : "28%")
-              .bg(withAlpha(podAccent, "44")),
-          ),
+        .absolute()
+        .left(0)
+        .top(0)
+        .bottom(0)
+        .w(3)
+        .bg(podAccent)
+        .when(!isQueued && mp.ambient, (b) =>
+          b.loop("opacity", {
+            from: 0.42,
+            to: 1.0,
+            period: isBlocked ? 680 : 1150,
+            easing: "ease-in-out",
+          }),
         ),
-    );
-}
-
-function renderEmptyBaySlot(deck, configuredRoles, cols, t, pal, canPaint) {
-  const defaultRoleItem = Array.isArray(configuredRoles) && configuredRoles.length > 0 ? configuredRoles[0] : null;
-  const defaultRoleId =
-    typeof defaultRoleItem === "string"
-      ? defaultRoleItem
-      : defaultRoleItem?.roleId || defaultRoleItem?.id || "scout";
-  const isCompact3 = cols >= 3;
-  const podH = isCompact3 ? 42 : 51;
-  const cutX = isCompact3 ? 8.5 : 6.2;
-  const cutY = isCompact3 ? 21 : 18;
-
-  return v_flex()
-    .id("deck-harness-empty-bay")
-    .relative()
-    .flex_1()
-    .min_w(0)
-    .h(podH)
-    .items_center()
-    .justify_center()
-    .gap(2)
-    .overflow_hidden()
-    .cursor_pointer()
-    .tooltip(`Quick dispatch to ${defaultRoleId}`)
-    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-    .on_click((_e, cx) => {
-      deck.openRoleDispatchModal(defaultRoleId, deck.targetId);
-      cx.notify();
-    })
-    .child(
-      renderArmorPodShell({
-        cutX,
-        cutY,
-        borderCol: "#ffffff18",
-        accentCol: null,
-        leftRailCol: null,
-        fillFrom: "#05060a99",
-        fillTo: "#040508b0",
-        isDashed: true,
-        canPaint,
-      }),
     )
+    // Role short code
     .child(
       div()
-        .relative()
+        .flex_none()
         .font_family(monoFont())
         .text_size(7.5)
         .font_bold()
-        .text_color("#535a66")
-        .child("+ DISPATCH"),
+        .text_color(roleCol)
+        .child(roleShort),
     )
-    .when(!isCompact3, (el) =>
-      el.child(
-        div()
-          .relative()
-          .font_family(monoFont())
-          .text_size(6.5)
-          .text_color("#3c424c")
-          .child("EMPTY BAY"),
-      ),
+    // Concise stripped callsign
+    .child(
+      div()
+        .flex_1()
+        .min_w(0)
+        .font_family(monoFont())
+        .text_size(8.5)
+        .font_bold()
+        .text_color(isQueued ? "#8b929e" : pal.ink)
+        .truncate()
+        .child(displayCallsign.toUpperCase()),
+    )
+    // Live tool verb badge
+    .child(
+      div()
+        .flex_none()
+        .px(3)
+        .py(0.5)
+        .bg(withAlpha(toolCol, "1a"))
+        .font_family(monoFont())
+        .text_size(6.5)
+        .font_bold()
+        .text_color(toolCol)
+        .child(isQueued ? "WAIT" : toolBadge.verb),
+    )
+    // Elapsed time
+    .child(
+      div()
+        .flex_none()
+        .font_family(monoFont())
+        .text_size(7.5)
+        .font_bold()
+        .text_color(statusCol)
+        .child(statusText),
+    )
+    // Animated 2px bottom progress / context pulse rail
+    .child(
+      div()
+        .absolute()
+        .left(3)
+        .right(0)
+        .bottom(0)
+        .h(2)
+        .bg("#050608e0")
+        .child(
+          div()
+            .id(`deck-worker-ctx-${key}`)
+            .h_full()
+            .w(
+              ctxPct !== null && ctxPct > 0
+                ? `${Math.max(8, Math.min(100, ctxPct)).toFixed(1)}%`
+                : isVerifying
+                  ? "100%"
+                  : "40%",
+            )
+            .bg(ctxPct !== null && ctxPct > 0 ? ctxCol : withAlpha(podAccent, "88"))
+            .when(!isQueued && mp.ambient, (bar) =>
+              bar.loop("opacity", {
+                from: 0.45,
+                to: 1.0,
+                period: isBlocked ? 700 : 1350,
+                easing: "ease-in-out",
+              }),
+            ),
+        ),
+    );
+
+  return div()
+    .flex_1()
+    .min_w(0)
+    .child(
+      wrapHoverLens({
+        id: `deck-live-lens-${key}`,
+        anchor: "top_left",
+        trigger: pod,
+        content: lens,
+      }),
     );
 }
 
@@ -913,15 +906,12 @@ function renderPodGridRows({
   stageWorkers,
   callsignMap,
   cols,
-  configuredRoles,
   allWorkers,
   mainTouched,
   now,
   t,
   pal,
   mp,
-  canPaint,
-  showEmptySlot = true,
 }) {
   const rows = [];
   for (let i = 0; i < stageWorkers.length; i += cols) {
@@ -930,47 +920,171 @@ function renderPodGridRows({
 
   return v_flex()
     .w_full()
-    .gap(cols >= 3 ? 3 : 4)
+    .gap(3)
     .children(
-      rows.map((rowItems, rowIdx) => {
-        const isLastRow = rowIdx === rows.length - 1;
+      rows.map((rowItems) => {
         const missing = cols > 1 ? Math.max(0, cols - rowItems.length) : 0;
         const row = h_flex()
           .w_full()
-          .gap(cols >= 3 ? 3 : 4)
+          .gap(3)
           .children(
             rowItems.map((w) =>
-              renderLiveArmorPod({
+              renderLiveArmorKeycap({
                 deck,
                 w,
                 displayCallsign: callsignMap.get(workerPodKey(w)) || rawWorkerCallsign(w),
-                cols,
                 allWorkers,
                 mainTouched,
                 now,
                 t,
                 pal,
                 mp,
-                canPaint,
               }),
             ),
           );
-        if (missing > 0) {
-          if (isLastRow && showEmptySlot && missing === 1) {
-            row.child(renderEmptyBaySlot(deck, configuredRoles, cols, t, pal, canPaint));
-          } else {
-            for (let p = 0; p < missing; p++) {
-              row.child(div().flex_1().min_w(0));
-            }
-          }
+        for (let p = 0; p < missing; p++) {
+          row.child(div().flex_1().min_w(0));
         }
         return row;
       }),
     );
 }
 
-function renderBatchMetaStrip(deck, workers, t, pal, mp) {
-  // Find latest inproc worker carrying changelist / bundle / conflicts / verifySummary
+/**
+ * Row 2: Tactile 14px Unit Magazine Block (`▮▮▮▯▮▮▮▮✕▮`) wrapped in HoverCard Optical Lens.
+ */
+function renderMagazineBlock({
+  deck,
+  w,
+  maxDurMs,
+  allWorkers,
+  mainTouched,
+  now,
+  t,
+  pal,
+}) {
+  const key = workerPodKey(w);
+  const roleCol = resolveRoleColor(w.role, t, pal);
+  const isBlockedReport = w.reportStatus === "blocked";
+  const isSkipped = w.status === "skipped";
+  const isOk = (w.status === "completed" || w.status === "done") && !isBlockedReport;
+  const isFailed = !isOk && !isSkipped && !isBlockedReport;
+
+  const durMs = typeof w.durationMs === "number" && w.durationMs > 0 ? w.durationMs : 0;
+  const durRatio = maxDurMs > 0 ? Math.max(0.18, Math.min(1, durMs / maxDurMs)) : 0.45;
+
+  const bodyBg = isBlockedReport
+    ? withAlpha(t.blocked, "38")
+    : isFailed
+      ? withAlpha(t.ansi1, "44")
+      : isSkipped
+        ? "#07090d"
+        : "#111c1a";
+  const hoverBorder = isBlockedReport
+    ? t.blocked
+    : isFailed
+      ? t.ansi1
+      : isSkipped
+        ? pal.steel
+        : t.ansi2;
+  const borderCol = isBlockedReport
+    ? withAlpha(t.blocked, "88")
+    : isFailed
+      ? withAlpha(t.ansi1, "99")
+      : isSkipped
+        ? "#ffffff22"
+        : "#ffffff18";
+
+  const lens = renderWorkerOpticalLens({
+    deck,
+    w,
+    allWorkers,
+    mainTouched,
+    now,
+    t,
+    pal,
+  });
+
+  const block = div()
+    .id(`deck-settled-${key}`)
+    .relative()
+    .w(15)
+    .h(14)
+    .flex_none()
+    .overflow_hidden()
+    .bg(bodyBg)
+    .border_1()
+    .border_color(borderCol)
+    .cursor_pointer()
+    .flex()
+    .items_center()
+    .justify_center()
+    .hover((h) => h.border_color(hoverBorder).bg(isFailed ? withAlpha(t.ansi1, "66") : isBlockedReport ? withAlpha(t.blocked, "55") : "#192925"))
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click(() => deck.openWorkerDossier(w, allWorkers, mainTouched))
+    // Top 2px role-color rail
+    .child(div().absolute().top(0).left(0).right(0).h(2).bg(isSkipped ? withAlpha(roleCol, "55") : roleCol))
+    // Subtle 1px specular sheen & bottom shadow edge
+    .when(!isSkipped, (el) =>
+      el
+        .child(div().absolute().top(2).left(0).right(0).h(1).bg("#ffffff14"))
+        .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#000000cc")),
+    )
+    // Outcome visual signifier inside cartridge
+    .when(isOk, (el) =>
+      el.child(
+        div()
+          .absolute()
+          .left(2)
+          .bottom(2)
+          .h(2)
+          .w(`${Math.round(durRatio * 74)}%`)
+          .bg(withAlpha(t.ansi2, "cc")),
+      ),
+    )
+    .when(isFailed, (el) =>
+      el.child(
+        div()
+          .mt(1.5)
+          .font_family(monoFont())
+          .text_size(8)
+          .font_bold()
+          .line_height(1)
+          .text_color(t.ansi1)
+          .child("✕"),
+      ),
+    )
+    .when(isBlockedReport, (el) =>
+      el.child(
+        div()
+          .mt(1.5)
+          .font_family(monoFont())
+          .text_size(8)
+          .font_bold()
+          .line_height(1)
+          .text_color(t.blocked)
+          .child("!"),
+      ),
+    )
+    .when(isSkipped, (el) =>
+      el.child(
+        div()
+          .mt(1)
+          .w(6)
+          .h(1)
+          .bg("#4f5662"),
+      ),
+    );
+
+  return wrapHoverLens({
+    id: `deck-mag-lens-${key}`,
+    anchor: "top_left",
+    trigger: block,
+    content: lens,
+  });
+}
+
+function renderBatchMetaStrip(deck, workers, t, pal) {
   let changelist = null;
   let pendingBundle = null;
   let conflictCount = 0;
@@ -1001,36 +1115,23 @@ function renderBatchMetaStrip(deck, workers, t, pal, mp) {
   return h_flex()
     .relative()
     .w_full()
-    .px(7)
-    .py(3.5)
-    .gap(5)
+    .px(5)
+    .py(3)
+    .gap(4)
     .items_center()
     .flex_wrap()
     .bg(hasAlert ? withAlpha(t.blocked, "14") : "#06080de8")
     .border_t(1)
     .border_color(withAlpha(stripCol, "44"))
     .when(Boolean(changelist), (el) =>
-      el.child(
-        div()
-          .flex_none()
-          .px(4)
-          .py(0.5)
-          .bg(withAlpha(pal.cool, "1c"))
-          .border_1()
-          .border_color(withAlpha(pal.cool, "66"))
-          .font_family(monoFont())
-          .text_size(7.5)
-          .font_bold()
-          .text_color(pal.cool)
-          .child(`⬡ P4 CL#${changelist}`),
-      ),
+      el.child(renderMetricPill(`⬡ CL#${changelist}`, pal.cool)),
     )
     .when(totalModFiles > 0, (el) =>
       el.child(
         div()
           .flex_none()
           .font_family(monoFont())
-          .text_size(7.5)
+          .text_size(7)
           .font_semibold()
           .text_color("#98a0ad")
           .child(`${totalModFiles}F OVL`),
@@ -1039,289 +1140,34 @@ function renderBatchMetaStrip(deck, workers, t, pal, mp) {
     .when(Boolean(verifySummary), (el) => {
       const ok = verifySummary.passed;
       const rep = verifySummary.repairTurnsUsed > 0 ? ` · R${verifySummary.repairTurnsUsed}` : "";
-      const col = ok ? t.ansi2 : t.blocked;
-      return el.child(
-        div()
-          .flex_none()
-          .px(4)
-          .py(0.5)
-          .bg(withAlpha(col, "1c"))
-          .border_1()
-          .border_color(withAlpha(col, "66"))
-          .font_family(monoFont())
-          .text_size(7.5)
-          .font_bold()
-          .text_color(col)
-          .tooltip(
-            ok
-              ? `Post-merge verify passed${rep}`
-              : `Verify failed: ${verifySummary.failedCommand || "check dossier"}`,
-          )
-          .child(ok ? `✓ VERIFIED${rep}` : `✕ VERIFY FAIL${rep}`),
-      );
+      return el.child(renderMetricPill(ok ? `✓ VFY${rep}` : `✕ VFY${rep}`, ok ? t.ansi2 : t.blocked));
     })
     .when(conflictCount > 0, (el) =>
-      el.child(
-        div()
-          .flex_none()
-          .px(4)
-          .py(0.5)
-          .bg(withAlpha(t.blocked, "22"))
-          .border_1()
-          .border_color(withAlpha(t.blocked, "88"))
-          .font_family(monoFont())
-          .text_size(7.5)
-          .font_bold()
-          .text_color(t.blocked)
-          .child(`⚠ ${conflictCount} CONFLICT`),
-      ),
+      el.child(renderMetricPill(`⚠ ${conflictCount} CNF`, t.blocked)),
     )
     .child(div().flex_1())
     .when(Boolean(pendingBundle), (el) =>
       el.child(
-        div()
-          .id(`deck-apply-bundle-${pendingBundle}`)
-          .flex_none()
-          .h(16)
-          .px(5)
-          .bg(t.accent)
-          .font_family(monoFont())
-          .text_size(7.5)
-          .font_bold()
-          .text_color(pal.inkOnPlate)
-          .flex()
-          .items_center()
-          .cursor_pointer()
-          .tooltip(`Replay lossless CoW recovery bundle (${pendingBundle}) via /workers apply`)
-          .hover((s) => s.opacity(0.88))
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click((_e, cx) => {
+        renderKeycap({
+          id: `deck-apply-bundle-${pendingBundle}`,
+          height: 16,
+          px: 5,
+          engaged: true,
+          engagedBg: t.accent,
+          engagedFg: pal.inkOnPlate,
+          onMouseDown: (_e, cx) => cx.stop_propagation(),
+          onClick: (_e, cx) => {
             cx.stop_propagation();
             deck.applyOverlayBundle?.(pendingBundle, changelist, cx);
-          })
-          .child(`APPLY BUNDLE ▸`),
+          },
+          child: div()
+            .font_family(monoFont())
+            .text_size(7)
+            .font_bold()
+            .text_color(pal.inkOnPlate)
+            .child("APPLY ▸"),
+        }),
       ),
-    );
-}
-
-function renderTargetLockLoupe(hoveredWorker, liveWorkers, swarmSummary, t, pal) {
-  let prefix = "SWARM //";
-  let prefixCol = "#727987";
-  let bodyText = "STANDBY · CLICK ROLE TO DISPATCH";
-  let bodyCol = "#6d7482";
-  let rightMeta = "";
-
-  if (hoveredWorker) {
-    const tool = formatPodToolBadge(hoveredWorker);
-    const fullName = rawWorkerCallsign(hoveredWorker);
-    const isLive = hoveredWorker.status === "working" || hoveredWorker.status === "blocked";
-    prefix = "LOCK //";
-    prefixCol = isLive ? t.working : pal.cool;
-    const detail = isLive
-      ? tool.target
-        ? `${tool.verb} ${tool.target}`
-        : hoveredWorker.taskPreview || tool.verb
-      : hoveredWorker.skipReason || hoveredWorker.taskPreview || hoveredWorker.status;
-    bodyText = `${fullName} · ${detail}`;
-    bodyCol = pal.ink;
-    const parts = [];
-    if (typeof hoveredWorker.subContextPercent === "number") {
-      parts.push(`${Math.round(hoveredWorker.subContextPercent)}%`);
-    }
-    const tps = hoveredWorker.cockpit?.tokPerSec ?? hoveredWorker.usage?.tokPerSec;
-    if (typeof tps === "number" && tps > 0) parts.push(formatTokPerSec(tps));
-    if (!isLive && typeof hoveredWorker.subCost === "number") {
-      parts.push(formatCost(hoveredWorker.subCost));
-    }
-    rightMeta = parts.join(" · ");
-  } else if (liveWorkers.length > 0) {
-    prefix = "SWARM //";
-    prefixCol = swarmSummary.blockedCount > 0 ? t.blocked : t.working;
-    const modeTag =
-      swarmSummary.inprocCount > 0 && swarmSummary.ptyCount > 0
-        ? `INPROC ${swarmSummary.inprocCount} · PTY ${swarmSummary.ptyCount}`
-        : swarmSummary.inprocCount > 0
-          ? `INPROC ×${swarmSummary.inprocCount}`
-          : `PTY ×${swarmSummary.ptyCount}`;
-    bodyText = [modeTag, swarmSummary.toolMix].filter(Boolean).join(" · ");
-    bodyCol = "#9ea4b0";
-    rightMeta = swarmSummary.totalTokPerSec ? formatTokPerSec(swarmSummary.totalTokPerSec) : "HOVER POD";
-  }
-
-  return h_flex()
-    .relative()
-    .w_full()
-    .h(20)
-    .px(7)
-    .gap(4.5)
-    .items_center()
-    .bg("#040507ee")
-    .border_t(1)
-    .border_color("#ffffff0f")
-    .child(div().w(2).h(7).flex_none().bg(prefixCol))
-    .child(
-      div()
-        .flex_none()
-        .font_family(monoFont())
-        .text_size(7)
-        .font_bold()
-        .text_color(prefixCol)
-        .child(prefix),
-    )
-    .child(
-      div()
-        .flex_1()
-        .min_w(0)
-        .font_family(monoFont())
-        .text_size(7.5)
-        .text_color(bodyCol)
-        .truncate()
-        .child(bodyText),
-    )
-    .when(Boolean(rightMeta), (el) =>
-      el.child(
-        div()
-          .flex_none()
-          .font_family(monoFont())
-          .text_size(7)
-          .font_semibold()
-          .text_color("#7d8592")
-          .child(rightMeta),
-      ),
-    );
-}
-
-function renderDockedChip({ deck, w, displayCallsign, allWorkers, mainTouched, t, pal }) {
-  const key = workerPodKey(w);
-  const roleCol = resolveRoleColor(w.role, t, pal);
-  const roleShort = resolveRoleShortCode(w.role);
-  const isOk = (w.status === "completed" || w.status === "done") && w.reportStatus !== "blocked";
-  const isSkipped = w.status === "skipped";
-  const isBlockedReport = w.reportStatus === "blocked";
-  const outcomeGlyph = isBlockedReport ? "!" : isOk ? "✓" : isSkipped ? "⊘" : "✕";
-  const outcomeCol = isBlockedReport
-    ? t.blocked
-    : isOk
-      ? t.ansi2
-      : isSkipped
-        ? pal.steel
-        : w.status === "error"
-          ? t.ansi1
-          : t.ansi3;
-  const durationText =
-    w.status === "timeout"
-      ? "t/o"
-      : w.status === "aborted"
-        ? "abt"
-        : isSkipped
-          ? "skip"
-          : formatDuration(w.durationMs);
-  const costText = formatCost(w.subCost);
-  const touchedCount = w.subTouchedTotals?.files ?? w.modifiedFilesCount ?? 0;
-  const isHovered = deck.hoveredPodKey === key;
-
-  return h_flex()
-    .id(`deck-settled-${key}`)
-    .relative()
-    .flex_1()
-    .min_w(0)
-    .h(23)
-    .pl(6.5)
-    .pr(5)
-    .gap(3.5)
-    .items_center()
-    .overflow_hidden()
-    .bg(isHovered ? "#131722f2" : "#080a0fe6")
-    .border_1()
-    .border_color(isHovered ? withAlpha(roleCol, "88") : "#ffffff16")
-    .cursor_pointer()
-    .tooltip(
-      [
-        rawWorkerCallsign(w),
-        roleShort,
-        isBlockedReport ? "BLOCKED REPORT" : w.status,
-        costText,
-        touchedCount > 0 ? `${touchedCount}F` : null,
-        w.taskPreview,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-    )
-    .on_hover((over, cx) => {
-      const prev = deck.hoveredPodKey;
-      const next = over ? key : prev === key ? null : prev;
-      if (next !== prev) {
-        deck.hoveredPodKey = next;
-        cx.notify();
-      }
-    })
-    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-    .on_click(() => deck.openWorkerDossier(w, allWorkers, mainTouched))
-    // Crisp 2px left role energy rail (without tinting the calm outer hairline)
-    .child(
-      div()
-        .absolute()
-        .left(0)
-        .top(0)
-        .bottom(0)
-        .w(2)
-        .bg(isHovered ? roleCol : withAlpha(roleCol, "88")),
-    )
-    .child(
-      div()
-        .flex_none()
-        .font_family(monoFont())
-        .text_size(8)
-        .font_bold()
-        .text_color(outcomeCol)
-        .child(outcomeGlyph),
-    )
-    .child(
-      div()
-        .flex_none()
-        .font_family(monoFont())
-        .text_size(7)
-        .font_bold()
-        .text_color(roleCol)
-        .child(roleShort),
-    )
-    .child(
-      div()
-        .flex_1()
-        .min_w(0)
-        .font_family(monoFont())
-        .text_size(8)
-        .text_color(isHovered ? pal.ink : "#9ea4b0")
-        .truncate()
-        .child(displayCallsign),
-    )
-    .when(touchedCount > 0, (el) =>
-      el.child(
-        div()
-          .flex_none()
-          .font_family(monoFont())
-          .text_size(7)
-          .text_color(t.accent)
-          .child(`${touchedCount}F`),
-      ),
-    )
-    .when(Boolean(costText), (el) =>
-      el.child(
-        div()
-          .flex_none()
-          .font_family(monoFont())
-          .text_size(7)
-          .text_color("#6c7380")
-          .child(costText),
-      ),
-    )
-    .child(
-      div()
-        .flex_none()
-        .font_family(monoFont())
-        .text_size(7)
-        .text_color("#7d8592")
-        .child(durationText),
     );
 }
 
@@ -1351,9 +1197,11 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
   return v_flex()
     .relative()
     .w_full()
-    .px(7)
-    .py(6)
-    .gap(4)
+    .px(5)
+    .py(4)
+    .gap(3.5)
+    .border_t(1)
+    .border_color("#ffffff0e")
     .child(
       h_flex()
         .w_full()
@@ -1362,10 +1210,10 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
         .child(
           div()
             .font_family(monoFont())
-            .text_size(7.5)
+            .text_size(7)
             .font_bold()
             .text_color(headerAccent)
-            .child(hasLive ? "SEQ // LIVE" : "SEQ // TRACE"),
+            .child(hasLive ? "SEQ // LIVE" : "SEQ"),
         )
         .when(Boolean(seqPrefix), (el) =>
           el.child(
@@ -1373,44 +1221,41 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
               .px(3)
               .bg("#ffffff0c")
               .font_family(monoFont())
-              .text_size(7)
+              .text_size(6.5)
               .text_color("#98a0ad")
               .child(seqPrefix),
           ),
         )
         .child(div().flex_1())
-        .when(hasLive && workers.length > recentWorkers.length || !liveZoom, (el) =>
+        .when((hasLive && workers.length > recentWorkers.length) || !liveZoom, (el) =>
           el.child(
-            div()
-              .id("deck-seq-zoom-toggle")
-              .px(3.5)
-              .py(0.5)
-              .bg(liveZoom ? withAlpha(headerAccent, "22") : "#ffffff0c")
-              .border_1()
-              .border_color(liveZoom ? withAlpha(headerAccent, "66") : "#ffffff1c")
-              .font_family(monoFont())
-              .text_size(6.5)
-              .font_bold()
-              .text_color(liveZoom ? headerAccent : "#8b929e")
-              .cursor_pointer()
-              .tooltip("Toggle Live-Wave Zoom vs Full Session Timeline")
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click((_e, cx) => {
+            renderKeycap({
+              id: "deck-seq-zoom-toggle",
+              height: 15,
+              px: 4,
+              active: liveZoom,
+              accentCol: headerAccent,
+              onMouseDown: (_e, cx) => cx.stop_propagation(),
+              onClick: (_e, cx) => {
                 cx.stop_propagation();
                 deck.seqLiveZoom = !liveZoom;
                 cx.notify();
-              })
-              .child(liveZoom ? "WAVE" : "ALL"),
+              },
+              child: div()
+                .font_family(monoFont())
+                .text_size(6.5)
+                .font_bold()
+                .text_color(liveZoom ? headerAccent : "#8b929e")
+                .child(liveZoom ? "WAVE" : "ALL"),
+            }),
           ),
         )
         .child(
           div()
-            .px(3.5)
+            .px(3)
             .bg(peakConcurrency >= 2 ? withAlpha(headerAccent, "1c") : "#ffffff0c")
-            .border_1()
-            .border_color(peakConcurrency >= 2 ? withAlpha(headerAccent, "66") : "#ffffff18")
             .font_family(monoFont())
-            .text_size(7.5)
+            .text_size(7)
             .font_bold()
             .text_color(peakConcurrency >= 2 ? headerAccent : t.muted)
             .child(`×${peakConcurrency}`),
@@ -1418,7 +1263,7 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
         .child(
           div()
             .font_family(monoFont())
-            .text_size(7.5)
+            .text_size(7)
             .font_bold()
             .text_color("#8b929e")
             .child(formatDuration(timeline.spanMs)),
@@ -1428,7 +1273,7 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
       v_flex()
         .relative()
         .w_full()
-        .gap(3)
+        .gap(2.5)
         .child(
           div()
             .id("deck-seq-grid")
@@ -1592,7 +1437,7 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
               bar.left(`${item.leftPct.toFixed(1)}%`).w(`${item.widthPct.toFixed(1)}%`);
             }
 
-            return h_flex()
+            const rowEl = h_flex()
               .id(`deck-tl-${laneKey}`)
               .relative()
               .w_full()
@@ -1605,9 +1450,6 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
                 const next = hovered ? laneKey : prev === laneKey ? null : prev;
                 if (next !== prev) {
                   deck.hoveredSeqId = next;
-                  if (workerObj) {
-                    deck.hoveredPodKey = hovered ? workerPodKey(workerObj) : null;
-                  }
                   cx.notify();
                 }
               })
@@ -1654,6 +1496,22 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
                   .text_color(isHovered || isLive ? pal.ink : "#7d8592")
                   .child(formatDuration(item.durationMs)),
               );
+
+            if (!workerObj) return rowEl;
+            return wrapHoverLens({
+              id: `deck-seq-lens-${laneKey}`,
+              anchor: "top_left",
+              trigger: rowEl,
+              content: renderWorkerOpticalLens({
+                deck,
+                w: workerObj,
+                allWorkers: workers,
+                mainTouched: deck.currentTelemetry()?.touched ?? null,
+                now,
+                t,
+                pal,
+              }),
+            });
           }),
         ),
     )
@@ -1679,7 +1537,12 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
 }
 
 /**
- * Render the twin smoked-obsidian optical chamber `HARNESS // BAY` matching `CORE // REACTOR`.
+ * MONOLITH v2 — Embedded Swarm Dock (`renderHarnessOpticalBay`)
+ *
+ * Compact idle dock inside recessed obsidian glass:
+ *   Row 1: 48px Heavy Armored Ordnance Weapon Bays with vector emblems & ammo pips
+ *   Live : Dynamic expansion into 26px raised live armor keycaps (DAG-aware + Verify Gate)
+ *   Row 2: Tactile 18px Unit Magazine Strip (`▮▮▮▯▮▮▮▮✕▮`) + `[◫]` SEQ toggle + `[✕]` Purge
  */
 export function renderHarnessOpticalBay({
   deck,
@@ -1688,14 +1551,13 @@ export function renderHarnessOpticalBay({
   liveWorkers,
   settledWorkers,
   resolvedWorkerCounts,
-  harnessWingOpen,
-  harnessAutoActive,
+  harnessWingOpen: _harnessWingOpen,
+  harnessAutoActive: _harnessAutoActive,
   now,
   t,
 }) {
   const pal = deckPalette(t);
   const mp = deck._mp ?? motionPolicy(shared("pi-deck.motion"));
-  const canPaint = Boolean(globalThis.window?.paint_path);
 
   const wingBlocked = resolvedWorkerCounts.blocked > 0;
   const wingLive = resolvedWorkerCounts.live > 0;
@@ -1706,47 +1568,32 @@ export function renderHarnessOpticalBay({
       : resolvedWorkerCounts.settled > 0
         ? t.accent
         : pal.cool;
-  const cornerCol = withAlpha(chamberAccent, wingLive ? "aa" : "58");
-
-  const wingStatusText = wingBlocked
-    ? `${resolvedWorkerCounts.blocked} ALERT`
-    : wingLive
-      ? `${resolvedWorkerCounts.live} LIVE`
-      : resolvedWorkerCounts.settled > 0
-        ? `${resolvedWorkerCounts.settled} DONE`
-        : "READY";
-
-  const quickRoles = Array.isArray(tel?.configuredRoles)
-    ? tel.configuredRoles.slice(0, (deck.cockpitWidth ?? deck.panelWidth ?? 280) < 255 ? 3 : 4)
-    : [];
+  const cornerCol = withAlpha(chamberAccent, wingLive ? "aa" : "3a");
 
   const canShowSeq = workers.length >= 2;
   const viewMode = canShowSeq && deck.harnessViewMode === "seq" ? "seq" : "pods";
 
-  const blockedWorkers = harnessWingOpen ? liveWorkers.filter((w) => w.status === "blocked") : [];
+  const blockedWorkers = liveWorkers.filter((w) => w.status === "blocked");
   const swarmSummary = summarizeSwarmActivity(liveWorkers);
   const hasLiveInproc = swarmSummary.inprocCount > 0;
 
-  const cleanableAddrs = harnessWingOpen
-    ? [
-        ...new Set(
-          settledWorkers
-            .filter(
-              (w) =>
-                w.isLive &&
-                !w.writable &&
-                !isInprocWorker(w) &&
-                typeof w.address === "string" &&
-                w.address,
-            )
-            .map((w) => w.address),
-        ),
-      ]
-    : [];
+  const cleanableAddrs = [
+    ...new Set(
+      settledWorkers
+        .filter(
+          (w) =>
+            w.isLive &&
+            !w.writable &&
+            !isInprocWorker(w) &&
+            typeof w.address === "string" &&
+            w.address,
+        )
+        .map((w) => w.address),
+    ),
+  ];
 
-  // Smart common-prefix extraction for live pods (and settled docked chips)
   const rawLiveNames = liveWorkers.map((w) => rawWorkerCallsign(w));
-  const { prefix: livePrefix, labels: liveStripped } = extractSwarmCommonPrefix(rawLiveNames);
+  const { labels: liveStripped } = extractSwarmCommonPrefix(rawLiveNames);
   const liveCallsignMap = new Map();
   liveWorkers.forEach((w, idx) => {
     liveCallsignMap.set(workerPodKey(w, idx), liveStripped[idx] || rawLiveNames[idx]);
@@ -1756,767 +1603,354 @@ export function renderHarnessOpticalBay({
   const podCols = computeHarnessPodGridColumns(liveWorkers.length, chamberWidth);
   const dagStages = partitionHarnessDagStages(liveWorkers);
 
-  // Resolve hovered worker for Target Lock Loupe
-  const hoveredWorker = deck.hoveredPodKey
-    ? workers.find((w, idx) => workerPodKey(w, idx) === deck.hoveredPodKey) ?? null
-    : null;
-
-  // Compute total archived cost for the archive seam
-  const settledTotalCost = settledWorkers.reduce(
-    (sum, w) => sum + (typeof w.subCost === "number" && Number.isFinite(w.subCost) ? w.subCost : 0),
+  const maxSettledDurMs = settledWorkers.reduce(
+    (mx, w) => Math.max(mx, typeof w.durationMs === "number" && w.durationMs > 0 ? w.durationMs : 0),
     0,
   );
+  const hasRow2 = settledWorkers.length > 0 || canShowSeq || cleanableAddrs.length > 0 || hasLiveInproc;
 
-  // Mode toggle pill helper (razor-sharp military stencil labels matching CORE // REACTOR)
-  const modePill = (modeKey, label, tip) => {
-    const active = viewMode === modeKey;
-    return div()
-      .id(`deck-harness-mode-${modeKey}`)
-      .h(14)
-      .px(4)
-      .bg(active ? withAlpha(chamberAccent, "28") : "#08090de0")
-      .border_1()
-      .border_color(active ? withAlpha(chamberAccent, "88") : "#ffffff18")
-      .font_family(monoFont())
-      .text_size(6.5)
-      .font_bold()
-      .text_color(active ? pal.ink : "#6d7482")
-      .flex()
-      .items_center()
-      .cursor_pointer()
-      .tooltip(tip)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        deck.harnessViewMode = modeKey;
-        cx.notify();
+  // Compact icon keycaps on right end of magazine row
+  const seqToggleKey = canShowSeq
+    ? wrapHoverLens({
+        id: "deck-seq-toggle-lens",
+        anchor: "top_left",
+        trigger: renderKeycap({
+          id: "deck-harness-mode-seq",
+          height: 16,
+          px: 4,
+          engaged: viewMode === "seq",
+          engagedBg: chamberAccent,
+          engagedFg: pal.inkOnPlate,
+          active: viewMode === "seq",
+          accentCol: chamberAccent,
+          onMouseDown: (_e, cx) => cx.stop_propagation(),
+          onClick: (_e, cx) => {
+            cx.stop_propagation();
+            deck.harnessViewMode = viewMode === "seq" ? "pods" : "seq";
+            cx.notify();
+          },
+          child: div()
+            .font_family(monoFont())
+            .text_size(8.5)
+            .font_bold()
+            .line_height(1)
+            .text_color(viewMode === "seq" ? pal.inkOnPlate : "#9ea4b0")
+            .child("◫"),
+        }),
+        content: renderOpticalLensShell({
+          width: 220,
+          accentCol: chamberAccent,
+          eyebrow: "VIEW // SEQUENCER",
+          title: viewMode === "seq" ? "CHRONO SEQ ACTIVE" : "TOGGLE CHRONO SEQ",
+          badge: `${workers.length} RUNS`,
+          t,
+          pal,
+          body: div()
+            .text_size(8.5)
+            .line_height(1.25)
+            .text_color("#9ea4b0")
+            .child("Switch between compact dock view and parallel timeline lanes."),
+        }),
       })
-      .child(label);
-  };
+    : null;
 
-  return v_flex()
-    .id("deck-harness-visor")
-    .relative()
-    .w_full()
-    .overflow_hidden()
-    // Single continuous chamfered smoked-obsidian optical chassis (exact twin of CORE // REACTOR)
-    .child(
-      renderSmokedVisorWell({
-        cutX: 3.2,
-        cutY: 4.4,
-        fillFrom: "#050508f2",
-        fillTo: "#090b10ea",
-        borderCol: withAlpha(chamberAccent, wingLive ? "78" : "48"),
-        accentCol: withAlpha(chamberAccent, "bb"),
-      }),
-    )
-    .child(div().absolute().top(0).left(0).size(6).border_t(1.2).border_l(1.2).border_color(cornerCol))
-    .child(div().absolute().bottom(0).right(0).size(6).border_b(1.2).border_r(1.2).border_color(cornerCol))
-    // Subtle optical diagonal micro-hatch
-    .child(renderSlashOverlay(wingBlocked ? withAlpha(t.blocked, "0c") : "#ffffff04", 1.0, 11))
-    // ── BROW BEZEL (21px, exact twin of CORE // REACTOR) ──────────────────
-    .child(
-      h_flex()
-        .id("deck-harness-header")
-        .relative()
-        .w_full()
-        .h(21)
-        .pl(9)
-        .pr(10)
-        .items_center()
-        .justify_between()
-        .gap(4)
-        .child(div().absolute().bottom(0).left(2).right(2).h(1).bg("#ffffff0e"))
-        .child(
-          h_flex()
-            .id("deck-harness-toggle")
-            .flex_1()
-            .min_w(0)
-            .h_full()
-            .items_center()
-            .gap(4)
-            .cursor_pointer()
-            .tooltip(harnessWingOpen ? "Collapse Harness bay" : "Expand Harness bay")
-            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-            .on_click((_e, cx) => deck.toggleHarnessWing(harnessAutoActive, cx))
-            .child(
-              renderIndexTag({
-                label: "HARNESS // BAY",
-                pipCol: chamberAccent,
-                textCol: "#cfc9be",
-                size: 8,
-              }),
-            )
-            .child(
-              div()
-                .flex_none()
-                .font_family(monoFont())
-                .text_size(7.5)
-                .text_color("#727987")
-                .child(harnessWingOpen ? "▾" : "▸"),
-            )
-            .when(resolvedWorkerCounts.total > 0, (el) =>
-              el.child(
-                div()
-                  .flex_none()
-                  .px(3)
-                  .bg("#0a0b0fd8")
-                  .border_1()
-                  .border_color("#ffffff16")
-                  .font_family(monoFont())
-                  .text_size(7)
-                  .font_bold()
-                  .text_color("#98a0ad")
-                  .child(String(resolvedWorkerCounts.total)),
-              ),
-            ),
-        )
-        // Collapsed quick-dispatch chips
-        .when(!harnessWingOpen && quickRoles.length > 0, (hdr) =>
-          hdr.child(
-            h_flex()
-              .flex_none()
-              .gap(2.5)
-              .items_center()
-              .children(
-                quickRoles.map((rItem) => {
-                  const roleId =
-                    typeof rItem === "string" ? rItem : rItem?.roleId || rItem?.id || "";
-                  return h_flex()
-                    .id(`deck-quick-role-${roleId}`)
-                    .h(14)
-                    .px(3.5)
-                    .items_center()
-                    .bg("#090b10d8")
-                    .border_1()
-                    .border_color("#ffffff18")
-                    .font_family(monoFont())
-                    .text_size(7)
-                    .font_bold()
-                    .text_color("#98a0ad")
-                    .hover((s) =>
-                      s
-                        .bg(withAlpha(t.accent, "24"))
-                        .border_color(withAlpha(t.accent, "88"))
-                        .text_color(pal.ink),
-                    )
-                    .cursor_pointer()
-                    .tooltip(`Quick dispatch to ${roleId}`)
-                    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                    .on_click((_e, cx) => {
-                      cx.stop_propagation();
-                      deck.openRoleDispatchModal(roleId, deck.targetId);
-                      cx.notify();
-                    })
-                    .child(`+${resolveRoleShortCode(roleId)}`);
-                }),
-              ),
-          ),
-        )
-        // Expanded right controls: [PODS | SEQ] + Abort Swarm (inproc) + Status
-        .when(harnessWingOpen || quickRoles.length === 0, (hdr) =>
-          hdr.child(
-            h_flex()
-              .flex_none()
-              .items_center()
-              .gap(3.5)
-              .when(harnessWingOpen && canShowSeq, (el) =>
-                el.child(
-                  h_flex()
-                    .gap(1.5)
-                    .items_center()
-                    .child(modePill("pods", "BAY", "Tactical Armor Pod Matrix"))
-                    .child(modePill("seq", "SEQ", "Chrono Sequencer Oscilloscope")),
-                ),
-              )
-              .when(harnessWingOpen && hasLiveInproc, (el) =>
-                el.child(
-                  div()
-                    .id("deck-harness-abort-swarm")
-                    .h(14)
-                    .px(3.5)
-                    .bg(withAlpha(t.ansi1, "20"))
-                    .border_1()
-                    .border_color(withAlpha(t.ansi1, "77"))
-                    .font_family(monoFont())
-                    .text_size(7.5)
-                    .font_bold()
-                    .text_color(t.ansi1)
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .tooltip("Soft-abort active inproc swarm (abort_turn)")
-                    .hover((s) => s.bg(withAlpha(t.ansi1, "38")).border_color(t.ansi1))
-                    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                    .on_click((_e, cx) => {
-                      cx.stop_propagation();
-                      deck.abortMainTurn(cx);
-                    })
-                    .child("◼"),
-                ),
-              )
-              .child(
-                h_flex()
-                  .flex_none()
-                  .items_center()
-                  .gap(2.5)
-                  .child(
-                    div()
-                      .size(3.5)
-                      .bg(chamberAccent)
-                      .when(wingLive && mp.ambient, (d) =>
-                        d.loop("opacity", {
-                          from: 0.3,
-                          to: 1.0,
-                          period: wingBlocked ? 700 : 1050,
-                          easing: "ease-in-out",
-                        }),
-                      ),
-                  )
-                  .child(
-                    div()
-                      .font_family(monoFont())
-                      .text_size(7.5)
-                      .font_bold()
-                      .text_color(chamberAccent)
-                      .child(wingStatusText),
-                  ),
-              ),
-          ),
-        ),
-    )
-    // ── EXPANDED OPTICAL BAY INTERIOR ─────────────────────────────────────
-    .when(harnessWingOpen, (body) =>
-      body
-        // Recessed Role Trigger Strip
-        .when(Boolean(tel?.configuredRoles?.length), (el) =>
-          el.child(renderRolesTriggerStrip(deck, tel.configuredRoles, workers, t, pal, mp)),
-        )
-        // Blocked Alert Intercept Strip
-        .when(blockedWorkers.length > 0, (el) =>
-          el.child(renderBlockedInterceptStrip(deck, blockedWorkers, now, t, mp)),
-        )
-        // View Mode: PODS
-        .when(viewMode === "pods", (el) =>
-          el
-            // Live Swarm Matrix
-            .when(liveWorkers.length > 0, (grp) =>
-              grp.child(
-                v_flex()
-                  .relative()
-                  .w_full()
-                  .px(7)
-                  .py(6)
-                  .gap(4.5)
-                  // Sortie Common-Prefix Micro-Header (when prefix detected or overlay active)
-                  .when(Boolean(livePrefix || swarmSummary.overlayCount > 0), (sub) =>
-                    sub.child(
+  const purgeKey = cleanableAddrs.length > 0
+    ? wrapHoverLens({
+        id: "deck-purge-lens",
+        anchor: "top_left",
+        trigger: renderKeycap({
+          id: "deck-harness-clean",
+          height: 16,
+          px: 4,
+          active: true,
+          accentCol: t.ansi1,
+          onMouseDown: (_e, cx) => cx.stop_propagation(),
+          onClick: (_ev, cx) => {
+            cx.stop_propagation();
+            deck.cleanSettledWorkers(cleanableAddrs, cx);
+          },
+          child: div()
+            .font_family(monoFont())
+            .text_size(8.5)
+            .font_bold()
+            .line_height(1)
+            .text_color(t.ansi1)
+            .child(deck.cleaningWorkers ? "…" : "✕"),
+        }),
+        content: renderOpticalLensShell({
+          width: 240,
+          accentCol: t.ansi1,
+          eyebrow: "CLEANUP // PANES",
+          title: `PURGE ${cleanableAddrs.length} SETTLED`,
+          badge: "RO",
+          t,
+          pal,
+          body: div()
+            .text_size(8.5)
+            .line_height(1.25)
+            .text_color("#9ea4b0")
+            .child(`Close ${cleanableAddrs.length} settled read-only worker pane(s).`),
+          footer: renderLensActionButton({
+            id: "deck-lens-btn-purge",
+            label: "PURGE",
+            danger: true,
+            onClick: (_ev, cx) => deck.cleanSettledWorkers(cleanableAddrs, cx),
+            t,
+            pal,
+          }),
+        }),
+      })
+    : null;
+
+  const abortSwarmKey = hasLiveInproc
+    ? wrapHoverLens({
+        id: "deck-abort-swarm-lens",
+        anchor: "top_left",
+        trigger: renderKeycap({
+          id: "deck-harness-abort-swarm",
+          height: 16,
+          px: 4,
+          active: true,
+          accentCol: t.ansi1,
+          onMouseDown: (_e, cx) => cx.stop_propagation(),
+          onClick: (_e, cx) => {
+            cx.stop_propagation();
+            deck.abortMainTurn(cx);
+          },
+          child: div()
+            .font_family(monoFont())
+            .text_size(8)
+            .font_bold()
+            .line_height(1)
+            .text_color(t.ansi1)
+            .child("◼"),
+        }),
+        content: renderOpticalLensShell({
+          width: 230,
+          accentCol: t.ansi1,
+          eyebrow: "SWARM // CONTROL",
+          title: "ABORT INPROC SWARM",
+          badge: `${swarmSummary.inprocCount} LIVE`,
+          t,
+          pal,
+          body: div()
+            .text_size(8.5)
+            .line_height(1.25)
+            .text_color("#9ea4b0")
+            .child("Send soft-abort (abort_turn) to active inproc workers."),
+          footer: renderLensActionButton({
+            id: "deck-lens-btn-abort-swarm",
+            label: "ABORT ◼",
+            danger: true,
+            onClick: (_e, cx) => deck.abortMainTurn(cx),
+            t,
+            pal,
+          }),
+        }),
+      })
+    : null;
+
+  return renderRecessedGlass({
+    id: "deck-harness-visor",
+    bg: MONOLITH_SURFACE.glassBg,
+    borderCol: wingBlocked
+      ? withAlpha(t.blocked, "77")
+      : wingLive
+        ? withAlpha(chamberAccent, "55")
+        : MONOLITH_SURFACE.glassBorder,
+    child: v_flex()
+      .relative()
+      .w_full()
+      .px(4)
+      .py(3)
+      .gap(3)
+      // Subtle 6px corner registration ticks
+      .child(
+        div()
+          .absolute()
+          .top(0)
+          .left(0)
+          .size(5)
+          .border_t(1)
+          .border_l(1)
+          .border_color(cornerCol),
+      )
+      .child(
+        div()
+          .absolute()
+          .bottom(0)
+          .right(0)
+          .size(5)
+          .border_b(1)
+          .border_r(1)
+          .border_color(cornerCol),
+      )
+      // Row 1: Tactile Raised Role Launch Keycaps
+      .when(Boolean(tel?.configuredRoles?.length), (el) =>
+        el.child(renderRolesTriggerStrip(deck, tel.configuredRoles, workers, t, pal, mp)),
+      )
+      // Dark Cockpit Alert: ONLY visible when blockedWorkers.length > 0
+      .when(blockedWorkers.length > 0, (el) =>
+        el.child(renderBlockedInterceptStrip(deck, blockedWorkers, now, t, mp)),
+      )
+      // Dynamic Expansion: Live Workers (when liveWorkers.length > 0)
+      .when(liveWorkers.length > 0 && viewMode === "pods", (grp) =>
+        grp.child(
+          v_flex()
+            .w_full()
+            .gap(3)
+            .when(Boolean(dagStages), (sub) =>
+              sub.children(
+                dagStages.map((stg, stgIdx) =>
+                  v_flex()
+                    .w_full()
+                    .gap(2.5)
+                    .child(
                       h_flex()
                         .w_full()
                         .items_center()
-                        .justify_between()
                         .gap(4)
+                        .when(stgIdx > 0, (r) => r.pt(1))
                         .child(
-                          h_flex()
-                            .min_w(0)
-                            .items_center()
-                            .gap(3.5)
-                            .child(
-                              div()
-                                .font_family(monoFont())
-                                .text_size(7)
-                                .font_bold()
-                                .text_color(livePrefix ? pal.cool : "#727987")
-                                .truncate()
-                                .child(
-                                  livePrefix
-                                    ? `SORTIE // ${livePrefix}`
-                                    : `SWARM // ${liveWorkers.length} UNITS`,
-                                ),
+                          div()
+                            .flex_none()
+                            .font_family(monoFont())
+                            .text_size(6.5)
+                            .font_bold()
+                            .text_color(
+                              stg.anyVerifying
+                                ? (t.ansi3 ?? t.working)
+                                : stg.allQueued
+                                  ? "#6d7482"
+                                  : pal.cool,
                             )
-                            .when(swarmSummary.overlayCount > 0, (ov) =>
-                              ov.child(
-                                div()
-                                  .px(3)
-                                  .bg(withAlpha(t.accent, "20"))
-                                  .font_family(monoFont())
-                                  .text_size(6.5)
-                                  .font_bold()
-                                  .text_color(t.accent)
-                                  .child(`CoW OVL ×${swarmSummary.overlayCount}`),
-                              ),
-                            ),
+                            .child(stg.label),
                         )
-                        .when(Boolean(swarmSummary.toolMix), (sub2) =>
-                          sub2.child(
-                            div()
-                              .flex_none()
-                              .font_family(monoFont())
-                              .text_size(6.5)
-                              .text_color("#6d7482")
-                              .child(swarmSummary.toolMix),
-                          ),
-                        ),
-                    ),
-                  )
-                  // Either DAG Staged Grid or Flat Parallel Grid
-                  .when(Boolean(dagStages), (sub) =>
-                    sub.children(
-                      dagStages.map((stg, stgIdx) =>
-                        v_flex()
-                          .w_full()
-                          .gap(3.5)
-                          .child(
-                            h_flex()
-                              .w_full()
-                              .items_center()
-                              .gap(4)
-                              .when(stgIdx > 0, (r) => r.pt(1.5))
-                              .child(
-                                div()
-                                  .flex_none()
-                                  .font_family(monoFont())
-                                  .text_size(6.5)
-                                  .font_bold()
-                                  .text_color(
-                                    stg.anyVerifying
-                                      ? (t.ansi3 ?? t.working)
-                                      : stg.allQueued
-                                        ? "#6d7482"
-                                        : pal.cool,
-                                  )
-                                  .child(stg.label),
-                              )
-                              .child(div().flex_1().h(1).bg("#ffffff10")),
-                          )
-                          .child(
-                            renderPodGridRows({
-                              deck,
-                              stageWorkers: stg.workers,
-                              callsignMap: liveCallsignMap,
-                              cols: computeHarnessPodGridColumns(stg.workers.length, chamberWidth),
-                              configuredRoles: tel?.configuredRoles,
-                              allWorkers: workers,
-                              mainTouched: tel?.touched ?? null,
-                              now,
-                              t,
-                              pal,
-                              mp,
-                              canPaint,
-                              showEmptySlot: false,
-                            }),
-                          ),
-                      ),
-                    ),
-                  )
-                  .when(!dagStages, (sub) =>
-                    sub.child(
+                        .child(div().flex_1().h(1).bg("#ffffff10")),
+                    )
+                    .child(
                       renderPodGridRows({
                         deck,
-                        stageWorkers: liveWorkers,
+                        stageWorkers: stg.workers,
                         callsignMap: liveCallsignMap,
-                        cols: podCols,
-                        configuredRoles: tel?.configuredRoles,
+                        cols: computeHarnessPodGridColumns(stg.workers.length, chamberWidth),
                         allWorkers: workers,
                         mainTouched: tel?.touched ?? null,
                         now,
                         t,
                         pal,
                         mp,
-                        canPaint,
-                        showEmptySlot: true,
                       }),
                     ),
-                  )
-                  // Live Verify / Auto-Repair Pulse Gate
-                  .when(swarmSummary.verifyingCount > 0, (sub) =>
-                    sub.child(
-                      h_flex()
-                        .w_full()
-                        .px(6)
-                        .py(3)
-                        .gap(5)
-                        .items_center()
-                        .bg(withAlpha(t.ansi3 ?? t.working, "16"))
-                        .border_1()
-                        .border_color(withAlpha(t.ansi3 ?? t.working, "66"))
-                        .child(
-                          renderHardwareRelayArray({
-                            color: t.ansi3 ?? t.working,
-                            phaseKey: "tool",
-                            cells: 4,
-                            motionAllowed: mp.frames,
-                            size: 7.5,
-                          }),
-                        )
-                        .child(
-                          div()
-                            .flex_1()
-                            .min_w(0)
-                            .font_family(monoFont())
-                            .text_size(7.5)
-                            .font_bold()
-                            .text_color(t.ansi3 ?? t.working)
-                            .truncate()
-                            .child(
-                              `VERIFY GATE // ${swarmSummary.verifyStatus || "RECONCILING OVERLAY & VERIFYING"}`,
-                            ),
-                        ),
-                    ),
-                  ),
+                ),
               ),
             )
-            // When LIVE === 0 but settled workers exist: unified DOCKED hangar (zero duplication!)
-            .when(liveWorkers.length === 0 && settledWorkers.length > 0, (grp) => {
-              const DOCKED_PREVIEW_LIMIT = 4;
-              const visibleDocked = deck.archiveShowAll
-                ? settledWorkers
-                : settledWorkers.slice(0, DOCKED_PREVIEW_LIMIT);
-              const hiddenDockedCount = Math.max(0, settledWorkers.length - visibleDocked.length);
-              const rawDockedNames = visibleDocked.map((w) => rawWorkerCallsign(w));
-              const { labels: dockedStripped } = extractSwarmCommonPrefix(rawDockedNames);
-              const dockedRows = [];
-              for (let i = 0; i < visibleDocked.length; i += 2) {
-                dockedRows.push(visibleDocked.slice(i, i + 2));
-              }
-              return grp.child(
-                v_flex()
-                  .relative()
+            .when(!dagStages, (sub) =>
+              sub.child(
+                renderPodGridRows({
+                  deck,
+                  stageWorkers: liveWorkers,
+                  callsignMap: liveCallsignMap,
+                  cols: podCols,
+                  allWorkers: workers,
+                  mainTouched: tel?.touched ?? null,
+                  now,
+                  t,
+                  pal,
+                  mp,
+                }),
+              ),
+            )
+            .when(swarmSummary.verifyingCount > 0, (sub) =>
+              sub.child(
+                h_flex()
                   .w_full()
-                  .px(7)
-                  .py(5.5)
-                  .gap(3.5)
+                  .px(5)
+                  .py(2.5)
+                  .gap(5)
+                  .items_center()
+                  .bg(withAlpha(t.ansi3 ?? t.working, "16"))
+                  .border_1()
+                  .border_color(withAlpha(t.ansi3 ?? t.working, "66"))
                   .child(
-                    h_flex()
-                      .w_full()
-                      .items_center()
-                      .gap(4)
-                      .child(
-                        div()
-                          .font_family(monoFont())
-                          .text_size(6.5)
-                          .font_bold()
-                          .text_color("#727987")
-                          .child(
-                            deck.archiveShowAll
-                              ? `DOCKED // ALL ${visibleDocked.length}`
-                              : `DOCKED // RECENT ${visibleDocked.length}`,
-                          ),
-                      )
-                      .when(settledTotalCost > 0, (c) =>
-                        c.child(
-                          div()
-                            .font_family(monoFont())
-                            .text_size(7)
-                            .text_color("#68707d")
-                            .child(formatCost(settledTotalCost)),
-                        ),
-                      )
-                      .child(div().flex_1())
-                      .when(cleanableAddrs.length > 0, (s) =>
-                        s.child(
-                          div()
-                            .id("deck-harness-clean")
-                            .h(14)
-                            .px(4.5)
-                            .bg(withAlpha(t.accent, "24"))
-                            .border_1()
-                            .border_color(withAlpha(t.accent, "88"))
-                            .font_family(monoFont())
-                            .text_size(7)
-                            .font_bold()
-                            .text_color(t.accent)
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .tooltip(`Purge ${cleanableAddrs.length} settled read-only pane(s)`)
-                            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                            .on_click((_ev, cx) => {
-                              cx.stop_propagation();
-                              deck.cleanSettledWorkers(cleanableAddrs, cx);
-                            })
-                            .child(deck.cleaningWorkers ? "…" : `PURGE ${cleanableAddrs.length}`),
-                        ),
-                      )
-                      .when(resolvedWorkerCounts.completed > 0, (s) =>
-                        s.child(
-                          div()
-                            .font_family(monoFont())
-                            .text_size(7)
-                            .font_bold()
-                            .text_color(t.ansi2)
-                            .child(`✓${resolvedWorkerCounts.completed}`),
-                        ),
-                      )
-                      .when(resolvedWorkerCounts.failed > 0, (s) =>
-                        s.child(
-                          div()
-                            .font_family(monoFont())
-                            .text_size(7)
-                            .font_bold()
-                            .text_color(t.ansi1)
-                            .child(`✕${resolvedWorkerCounts.failed}`),
-                        ),
-                      ),
-                  )
-                  .children(
-                    dockedRows.map((rowItems, rIdx) => {
-                      const row = h_flex()
-                        .w_full()
-                        .gap(3.5)
-                        .children(
-                          rowItems.map((w, cIdx) =>
-                            renderDockedChip({
-                              deck,
-                              w,
-                              displayCallsign: dockedStripped[rIdx * 2 + cIdx] || rawWorkerCallsign(w),
-                              allWorkers: workers,
-                              mainTouched: tel?.touched ?? null,
-                              t,
-                              pal,
-                            }),
-                          ),
-                        );
-                      if (rowItems.length === 1 && visibleDocked.length > 1) {
-                        row.child(div().flex_1().min_w(0));
-                      }
-                      return row;
+                    renderHardwareRelayArray({
+                      color: t.ansi3 ?? t.working,
+                      phaseKey: "tool",
+                      cells: 4,
+                      motionAllowed: mp.frames,
+                      size: 7.5,
                     }),
                   )
-                  .when(settledWorkers.length > DOCKED_PREVIEW_LIMIT, (more) =>
-                    more.child(
-                      h_flex()
-                        .id("deck-archive-toggle")
-                        .w_full()
-                        .h(16)
-                        .items_center()
-                        .justify_center()
-                        .bg("#080a0fe0")
-                        .border_1()
-                        .border_color("#ffffff14")
-                        .cursor_pointer()
-                        .hover((s) => s.bg("#131720ee"))
-                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                        .on_click((_e, cx) => {
-                          cx.stop_propagation();
-                          deck.archiveShowAll = !deck.archiveShowAll;
-                          cx.notify();
-                        })
-                        .child(
-                          div()
-                            .font_family(monoFont())
-                            .text_size(7)
-                            .font_bold()
-                            .text_color("#7d8592")
-                            .child(
-                              deck.archiveShowAll
-                                ? `▴ RECENT ${DOCKED_PREVIEW_LIMIT}`
-                                : `▾ +${hiddenDockedCount} OLDER RUNS`,
-                            ),
-                        ),
-                    ),
-                  ),
-              );
-            }),
-        )
-        // View Mode: SEQ (In-Chamber Chrono Sequencer)
-        .when(viewMode === "seq", (el) =>
-          el.child(renderInChamberSequencer(deck, workers, now, t, pal, mp)),
-        )
-        // Overlay / P4 CL / Verify / Recovery Bundle Batch Metadata Strip
-        .when(workers.length > 0, (el) => {
-          const metaStrip = renderBatchMetaStrip(deck, workers, t, pal, mp);
-          return metaStrip ? el.child(metaStrip) : el;
-        })
-        // Bottom Target Lock / Swarm Telemetry Loupe
-        .when(workers.length > 0, (el) =>
-          el.child(renderTargetLockLoupe(hoveredWorker, liveWorkers, swarmSummary, t, pal)),
-        )
-        // Compact Archive Seam (ONLY when liveWorkers > 0 and settledWorkers > 0 — zero duplication when idle!)
-        .when(
-          settledWorkers.length > 0 && liveWorkers.length > 0,
-          (el) => {
-            const ARCHIVE_PREVIEW_LIMIT = 4;
-            const visibleSettled = deck.archiveShowAll
-              ? settledWorkers
-              : settledWorkers.slice(0, ARCHIVE_PREVIEW_LIMIT);
-            const hiddenArchiveCount = Math.max(0, settledWorkers.length - visibleSettled.length);
-            const rawSettledNames = visibleSettled.map((w) => rawWorkerCallsign(w));
-            const { labels: settledStripped } = extractSwarmCommonPrefix(rawSettledNames);
-
-            return el
-              .child(
-                h_flex()
-                  .id("deck-harness-settled-header")
-                  .relative()
-                  .w_full()
-                  .h(20)
-                  .px(7)
-                  .gap(4.5)
-                  .items_center()
-                  .bg("#06070be8")
-                  .border_t(1)
-                  .border_color("#ffffff12")
-                  .cursor_pointer()
-                  .hover((s) => s.bg("#0d1017ee"))
-                  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                  .on_click((_e, cx) => deck.toggleFold("harnessSettled", cx))
                   .child(
                     div()
-                      .font_family(monoFont())
-                      .text_size(7.5)
-                      .font_bold()
-                      .text_color("#727987")
-                      .child(deck.folds.harnessSettled ? "▾" : "▸"),
-                  )
-                  .child(
-                    div()
-                      .font_family(monoFont())
-                      .text_size(7.5)
-                      .font_bold()
-                      .text_color("#98a0ad")
-                      .child("ARCHIVE"),
-                  )
-                  .child(
-                    div()
-                      .px(3)
-                      .bg("#ffffff0c")
+                      .flex_1()
+                      .min_w(0)
                       .font_family(monoFont())
                       .text_size(7)
                       .font_bold()
-                      .text_color("#8b929e")
-                      .child(String(resolvedWorkerCounts.settled)),
-                  )
-                  .when(settledTotalCost > 0, (sub) =>
-                    sub.child(
-                      div()
-                        .font_family(monoFont())
-                        .text_size(7)
-                        .text_color("#68707d")
-                        .child(formatCost(settledTotalCost)),
-                    ),
-                  )
-                  .child(div().flex_1())
-                  .when(cleanableAddrs.length > 0, (s) =>
-                    s.child(
-                      div()
-                        .id("deck-harness-clean")
-                        .h(14)
-                        .px(4.5)
-                        .bg(withAlpha(t.accent, "24"))
-                        .border_1()
-                        .border_color(withAlpha(t.accent, "88"))
-                        .font_family(monoFont())
-                        .text_size(7)
-                        .font_bold()
-                        .text_color(t.accent)
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .tooltip(`Purge ${cleanableAddrs.length} settled read-only pane(s)`)
-                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                        .on_click((_ev, cx) => {
-                          cx.stop_propagation();
-                          deck.cleanSettledWorkers(cleanableAddrs, cx);
-                        })
-                        .child(deck.cleaningWorkers ? "…" : `PURGE ${cleanableAddrs.length}`),
-                    ),
-                  )
-                  .when(resolvedWorkerCounts.completed > 0, (s) =>
-                    s.child(
-                      div()
-                        .font_family(monoFont())
-                        .text_size(7.5)
-                        .font_bold()
-                        .text_color(t.ansi2)
-                        .child(`✓${resolvedWorkerCounts.completed}`),
-                    ),
-                  )
-                  .when(resolvedWorkerCounts.failed > 0, (s) =>
-                    s.child(
-                      div()
-                        .font_family(monoFont())
-                        .text_size(7.5)
-                        .font_bold()
-                        .text_color(t.ansi1)
-                        .child(`✕${resolvedWorkerCounts.failed}`),
-                    ),
-                  ),
-              )
-              .when(deck.folds.harnessSettled, (list) => {
-                const chipRows = [];
-                for (let i = 0; i < visibleSettled.length; i += 2) {
-                  chipRows.push(visibleSettled.slice(i, i + 2));
-                }
-                return list.child(
-                  v_flex()
-                    .w_full()
-                    .px(7)
-                    .py(4.5)
-                    .gap(3)
-                    .bg("#05060ae6")
-                    .border_t(1)
-                    .border_color("#ffffff0a")
-                    .children(
-                      chipRows.map((rowItems, rIdx) => {
-                        const row = h_flex()
-                          .w_full()
-                          .gap(3)
-                          .children(
-                            rowItems.map((w, cIdx) =>
-                              renderDockedChip({
-                                deck,
-                                w,
-                                displayCallsign:
-                                  settledStripped[rIdx * 2 + cIdx] || rawWorkerCallsign(w),
-                                allWorkers: workers,
-                                mainTouched: tel?.touched ?? null,
-                                t,
-                                pal,
-                              }),
-                            ),
-                          );
-                        if (rowItems.length === 1 && visibleSettled.length > 1) {
-                          row.child(div().flex_1().min_w(0));
-                        }
-                        return row;
-                      }),
-                    )
-                    .when(settledWorkers.length > ARCHIVE_PREVIEW_LIMIT, (grp) =>
-                      grp.child(
-                        h_flex()
-                          .id("deck-archive-toggle")
-                          .w_full()
-                          .h(16)
-                          .items_center()
-                          .justify_center()
-                          .bg("#090b10e0")
-                          .border_1()
-                          .border_color("#ffffff14")
-                          .cursor_pointer()
-                          .hover((s) => s.bg("#131720ee"))
-                          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                          .on_click((_e, cx) => {
-                            cx.stop_propagation();
-                            deck.archiveShowAll = !deck.archiveShowAll;
-                            cx.notify();
-                          })
-                          .child(
-                            div()
-                              .font_family(monoFont())
-                              .text_size(7.5)
-                              .text_color("#8b929e")
-                              .child(
-                                deck.archiveShowAll
-                                  ? `▴ RECENT ${ARCHIVE_PREVIEW_LIMIT}`
-                                  : `▾ +${hiddenArchiveCount} OLDER`,
-                              ),
-                          ),
+                      .text_color(t.ansi3 ?? t.working)
+                      .truncate()
+                      .child(
+                        `VERIFY // ${swarmSummary.verifyStatus || "RECONCILING OVERLAY"}`,
                       ),
-                    ),
-                );
-              });
-          },
+                  ),
+              ),
+            ),
         ),
-    );
+      )
+      // In-Chamber Chrono Sequencer (toggled by `[◫]`)
+      .when(viewMode === "seq", (el) => {
+        const seq = renderInChamberSequencer(deck, workers, now, t, pal, mp);
+        return seq ? el.child(seq) : el;
+      })
+      // Row 2: Tactile 18px Unit Magazine Strip + `[◫]` / `[◼]` / `[✕]` icon keycaps
+      .when(hasRow2, (el) =>
+        el.child(
+          h_flex()
+            .w_full()
+            .min_h(18)
+            .items_center()
+            .justify_between()
+            .gap(4)
+            .child(
+              h_flex()
+                .flex_1()
+                .min_w(0)
+                .items_center()
+                .gap(2.5)
+                .flex_wrap()
+                .children(
+                  settledWorkers.map((w) =>
+                    renderMagazineBlock({
+                      deck,
+                      w,
+                      maxDurMs: maxSettledDurMs,
+                      allWorkers: workers,
+                      mainTouched: tel?.touched ?? null,
+                      now,
+                      t,
+                      pal,
+                    }),
+                  ),
+                ),
+            )
+            .when(Boolean(abortSwarmKey || seqToggleKey || purgeKey), (ctrl) =>
+              ctrl.child(
+                h_flex()
+                  .flex_none()
+                  .items_center()
+                  .gap(2.5)
+                  .when(Boolean(abortSwarmKey), (c) => c.child(abortSwarmKey))
+                  .when(Boolean(seqToggleKey), (c) => c.child(seqToggleKey))
+                  .when(Boolean(purgeKey), (c) => c.child(purgeKey)),
+              ),
+            ),
+        ),
+      )
+      // Overlay / P4 CL / Verify / Recovery Bundle Batch Metadata Strip
+      .when(workers.length > 0, (el) => {
+        const metaStrip = renderBatchMetaStrip(deck, workers, t, pal);
+        return metaStrip ? el.child(metaStrip) : el;
+      }),
+  });
 }

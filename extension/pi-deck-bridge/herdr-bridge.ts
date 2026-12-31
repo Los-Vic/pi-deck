@@ -8,6 +8,7 @@ import type {
   WorkerRecord,
 } from "./harness-store.ts";
 import type { SubagentTouchedSpoolPayload, TouchedFileEntry } from "./touched-store.ts";
+import type { TelemetrySkillsSnapshot } from "./skill-tracker.ts";
 
 export const TELEMETRY_VERSION = 1;
 const DEBOUNCE_MS = 100;
@@ -152,6 +153,7 @@ export interface MainTelemetrySnapshot {
   context: TelemetryContextInfo;
   turns: number;
   cockpit?: TelemetryCockpitMetrics;
+  skills?: TelemetrySkillsSnapshot;
   lastCmdAck?: TelemetryCommandAck | null;
   tierBar: { items: TierCommandView[]; isCustomModel: boolean };
   promptBar?: PromptShortcutView[];
@@ -189,6 +191,7 @@ export interface SubagentTelemetrySnapshot {
   context: TelemetryContextInfo;
   turns: number;
   cockpit?: TelemetryCockpitMetrics;
+  skills?: TelemetrySkillsSnapshot;
   lastCmdAck?: TelemetryCommandAck | null;
   touched?: {
     totals: { files: number; added: number; removed: number };

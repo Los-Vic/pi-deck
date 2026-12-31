@@ -40,6 +40,7 @@ import {
   TouchedStore,
   type WorkspacePreSnapshot,
 } from "./touched-store.ts";
+import { SkillTracker } from "./skill-tracker.ts";
 
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 const VALID_THINKING = new Set<string>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -169,6 +170,8 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
   const harnessStore = new HarnessStore();
   const isSubagent = hasHerdr && harnessStore.isSubagent;
   const touchedStore = new TouchedStore();
+  const skillTracker = new SkillTracker();
+  const pendingReadArgs = new Map<string, { path: string; offset?: number; limit?: number }>();
   const costLedger = hasHerdr ? new CostLedgerStore() : undefined;
   const preDispatchSnapshots = new Map<string, Promise<WorkspacePreSnapshot>>();
   const pendingWritableByWorker = new Map<string, WorkspacePreSnapshot>();
@@ -523,6 +526,9 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
           startedAt: w.startedAt,
         }));
     },
+    getLoadedSkills: () => skillTracker.snapshot().loaded,
+    resolveSkillForReadPath: (rawPath, cwd) => skillTracker.resolveSkillForReadPath(rawPath, cwd),
+    getSkillStatus: (name) => skillTracker.getLoadedStatus(name),
     getEditorPaddingX: () => {
       const rawPad = (pi as { getSettings?: () => { editorPaddingX?: unknown } }).getSettings?.()?.editorPaddingX;
       return typeof rawPad === "number" && Number.isFinite(rawPad) && rawPad >= 2 ? Math.floor(rawPad) : 2;
@@ -579,6 +585,9 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
               ctx.thinkingLevel,
             )
           : { items: [] };
+        const activeWorkers = isSubagent
+          ? []
+          : harnessStore.snapshot().filter((w) => w.status === "working" || w.status === "blocked");
         return {
           deckTitle: readDeckTitle(),
           terminalId: HC_TERMINAL_ID,
@@ -596,9 +605,9 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
           cacheHitPct: cockpit.cacheHitPct ?? getSessionCacheHitPct(),
           totalCost,
           speedHistory: cockpit.speedHistory,
-          liveWorkerCount: isSubagent
-            ? 0
-            : harnessStore.snapshot().filter((w) => w.status === "working" || w.status === "blocked").length,
+          phaseHistory: cockpit.phaseHistory.slice(-MAX_PHASE_HISTORY).map((h) => ({ ...h })),
+          liveWorkerCount: activeWorkers.length,
+          workers: activeWorkers.map((w) => ({ role: w.role, status: w.status })),
           touchedFiles: (Array.isArray(touchedList) ? touchedList : [])
             .map((f) => ({
               path: f.relPath || f.absPath || "",
@@ -610,6 +619,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
           tiers: Array.isArray(tierBar?.items)
             ? tierBar.items.map((i) => ({ cmdName: i.cmdName, active: Boolean(i.active) }))
             : [],
+          skills: skillTracker.snapshot(),
         };
       };
 
@@ -726,6 +736,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         context,
         turns: harnessStore.selfTurns,
         cockpit: buildCockpitMetrics(),
+        skills: skillTracker.snapshot(),
         lastCmdAck,
         touched: {
           totals: touchedStore.totals(),
@@ -800,6 +811,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       context,
       turns: harnessStore.selfTurns,
       cockpit: buildCockpitMetrics(),
+      skills: skillTracker.snapshot(),
       lastCmdAck,
       tierBar,
       promptBar: discoverPromptShortcuts(ctx.cwd, trusted),
@@ -1131,7 +1143,9 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     lastCmdAck = null;
     preDispatchSnapshots.clear();
     pendingWritableByWorker.clear();
+    pendingReadArgs.clear();
     costLedger?.resetCache();
+    skillTracker.syncCatalogFromCommands(pi.getCommands?.());
 
     if (isSubagent) {
       const branch = ctx.sessionManager.getBranch();
@@ -1139,6 +1153,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       harnessStore.setSelfTurnCount(countBranchUserTurns(ctx));
       touchedStore.restoreFromBranch(branch, ctx.cwd);
       restoreCockpitFromBranch(branch);
+      skillTracker.rebuildFromBranch(branch, ctx.cwd);
       ensureHerdrBridge();
       herdrBridge?.publishNow();
       if (ctx.mode === "tui") {
@@ -1163,6 +1178,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     touchedStore.restoreFromBranch(branch, ctx.cwd);
     harnessStore.restoreFromBranch(branch, ctx.cwd, trusted);
     restoreCockpitFromBranch(branch);
+    skillTracker.rebuildFromBranch(branch, ctx.cwd);
     ensureHerdrBridge();
     herdrBridge?.publishNow();
 
@@ -1325,8 +1341,20 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     }
   });
 
+  pi.on("input", (event, ctx) => {
+    currentCtx = ctx;
+    if (typeof event?.text === "string" && skillTracker.recordSlashInput(event.text)) {
+      syncUi(ctx, true);
+      publish();
+    }
+    return undefined;
+  });
+
   pi.on("before_agent_start", (event, ctx) => {
     currentCtx = ctx;
+    skillTracker.syncCatalogFromSystemPrompt(
+      (event as { systemPromptOptions?: { skills?: unknown } })?.systemPromptOptions?.skills,
+    );
     if (event.messageType === "user") {
       harnessStore.setSelfTurnCount(harnessStore.selfTurns + 1);
       touchedStore.advanceTurn();
@@ -1385,11 +1413,21 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       herdrBridge?.schedulePublish();
       return;
     }
-    if (!isSubagent && event.message.role === "user") {
-      const text = extractMessageText(event.message.content);
-      const inbound = harnessStore.observeInboundText(text);
-      if (inbound.matched) {
-        consumeWritableSnapshots(inbound.matchedWorkers, sessionEpoch);
+    if (event.message.role === "user") {
+      const skillChanged = skillTracker.recordMessageContent(event.message.content);
+      if (skillChanged) {
+        syncUi(ctx, true);
+      }
+      if (!isSubagent) {
+        const text = extractMessageText(event.message.content);
+        const inbound = harnessStore.observeInboundText(text);
+        if (inbound.matched) {
+          consumeWritableSnapshots(inbound.matchedWorkers, sessionEpoch);
+          publish();
+          return;
+        }
+      }
+      if (skillChanged) {
         publish();
         return;
       }
@@ -1417,6 +1455,19 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     }
     syncUi(ctx, true);
 
+    if (event.toolName === "read") {
+      const a = event.args && typeof event.args === "object" ? (event.args as Record<string, unknown>) : {};
+      const rawPath = typeof a.path === "string" ? a.path : typeof a.file_path === "string" ? a.file_path : "";
+      if (rawPath) {
+        pendingReadArgs.set(event.toolCallId, {
+          path: rawPath,
+          offset: typeof a.offset === "number" && Number.isFinite(a.offset) ? a.offset : undefined,
+          limit: typeof a.limit === "number" && Number.isFinite(a.limit) ? a.limit : undefined,
+        });
+      }
+      herdrBridge?.schedulePublish();
+      return;
+    }
     if (event.toolName === "edit" || event.toolName === "write") {
       touchedStore.captureBeforeTool(event.toolCallId, event.toolName, event.args, ctx.cwd);
       herdrBridge?.schedulePublish();
@@ -1479,6 +1530,33 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     }
     syncUi(ctx, true);
 
+    if (event.toolName === "read") {
+      const savedArgs = pendingReadArgs.get(event.toolCallId);
+      pendingReadArgs.delete(event.toolCallId);
+      const resContent =
+        event.result && typeof event.result === "object"
+          ? (event.result as { content?: unknown }).content ?? event.result
+          : event.result;
+      const resultText = extractMessageText(resContent);
+      const readRes = savedArgs
+        ? skillTracker.recordReadToolEnd({
+            path: savedArgs.path,
+            offset: savedArgs.offset,
+            limit: savedArgs.limit,
+            resultText,
+            isError: event.isError,
+            cwd: ctx.cwd,
+            now,
+          })
+        : null;
+      if (readRes) {
+        syncUi(ctx, true);
+        publish();
+      } else {
+        herdrBridge?.schedulePublish();
+      }
+      return;
+    }
     if (event.toolName === "edit" || event.toolName === "write") {
       if (touchedStore.finalizeAfterTool(event.toolCallId, event.isError)) {
         if (isSubagent) {
@@ -1600,6 +1678,9 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       tokensBefore,
       reason: typeof event.reason === "string" ? event.reason : null,
     };
+    if (skillTracker.markCompacted()) {
+      syncUi(ctx, true);
+    }
     if (ctx.mode === "tui" && cockpitUi.isEnabled()) {
       const afterInfo = buildContextInfo(ctx);
       pi.appendEntry(COMPACT_CARD_ENTRY_TYPE, {
@@ -1644,6 +1725,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     }
     preDispatchSnapshots.clear();
     pendingWritableByWorker.clear();
+    pendingReadArgs.clear();
     costLedger?.resetCache();
     if (isSubagent) {
       const branch = ctx.sessionManager.getBranch();
@@ -1651,6 +1733,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       harnessStore.setSelfTurnCount(countBranchUserTurns(ctx));
       touchedStore.restoreFromBranch(branch, ctx.cwd);
       restoreCockpitFromBranch(branch);
+      skillTracker.rebuildFromBranch(branch, ctx.cwd);
       herdrBridge?.publishNow();
       if (ctx.mode === "tui") {
         cockpitUi.apply(ctx);
@@ -1673,6 +1756,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     touchedStore.restoreFromBranch(branch, ctx.cwd);
     harnessStore.restoreFromBranch(branch, ctx.cwd, trusted);
     restoreCockpitFromBranch(branch);
+    skillTracker.rebuildFromBranch(branch, ctx.cwd);
     if (ctx.mode === "tui") {
       cockpitUi.apply(ctx);
       startPoller(epoch);
@@ -1700,8 +1784,10 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       currentCtx = undefined;
       preDispatchSnapshots.clear();
       pendingWritableByWorker.clear();
+      pendingReadArgs.clear();
       harnessStore.reset();
       touchedStore.reset();
+      skillTracker.clearLoaded();
       resetCockpit();
     }
   });

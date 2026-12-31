@@ -11,9 +11,11 @@ import {
   phaseToneToken,
   renderBrailleOscilloscope,
   renderDiffRatioBar,
+  renderDispatchMagazine,
   renderGradientRule,
   renderSegmentedFuelGauge,
 } from "./tui-avionics.ts";
+import type { TelemetrySkillsSnapshot } from "./skill-tracker.ts";
 
 export interface HudTouchedFileItem {
   path: string;
@@ -24,6 +26,24 @@ export interface HudTouchedFileItem {
 export interface HudTierItem {
   cmdName: string;
   active: boolean;
+}
+
+export interface HudWorkerItem {
+  role: string;
+  status?: string;
+}
+
+export interface HudPhaseHistoryItem {
+  phase: string;
+  startedAt: number;
+  endedAt: number | null;
+  toolName?: string;
+}
+
+export interface HudPhaseDutyCycle {
+  thinkPct: number;
+  toolPct: number;
+  streamPct: number;
 }
 
 export interface HudOverlaySnapshot {
@@ -43,9 +63,13 @@ export interface HudOverlaySnapshot {
   cacheHitPct: number | null;
   totalCost: number;
   speedHistory: ReadonlyArray<number>;
+  phaseHistory?: ReadonlyArray<HudPhaseHistoryItem>;
+  phaseDutyCycle?: HudPhaseDutyCycle;
   liveWorkerCount: number;
+  workers?: ReadonlyArray<HudWorkerItem>;
   touchedFiles: ReadonlyArray<HudTouchedFileItem>;
   tiers: ReadonlyArray<HudTierItem>;
+  skills?: TelemetrySkillsSnapshot;
 }
 
 export type HudOverlayAction =
@@ -150,21 +174,130 @@ function renderDualRateHudTachometer(
   return { barLine: bar, scaleLine };
 }
 
+function normalizeDutyCycleTriplet(rawThink: number, rawTool: number, rawStream: number): HudPhaseDutyCycle | null {
+  const safeT = Number.isFinite(rawThink) && rawThink > 0 ? rawThink : 0;
+  const safeO = Number.isFinite(rawTool) && rawTool > 0 ? rawTool : 0;
+  const safeS = Number.isFinite(rawStream) && rawStream > 0 ? rawStream : 0;
+  const total = safeT + safeO + safeS;
+  if (total <= 0) return null;
+
+  let thinkPct = Math.round((safeT / total) * 100);
+  let toolPct = Math.round((safeO / total) * 100);
+  let streamPct = Math.round((safeS / total) * 100);
+  const diff = 100 - (thinkPct + toolPct + streamPct);
+  if (diff !== 0) {
+    if (thinkPct >= toolPct && thinkPct >= streamPct) thinkPct = Math.max(0, thinkPct + diff);
+    else if (toolPct >= thinkPct && toolPct >= streamPct) toolPct = Math.max(0, toolPct + diff);
+    else streamPct = Math.max(0, streamPct + diff);
+  }
+  return { thinkPct, toolPct, streamPct };
+}
+
+export function computePhaseDutyCycle(
+  snap: Pick<HudOverlaySnapshot, "phaseDutyCycle" | "phaseHistory" | "isWorking">,
+  now = Date.now(),
+): HudPhaseDutyCycle | null {
+  if (snap.phaseDutyCycle) {
+    return normalizeDutyCycleTriplet(
+      snap.phaseDutyCycle.thinkPct,
+      snap.phaseDutyCycle.toolPct,
+      snap.phaseDutyCycle.streamPct,
+    );
+  }
+  const history = snap.phaseHistory;
+  if (!Array.isArray(history) || history.length === 0) return null;
+
+  let thinkMs = 0;
+  let toolMs = 0;
+  let streamMs = 0;
+  for (const entry of history) {
+    if (!entry || typeof entry.startedAt !== "number" || !Number.isFinite(entry.startedAt)) continue;
+    const end =
+      typeof entry.endedAt === "number" && Number.isFinite(entry.endedAt) && entry.endedAt >= entry.startedAt
+        ? entry.endedAt
+        : snap.isWorking
+          ? Math.max(entry.startedAt, now)
+          : entry.startedAt;
+    const dur = Math.max(0, end - entry.startedAt);
+    if (dur <= 0) continue;
+    if (entry.phase === "thinking" || entry.phase === "compacting") {
+      thinkMs += dur;
+    } else if (entry.phase === "tool" || entry.phase === "waiting_sub") {
+      toolMs += dur;
+    } else if (entry.phase === "streaming") {
+      streamMs += dur;
+    }
+  }
+  return normalizeDutyCycleTriplet(thinkMs, toolMs, streamMs);
+}
+
+function renderPhaseDutyCycle(
+  duty: HudPhaseDutyCycle,
+  innerW: number,
+  theme: AvionicsThemeLike,
+): { legendLine: string; barLine: string } {
+  const safeW = Math.max(12, innerW);
+  const ink = (s: string) => theme.fg("toolTitle", s);
+  const muted = (s: string) => theme.fg("muted", s);
+
+  const channels = [
+    { key: "think", label: "THINK", pct: duty.thinkPct, token: "accent", glyph: "█" },
+    { key: "tool", label: "TOOL", pct: duty.toolPct, token: "mdCode", glyph: "▓" },
+    { key: "stream", label: "STREAM", pct: duty.streamPct, token: "warning", glyph: "█" },
+  ] as const;
+
+  const active = channels.filter((c) => c.pct > 0);
+  let barLine = "";
+  if (active.length === 0) {
+    barLine = theme.fg("border", "░".repeat(safeW));
+  } else {
+    const sumPct = active.reduce((acc, c) => acc + c.pct, 0) || 100;
+    const cols = active.map((c) => Math.max(1, Math.round((c.pct / sumPct) * safeW)));
+    let delta = safeW - cols.reduce((acc, n) => acc + n, 0);
+    while (delta !== 0) {
+      let bestIdx = 0;
+      for (let i = 1; i < cols.length; i++) {
+        if (delta > 0 ? active[i]!.pct > active[bestIdx]!.pct : cols[i]! > cols[bestIdx]!) {
+          bestIdx = i;
+        }
+      }
+      if (delta < 0 && cols[bestIdx]! <= 1) break;
+      cols[bestIdx] = cols[bestIdx]! + (delta > 0 ? 1 : -1);
+      delta += delta > 0 ? -1 : 1;
+    }
+    barLine = active.map((c, i) => theme.fg(c.token, c.glyph.repeat(Math.max(0, cols[i]!)))).join("");
+  }
+
+  const legendLeft = muted("DUTY");
+  const legendRight = channels
+    .map((c) => `${theme.fg(c.token, c.glyph)} ${ink(c.label)} ${muted(`${c.pct}%`)}`)
+    .join("  ");
+  const gap = Math.max(1, safeW - visibleWidth(legendLeft) - visibleWidth(legendRight));
+  const legendLine =
+    visibleWidth(legendLeft) + visibleWidth(legendRight) + 1 <= safeW
+      ? legendLeft + " ".repeat(gap) + legendRight
+      : legendRight;
+
+  return { legendLine, barLine };
+}
+
 export function renderHudOverlayLines(
   snap: HudOverlaySnapshot,
   width: number,
   theme: AvionicsThemeLike,
 ): string[] {
   const safeW = Math.max(44, width);
-  const innerW = safeW - 4; // "│ " + inner + " │"
+  const innerW = safeW - 2; // "▍ " + inner (borderless optical lens)
   const border = (s: string) => theme.fg("border", s);
   const accent = (s: string) => theme.fg("accent", s);
   const dim = (s: string) => theme.fg("dim", s);
   const muted = (s: string) => theme.fg("muted", s);
   const ink = (s: string) => theme.fg("toolTitle", s);
 
-  const frameRow = (content: string): string =>
-    border("│ ") + padExact(content, innerW) + border(" │");
+  const phaseToken = phaseToneToken(snap.phase, false);
+  const phaseLabel = snap.isWorking ? snap.phase.toUpperCase() : "IDLE";
+  const lensRow = (content: string, bladeToken = "border"): string =>
+    theme.fg(bladeToken, "▍") + " " + padExact(content, innerW);
 
   const budget = computeCompactionBudget({
     tokens: snap.tokens,
@@ -173,63 +306,50 @@ export function renderHudOverlayLines(
     compactionEnabled: snap.compactionEnabled,
   });
 
-  const phaseToken = phaseToneToken(snap.phase, false);
-  const phaseLabel = snap.isWorking ? snap.phase.toUpperCase() : "STANDBY";
+  // Top optical gradient ruler (borderless lens, no 4-sided box chrome)
+  const lines: string[] = [renderGradientRule(safeW, "accent", "border", theme, "━")];
 
-  // Top frame
+  // Header strip
   const title =
-    accent("◈ ") +
-    bold(theme, ink("PI-DECK // TACTICAL HUD")) +
-    (snap.terminalId ? muted(` [${snap.terminalId}]`) : "");
-  const rightStatus =
-    theme.fg(phaseToken, `● ${phaseLabel}`) +
-    dim(" · ") +
-    ink(snap.thinkingLevel.toUpperCase());
-  const topTitleW = visibleWidth(title);
-  const topRightW = visibleWidth(rightStatus);
-  const topFillW = Math.max(1, safeW - 4 - topTitleW - topRightW);
-  const topFrame =
-    accent("┌─ ") +
-    title +
-    " " +
-    renderGradientRule(Math.max(1, topFillW - 2), "accent", "border", theme) +
-    " " +
-    rightStatus +
-    accent(" ─┐");
+    bold(theme, ink("PI-DECK")) +
+    (snap.terminalId ? dim(` · ${snap.terminalId}`) : "");
+  const thinkUpper = (snap.thinkingLevel || "off").toUpperCase();
+  const thinkPlate = thinkUpper !== "OFF" ? dim(" · ") + ink(`[${thinkUpper}]`) : "";
+  const rightStatus = theme.fg(phaseToken, `● ${phaseLabel}`) + thinkPlate;
+  const headGap = Math.max(1, innerW - visibleWidth(title) - visibleWidth(rightStatus));
+  lines.push(lensRow(title + " ".repeat(headGap) + rightStatus, "accent"));
 
-  const lines: string[] = [truncateToWidth(topFrame, safeW, "")];
+  // Identity + magazine worker summary
+  const idLeft = `${muted(snap.modelId || "unknown")}${snap.provider ? dim(` · ${snap.provider}`) : ""}`;
+  const workerMag =
+    Array.isArray(snap.workers) && snap.workers.length > 0
+      ? renderDispatchMagazine(snap.workers, theme, 5)
+      : snap.liveWorkerCount > 0
+        ? theme.fg("warning", `▮ ×${snap.liveWorkerCount}`)
+        : "";
+  const idGap = Math.max(1, innerW - visibleWidth(idLeft) - visibleWidth(workerMag));
+  lines.push(lensRow(workerMag ? idLeft + " ".repeat(idGap) + workerMag : idLeft, "border"));
+  lines.push(renderGradientRule(safeW, "border", "border", theme));
 
-  // Identity row
-  const idLeft = `${bold(theme, ink(snap.modelId || "unknown"))}  ${dim(snap.provider.toUpperCase())}`;
-  const idRight =
-    snap.liveWorkerCount > 0
-      ? theme.fg("warning", `◆ ${snap.liveWorkerCount} LIVE WORKERS`)
-      : dim("SOLO FLIGHT");
-  const idGap = Math.max(1, innerW - visibleWidth(idLeft) - visibleWidth(idRight));
-  lines.push(frameRow(idLeft + " ".repeat(idGap) + idRight));
-  lines.push(frameRow(renderGradientRule(innerW, "accent", "border", theme)));
-
-  // Section 1: Dual-rate Context Tachometer + 12-cell TO CMP Fuel Gauge
+  // Section 1: Dual-rate Context tachometer + 6-cell fuel gauge
   const pctStr =
     typeof snap.percent === "number" && Number.isFinite(snap.percent)
       ? `${snap.percent.toFixed(1)}%`
       : "—";
   const ctxHeadLeft =
-    accent("▸ ") +
-    bold(theme, ink("CONTEXT REACTOR")) +
-    `  ${bold(theme, theme.fg(budget.isOverGate ? "error" : "toolTitle", pctStr))}` +
-    dim(`  ${fmtTok(snap.tokens)} / ${fmtTok(snap.contextWindow)}`);
+    bold(theme, theme.fg(budget.isOverGate ? "error" : "toolTitle", pctStr)) +
+    muted(`  ${fmtTok(snap.tokens)} / ${fmtTok(snap.contextWindow)}`);
   const ctxHeadRight = budget.hasCustomGate && budget.compactAtPct !== null
-    ? theme.fg("warning", `CMP ${Math.round(budget.compactAtPct)}% (${fmtTok(budget.compactAtTokens)})`)
-    : dim("AUTO");
+    ? theme.fg("warning", `▲ ${Math.round(budget.compactAtPct)}% (${fmtTok(budget.compactAtTokens)})`)
+    : "";
   const ctxGap = Math.max(1, innerW - visibleWidth(ctxHeadLeft) - visibleWidth(ctxHeadRight));
-  lines.push(frameRow(ctxHeadLeft + " ".repeat(ctxGap) + ctxHeadRight));
+  lines.push(lensRow(ctxHeadRight ? ctxHeadLeft + " ".repeat(ctxGap) + ctxHeadRight : ctxHeadLeft, budget.isOverGate ? "error" : "accent"));
 
   const tach = renderDualRateHudTachometer(snap.percent, budget.compactAtPct, innerW, theme);
-  lines.push(frameRow(tach.barLine));
-  lines.push(frameRow(tach.scaleLine));
+  lines.push(lensRow(tach.barLine));
+  lines.push(lensRow(tach.scaleLine));
 
-  // 12-cell depleting TO CMP fuel strip
+  // 6-cell depleting fuel gauge aligned with sidebar & footer geometry
   const fuelPct = budget.hasCustomGate
     ? budget.toCompactPct
     : typeof snap.percent === "number"
@@ -240,7 +360,7 @@ export function renderHudOverlayLines(
     : fuelPct !== null && fuelPct <= 22
       ? "warning"
       : "mdCode";
-  const fuelLabel = budget.isOverGate ? "OVER CMP" : budget.hasCustomGate ? "TO CMP  " : "FREE    ";
+  const fuelLabel = budget.isOverGate ? "OVER" : "FUEL";
   const fuelVal = budget.isOverGate
     ? `+${fmtTok(budget.spilloverTokens)}`
     : budget.hasCustomGate
@@ -248,22 +368,19 @@ export function renderHudOverlayLines(
       : snap.contextWindow && snap.tokens !== null
         ? fmtTok(Math.max(0, snap.contextWindow - snap.tokens))
         : "—";
-  const fuelCells = renderSegmentedFuelGauge(fuelPct, 12, fuelTone, theme, true);
-  const fuelRowLeft = `${theme.fg(fuelTone, "▪")} ${muted(fuelLabel)} ${fuelCells}`;
-  const fuelRowRight = bold(theme, theme.fg(fuelTone, fuelVal)) + (fuelPct !== null ? dim(` (${Math.round(fuelPct)}%)`) : "");
+  const fuelCells = renderSegmentedFuelGauge(fuelPct, 6, fuelTone, theme);
+  const fuelRowLeft = `${muted(fuelLabel)}  ${fuelCells}`;
+  const fuelRowRight =
+    bold(theme, theme.fg(fuelTone, fuelVal)) +
+    (fuelPct !== null ? dim(` ${Math.round(fuelPct)}%`) : "");
   const fuelGap = Math.max(1, innerW - visibleWidth(fuelRowLeft) - visibleWidth(fuelRowRight));
-  lines.push(frameRow(fuelRowLeft + " ".repeat(fuelGap) + fuelRowRight));
+  lines.push(lensRow(fuelRowLeft + " ".repeat(fuelGap) + fuelRowRight, fuelTone));
 
-  lines.push(frameRow(renderGradientRule(innerW, "border", "border", theme)));
+  lines.push(renderGradientRule(safeW, "border", "border", theme));
 
-  // Section 2: 3-row Braille Throughput Oscilloscope + Live Telemetry Stack
-  const oscHeadLeft = accent("▸ ") + bold(theme, ink("THROUGHPUT OSCILLOSCOPE"));
+  // Section 2: 3-row Braille oscilloscope waveform + compact telemetry
   const peakSpeed = snap.speedHistory.length > 0 ? Math.max(...snap.speedHistory, snap.tokPerSec ?? 0) : (snap.tokPerSec ?? 0);
-  const oscHeadRight = peakSpeed > 0 ? dim(`PEAK ${Math.round(peakSpeed)} tok/s`) : dim("IDLE");
-  const oscGap = Math.max(1, innerW - visibleWidth(oscHeadLeft) - visibleWidth(oscHeadRight));
-  lines.push(frameRow(oscHeadLeft + " ".repeat(oscGap) + oscHeadRight));
-
-  const rightStackW = Math.min(24, Math.max(18, Math.floor(innerW * 0.36)));
+  const rightStackW = Math.min(20, Math.max(14, Math.floor(innerW * 0.30)));
   const oscCols = Math.max(12, innerW - rightStackW - 3);
   const oscSamples =
     snap.tokPerSec && snap.tokPerSec > 0
@@ -271,53 +388,109 @@ export function renderHudOverlayLines(
       : snap.speedHistory;
   const oscRows = renderBrailleOscilloscope(oscSamples, oscCols, 3, phaseToken, theme);
   const statLines = [
-    `${dim("SPEED ")} ${bold(theme, ink(snap.tokPerSec ? `${Math.round(snap.tokPerSec)} tok/s` : "—"))}`,
-    `${dim("CACHE ")} ${theme.fg("mdCode", snap.cacheHitPct !== null ? `${Math.round(snap.cacheHitPct)}%` : "—")}`,
-    `${dim("BURN  ")} ${bold(theme, ink(`$${snap.totalCost.toFixed(2)}`))}`,
+    `${dim("SPD")}  ${bold(theme, ink(snap.tokPerSec ? `${Math.round(snap.tokPerSec)} t/s` : peakSpeed > 0 ? `pk ${Math.round(peakSpeed)}` : "—"))}`,
+    `${dim("HIT")}  ${theme.fg("mdCode", snap.cacheHitPct !== null ? `${Math.round(snap.cacheHitPct)}%` : "—")}`,
+    `${dim("USD")}  ${bold(theme, ink(`$${snap.totalCost.toFixed(2)}`))}`,
   ];
   for (let r = 0; r < 3; r++) {
-    lines.push(frameRow(`${oscRows[r]} ${border("│")} ${statLines[r]}`));
+    lines.push(lensRow(`${oscRows[r]} ${border("│")} ${statLines[r]}`));
   }
 
-  // Section 3: Touched Files Heat Strip (if any)
+  // Section 2b: Cognitive Phase Duty-Cycle Bar (optional, mirrors v3 sidebar Logic Analyzer)
+  const duty = computePhaseDutyCycle(snap);
+  if (duty) {
+    lines.push(renderGradientRule(safeW, "border", "border", theme));
+    const { legendLine, barLine } = renderPhaseDutyCycle(duty, innerW, theme);
+    lines.push(lensRow(legendLine, "accent"));
+    lines.push(lensRow(barLine, "border"));
+  }
+
+  // Section 2c: Loaded Skills Matrix (mirrors catalog / active status)
+  if (snap.skills && (snap.skills.loaded.length > 0 || snap.skills.availableCount > 0)) {
+    lines.push(renderGradientRule(safeW, "border", "border", theme));
+    const sk = snap.skills;
+    const skLeft = muted("SKILLS");
+    const countParts = [
+      `${theme.fg(sk.fullCount > 0 ? "mdCode" : "toolTitle", String(sk.fullCount))}${muted(` / ${sk.availableCount}`)}`,
+    ];
+    if (sk.partialCount > 0) countParts.push(theme.fg("warning", `${sk.partialCount} PART`));
+    if (sk.compactedCount > 0) countParts.push(dim(`${sk.compactedCount} CMP`));
+    const skRight = countParts.join(dim(" · "));
+    const skGap = Math.max(1, innerW - visibleWidth(skLeft) - visibleWidth(skRight));
+    lines.push(lensRow(skLeft + " ".repeat(skGap) + skRight, sk.fullCount > 0 ? "mdCode" : sk.partialCount > 0 ? "warning" : "border"));
+
+    if (sk.loaded.length > 0) {
+      const chips = sk.loaded.map((item) => {
+        const cleanName = item.name.replace(/[\r\n\t]+/g, " ").trim();
+        if (item.status === "full") return theme.fg("mdCode", `❖ ${cleanName}`);
+        if (item.status === "partial") return theme.fg("warning", `◈ ${cleanName}`);
+        return dim(`◇ ${cleanName}`);
+      });
+      let row = "";
+      let shown = 0;
+      for (let i = 0; i < chips.length; i++) {
+        const chip = chips[i]!;
+        const rest = chips.length - (i + 1);
+        const suffix = rest > 0 ? dim(`  +${rest}`) : "";
+        const candidate = row ? `${row}  ${chip}` : chip;
+        if (visibleWidth(candidate) + visibleWidth(suffix) <= innerW) {
+          row = candidate;
+          shown = i + 1;
+        } else {
+          if (shown === 0) {
+            const budget = Math.max(1, innerW - visibleWidth(suffix));
+            row = truncateToWidth(chip, budget, "…");
+            shown = 1;
+          }
+          break;
+        }
+      }
+      const remaining = chips.length - shown;
+      if (remaining > 0) {
+        row = `${row}${dim(`  +${remaining}`)}`;
+      }
+      lines.push(lensRow(row, "border"));
+    }
+  }
+
+  // Section 3: Magazine active/worker summary (if workers present)
+  if (snap.liveWorkerCount > 0 || (Array.isArray(snap.workers) && snap.workers.length > 0)) {
+    const magContent =
+      Array.isArray(snap.workers) && snap.workers.length > 0
+        ? renderDispatchMagazine(snap.workers, theme, 8)
+        : theme.fg("warning", `▮ ×${snap.liveWorkerCount}`);
+    const wLabel = dim("WORKERS");
+    const wGap = Math.max(1, innerW - visibleWidth(wLabel) - visibleWidth(magContent));
+    lines.push(lensRow(wLabel + " ".repeat(wGap) + magContent, "warning"));
+  }
+
+  // Section 4: Barcode Touched files list
   if (snap.touchedFiles.length > 0) {
-    lines.push(frameRow(renderGradientRule(innerW, "border", "border", theme)));
-    lines.push(
-      frameRow(
-        accent("▸ ") +
-          bold(theme, ink(`TOUCHED FILES (${snap.touchedFiles.length})`)),
-      ),
-    );
+    lines.push(renderGradientRule(safeW, "border", "border", theme));
     for (const f of snap.touchedFiles.slice(0, 4)) {
       const bar = renderDiffRatioBar(f.added, f.removed, 8, theme);
       const stats = `${theme.fg("success", `+${f.added}`)} ${theme.fg("error", `-${f.removed}`)} ${bar}`;
       const pathBudget = Math.max(10, innerW - visibleWidth(stats) - 2);
       const p = truncateToWidth(f.path, pathBudget, "…");
       const gap = Math.max(1, innerW - visibleWidth(p) - visibleWidth(stats));
-      lines.push(frameRow(`${muted(p)}${" ".repeat(gap)}${stats}`));
+      lines.push(lensRow(`${muted(p)}${" ".repeat(gap)}${stats}`));
     }
   }
 
-  // Bottom action bar
+  // Hardware keycap bottom bar
+  lines.push(renderGradientRule(safeW, "border", "accent", theme));
   const tierHints = snap.tiers
     .slice(0, 3)
-    .map((t, idx) =>
-      t.active
-        ? bold(theme, accent(`[${idx + 1}] /${t.cmdName}`))
-        : muted(`[${idx + 1}] /${t.cmdName}`),
-    )
+    .map((t, idx) => {
+      const label = `[${idx + 1}] ${t.cmdName.toUpperCase()}`;
+      return t.active ? bold(theme, accent(label)) : muted(label);
+    })
     .join("  ");
-  const actionHints = [tierHints, muted("[C] Compact"), dim("[Esc/Q] Close")]
+  const actionHints = [tierHints, muted("[C] COMPACT"), dim("[ESC] CLOSE")]
     .filter(Boolean)
-    .join("  ");
-  const botFillW = Math.max(1, safeW - 4 - visibleWidth(actionHints));
-  const botFrame =
-    accent("└─ ") +
-    actionHints +
-    " " +
-    renderGradientRule(Math.max(1, botFillW - 1), "border", "accent", theme) +
-    accent("┘");
-  lines.push(truncateToWidth(botFrame, safeW, ""));
+    .join("   ");
+  lines.push(lensRow(actionHints, "accent"));
+  lines.push(renderGradientRule(safeW, "accent", "border", theme, "━"));
 
   return lines;
 }

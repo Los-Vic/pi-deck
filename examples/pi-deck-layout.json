@@ -83,7 +83,7 @@
           "id": "sidebar-top",
           "type": "block",
           "content": { "mod": "pi-deck", "props": { "part": "top" } },
-          "size": { "px": 46 },
+          "size": { "px": 30 },
           "window_drag": true
         },
         {
@@ -97,7 +97,7 @@
           "id": "sidebar-footer",
           "type": "block",
           "content": { "mod": "pi-deck", "props": { "part": "foot" } },
-          "size": { "px": 32 }
+          "size": { "px": 24 }
         }
       ],
       "size": { "px": 296 },

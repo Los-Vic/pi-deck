@@ -1,9 +1,10 @@
-// Cyber-avionics Spaces panel & context menus for pi-deck.
-// Preserves full Herdr workspace space capabilities (git repo/worktree grouping,
-// ahead/behind tracking, multi-machine support, drag-to-reorder, color marks,
-// and rail mode) in pi-deck's chamfered carbon-weave visual language.
+// MONOLITH v2 Spaces panel & context menus for pi-deck.
+// Preserves full Herdr workspace space capabilities (git repo/worktree discovery
+// & switching, ahead/behind tracking, multi-machine support, drag-to-reorder,
+// color marks, and rail mode) as a Hardware Sequencer Keycap Strip with
+// right-outboard HoverCard Optical Lenses.
 
-import { div } from "gpui-kit";
+import { div, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import {
   spaces,
@@ -24,21 +25,35 @@ import {
   layoutOptions,
 } from "herdr";
 import {
+  MONOLITH_SURFACE,
   withAlpha,
   monoFont,
-  displayFont,
   deckPalette,
   deckIcon,
   luminanceHex,
   formatShortcut,
-  renderOpticalGlow,
 } from "./chrome_primitives.js";
+import {
+  renderKeycap,
+  renderOpticalLensShell,
+  renderLensActionButton,
+  wrapHoverLens,
+} from "./lens_primitives.js";
+import { renderSectorCartridgeShell } from "./mecha_shapes.js";
+
+const canPaint = typeof PathBuilder?.stroke === "function";
 
 const RAIL_CELL = 32;
 const FALLBACK = 60000;
 const AT_ONCE = 6;
+const KEYCAP_H = 30;
+const NEW_KEYCAP_W = 26;
 
-const base = (path) => path.replace(/\/+$/, "").split("/").pop();
+const base = (path) => String(path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+const normPath = (p) => {
+  const s = String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^[a-zA-Z]:\//.test(s) ? s.toLowerCase() : s;
+};
 const repoName = (common) => {
   if (common.endsWith("/.git")) return base(common.slice(0, -5));
   const own = base(common);
@@ -46,6 +61,40 @@ const repoName = (common) => {
     ? base(common.slice(0, -own.length - 1))
     : own.replace(/\.git$/, "");
 };
+
+function parseWorktreesPorcelain(stdout) {
+  const blocks = String(stdout || "")
+    .trim()
+    .split(/\n\s*\n/)
+    .filter(Boolean);
+  const out = [];
+  for (const block of blocks) {
+    let wtPath = null;
+    let branch = null;
+    let bare = false;
+    let detached = false;
+    for (const line of block.split(/\r?\n/)) {
+      if (line.startsWith("worktree ")) wtPath = line.slice(9).trim();
+      else if (line.startsWith("branch ")) {
+        branch = line.slice(7).trim().replace(/^refs\/heads\//, "");
+      } else if (line === "bare") bare = true;
+      else if (line === "detached") detached = true;
+    }
+    if (wtPath && !bare) {
+      out.push({
+        path: wtPath,
+        branch: branch || (detached ? "(detached)" : base(wtPath)),
+        detached,
+      });
+    }
+  }
+  return out;
+}
+
+function sequencerPerRow(count) {
+  if (count <= 4) return Math.max(1, count);
+  return count <= 6 ? 3 : 4;
+}
 
 async function both(a, b) {
   const done = await Promise.allSettled([a, b]);
@@ -73,6 +122,30 @@ function spaceLocations(sp, ps) {
     return { machine, cwd, key: JSON.stringify([machine, cwd]) };
   });
   return { spaceByTab, locations };
+}
+
+function spaceActivity(w, ps) {
+  const tabIds = new Set((w.tabs ?? []).map((tab) => tab.id));
+  let hasBlocked = w.status === "blocked";
+  let hasWorking = w.status === "working";
+  let hasDone = w.status === "done";
+  for (const p of ps) {
+    if (!tabIds.has(p.tab)) continue;
+    if (p.status === "blocked") hasBlocked = true;
+    else if (p.status === "working") hasWorking = true;
+    else if (p.status === "done") hasDone = true;
+  }
+  if (hasBlocked) return "blocked";
+  if (hasWorking) return "working";
+  if (hasDone) return "done";
+  return "idle";
+}
+
+function ledColor(t, activity) {
+  if (activity === "blocked") return t.blocked || t.ansi3 || "#d6a363";
+  if (activity === "working") return t.working || t.accent || "#e35d3c";
+  if (activity === "done") return t.ansi2 || "#7fa882";
+  return null;
 }
 
 export const PALETTE = [
@@ -129,12 +202,8 @@ function letterMark(name, fill, size, textSize) {
     .child(EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?"));
 }
 
-function statusGlyph(status) {
-  return status === "blocked" || status === "done" ? "●" : "·";
-}
-
-function statusTone(t, status) {
-  return t[status] ?? t.unknown ?? t.dim;
+function stopProp(_e, cx) {
+  cx?.stop_propagation?.();
 }
 
 export async function coreMachines() {
@@ -160,6 +229,7 @@ export class DeckSpaceList {
     this.pressed = null;
     this.over = null;
     this.hoveredId = null;
+    this.hoveredNewSlot = null;
     this.activeAt = -1;
     this.machines = [];
     this.machinesLoaded = false;
@@ -424,6 +494,16 @@ export class DeckSpaceList {
           on,
         }),
       );
+      let worktrees = [];
+      try {
+        const wtRes = await exec("git", ["worktree", "list", "--porcelain"], {
+          cwd,
+          on,
+        });
+        if (wtRes.code === 0 && wtRes.stdout) {
+          worktrees = parseWorktreesPorcelain(wtRes.stdout);
+        }
+      } catch {}
       const name = repoName(repo);
       const [ahead, behind] =
         counts.code === 0
@@ -437,8 +517,10 @@ export class DeckSpaceList {
             : "(detached)",
         ahead,
         behind,
+        top,
         repo: JSON.stringify([on, repo]),
         linked: repo !== `${top}/.git`,
+        worktrees,
       };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
@@ -545,99 +627,407 @@ export class DeckSpaceList {
     return out.filter((r) => this.shown.has(r.w.id));
   }
 
+  collectWorktrees(w, g, sp, ps) {
+    if (!g) return [];
+    const machine = w.machine ?? null;
+    const byPath = new Map();
+    for (const s of sp) {
+      if ((s.machine ?? null) !== machine) continue;
+      const cwd = place(s, ps);
+      if (cwd) byPath.set(normPath(cwd), s);
+    }
+    const currentTop = normPath(g.top || place(w, ps) || w.folder || "");
+    const items = [];
+    const seen = new Set();
+
+    if (Array.isArray(g.worktrees) && g.worktrees.length > 1) {
+      for (const wt of g.worktrees) {
+        const np = normPath(wt.path);
+        if (seen.has(np)) continue;
+        seen.add(np);
+        const matchedSpace = byPath.get(np) ?? null;
+        items.push({
+          label: wt.branch || base(wt.path),
+          path: wt.path,
+          isCurrent: np === currentTop,
+          space: matchedSpace,
+        });
+      }
+    } else {
+      // Fall back to open sibling spaces sharing the same git repo
+      for (const s of sp) {
+        if ((s.machine ?? null) !== machine) continue;
+        const loc = JSON.stringify([machine, place(s, ps)]);
+        const sg = this.git[loc];
+        if (!sg || sg.repo !== g.repo) continue;
+        const np = normPath(sg.top || place(s, ps));
+        if (seen.has(np)) continue;
+        seen.add(np);
+        items.push({
+          label: sg.branch || s.name,
+          path: sg.top || place(s, ps),
+          isCurrent: s.id === w.id,
+          space: s,
+        });
+      }
+    }
+    return items.length > 1 ? items : [];
+  }
+
+  buildSpaceLens({ w, g, t, pal, fill, activity, sp, ps, tabCount, rawPath }) {
+    const hostTag = w.machine ? w.machine.toUpperCase() : "LOCAL";
+    const statusTag =
+      activity !== "idle" ? activity.toUpperCase() : w.active ? "ACTIVE" : "SPACE";
+    const eyebrow = `${hostTag} // ${statusTag}`;
+    const badge = tabCount > 0 ? `${tabCount}T` : w.active ? "ON" : null;
+    const worktrees = this.collectWorktrees(w, g, sp, ps);
+    const tabsList = Array.isArray(w.tabs) ? w.tabs : [];
+
+    const body = [];
+
+    // 1. Full folder path
+    if (rawPath) {
+      body.push(
+        h_flex()
+          .w_full()
+          .items_center()
+          .gap(5)
+          .child(deckIcon("folder", 10.5).text_color(t.dim))
+          .child(
+            div()
+              .min_w(0)
+              .flex_1()
+              .truncate()
+              .font_family(monoFont())
+              .text_size(9)
+              .text_color(t.muted)
+              .child(rawPath),
+          ),
+      );
+    }
+
+    // 2. Git branch & ahead/behind row
+    if (g) {
+      body.push(
+        h_flex()
+          .w_full()
+          .items_center()
+          .justify_between()
+          .gap(6)
+          .px(6)
+          .py(4)
+          .bg(MONOLITH_SURFACE.glassBg)
+          .border_1()
+          .border_color(MONOLITH_SURFACE.glassBorder)
+          .child(
+            h_flex()
+              .min_w(0)
+              .flex_1()
+              .items_center()
+              .gap(5)
+              .child(deckIcon("branch", 10.5).text_color(pal.cool))
+              .child(
+                div()
+                  .min_w(0)
+                  .truncate()
+                  .font_family(monoFont())
+                  .text_size(9.5)
+                  .font_bold()
+                  .text_color(pal.cool)
+                  .child(g.branch || g.name || "git"),
+              ),
+          )
+          .child(
+            h_flex()
+              .flex_none()
+              .items_center()
+              .gap(4)
+              .font_family(monoFont())
+              .text_size(9)
+              .font_bold()
+              .when(g.ahead > 0, (el) =>
+                el.child(div().text_color(t.ansi2 || "#7fa882").child(`↑${g.ahead}`)),
+              )
+              .when(g.behind > 0, (el) =>
+                el.child(div().text_color(t.ansi3 || "#d6a363").child(`↓${g.behind}`)),
+              )
+              .when(g.ahead === 0 && g.behind === 0, (el) =>
+                el.child(div().text_color(t.dim).child("SYNC")),
+              ),
+          ),
+      );
+    }
+
+    // 3. Interactive sibling Worktrees list
+    if (worktrees.length > 0) {
+      body.push(
+        v_flex()
+          .w_full()
+          .gap(2.5)
+          .child(
+            h_flex()
+              .w_full()
+              .items_center()
+              .justify_between()
+              .child(
+                div()
+                  .font_family(monoFont())
+                  .text_size(8)
+                  .font_bold()
+                  .text_color(t.dim)
+                  .child("WORKTREES"),
+              )
+              .child(
+                div()
+                  .font_family(monoFont())
+                  .text_size(8)
+                  .text_color(t.dim)
+                  .child(String(worktrees.length)),
+              ),
+          )
+          .children(
+            worktrees.slice(0, 6).map((wt, idx) =>
+              h_flex()
+                .id(`deck-wt-row-${w.id}-${idx}`)
+                .w_full()
+                .h(21)
+                .px(6)
+                .gap(5)
+                .items_center()
+                .justify_between()
+                .bg(wt.isCurrent ? "#ffffff0b" : MONOLITH_SURFACE.glassBg)
+                .border_l(2)
+                .border_color(
+                  wt.isCurrent
+                    ? fill
+                    : wt.space
+                      ? withAlpha(pal.cool, "77")
+                      : "#ffffff14",
+                )
+                .hover((s) => s.bg("#191d27"))
+                .cursor_pointer()
+                .on_mouse_down("left", stopProp)
+                .on_click((_e, cx) => {
+                  cx?.stop_propagation?.();
+                  if (wt.space) {
+                    run("space.select", { id: wt.space.id });
+                  } else {
+                    openOverlay({
+                      mod: "worktree",
+                      kind: "dialog",
+                      width: 560,
+                      height: 480,
+                      props: { space: w.id, action: "open" },
+                    });
+                  }
+                })
+                .child(
+                  h_flex()
+                    .min_w(0)
+                    .flex_1()
+                    .items_center()
+                    .gap(4.5)
+                    .child(
+                      deckIcon("git-branch", 9.5).text_color(
+                        wt.isCurrent ? fill : pal.cool,
+                      ),
+                    )
+                    .child(
+                      div()
+                        .min_w(0)
+                        .truncate()
+                        .font_family(monoFont())
+                        .text_size(9)
+                        .font_weight(wt.isCurrent ? 700 : 500)
+                        .text_color(wt.isCurrent ? pal.ink : t.foreground)
+                        .child(wt.label),
+                    ),
+                )
+                .child(
+                  div()
+                    .flex_none()
+                    .font_family(monoFont())
+                    .text_size(8)
+                    .text_color(
+                      wt.isCurrent ? fill : wt.space ? t.muted : t.dim,
+                    )
+                    .child(wt.isCurrent ? "NOW" : wt.space ? "GO" : "OPEN"),
+                ),
+            ),
+          ),
+      );
+    }
+
+    // 4. Compact Tabs summary (clickable to jump straight to tab)
+    if (tabsList.length > 0) {
+      body.push(
+        v_flex()
+          .w_full()
+          .gap(2)
+          .child(
+            div()
+              .font_family(monoFont())
+              .text_size(8)
+              .font_bold()
+              .text_color(t.dim)
+              .child(`TABS (${tabsList.length})`),
+          )
+          .children(
+            tabsList.slice(0, 4).map((tab, idx) => {
+              const tabDot = ledColor(t, tab.status);
+              const tabTitle = tab.name || `Tab ${idx + 1}`;
+              return h_flex()
+                .id(`deck-space-lens-tab-${w.id}-${tab.id}`)
+                .w_full()
+                .h(19)
+                .px(5)
+                .gap(5)
+                .items_center()
+                .justify_between()
+                .bg(tab.active ? "#ffffff09" : "#00000000")
+                .hover((s) => s.bg("#191d27"))
+                .cursor_pointer()
+                .on_mouse_down("left", stopProp)
+                .on_click((_e, cx) => {
+                  cx?.stop_propagation?.();
+                  if (!w.active) run("space.select", { id: w.id });
+                  run("tab.select", { id: tab.id });
+                })
+                .child(
+                  h_flex()
+                    .min_w(0)
+                    .flex_1()
+                    .items_center()
+                    .gap(5)
+                    .child(
+                      div()
+                        .size(3.5)
+                        .flex_none()
+                        .rounded_full()
+                        .bg(tabDot || (tab.active ? fill : "#ffffff24")),
+                    )
+                    .child(
+                      div()
+                        .min_w(0)
+                        .truncate()
+                        .font_family(monoFont())
+                        .text_size(9)
+                        .text_color(tab.active ? pal.ink : t.muted)
+                        .child(tabTitle),
+                    ),
+                )
+                .when(Boolean(tab.active), (el) =>
+                  el.child(
+                    div()
+                      .flex_none()
+                      .font_family(monoFont())
+                      .text_size(7.5)
+                      .font_bold()
+                      .text_color(fill)
+                      .child("●"),
+                  ),
+                );
+            }),
+          ),
+      );
+    }
+
+    const footer = [
+      renderLensActionButton({
+        id: `deck-space-lens-menu-${w.id}`,
+        label: "MENU ⋯",
+        t,
+        pal,
+        onClick: () => this.menu(w),
+      }),
+      renderLensActionButton({
+        id: `deck-space-lens-newtab-${w.id}`,
+        label: "+ NEW TAB",
+        t,
+        pal,
+        onClick: () => {
+          if (!w.active) run("space.select", { id: w.id });
+          openOverlay({
+            mod: "new-menu",
+            kind: "popup",
+            width: 250,
+            height: 512,
+          });
+        },
+      }),
+    ];
+    if (!w.active) {
+      footer.push(
+        renderLensActionButton({
+          id: `deck-space-lens-switch-${w.id}`,
+          label: "SWITCH",
+          primary: true,
+          accentCol: fill,
+          t,
+          pal,
+          onClick: () => run("space.select", { id: w.id }),
+        }),
+      );
+    }
+
+    return renderOpticalLensShell({
+      width: 300,
+      accentCol: fill,
+      eyebrow,
+      title: w.name || "~",
+      badge,
+      body,
+      footer,
+      t,
+      pal,
+    });
+  }
+
   tile({ w, i, g, tree }, t, fill, fromIndex, sp, slotNum = i + 1) {
     const pal = deckPalette(t);
-    const on = w.active;
-    const hovered = this.hoveredId === w.id;
+    const ps = panes();
+    const on = Boolean(w.active);
     const emoji = EMOJI.exec(w.name)?.[0];
-    const letters = lettersOn();
-    const tabCount = Array.isArray(w.tabs) ? w.tabs.length : 0;
     const displayName =
       emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name;
-    const rawPath = (place(w, panes()) || w.folder || "").replace(/\\/g, "/").replace(/\/+$/, "");
-    const pathSegs = rawPath ? rawPath.split("/").filter(Boolean) : [];
-    const pathLast = pathSegs[pathSegs.length - 1] || "";
-    const pathParent = pathSegs.length >= 2 ? pathSegs[pathSegs.length - 2] : "";
-    const folderSub = !rawPath
-      ? w.machine
-        ? w.machine.toUpperCase()
-        : "LOCAL"
-      : displayName === "~"
-        ? "HOME"
-        : pathLast.toLowerCase() === displayName.toLowerCase() && pathParent
-          ? `${pathParent}/${pathLast}`
-          : pathLast || rawPath;
-    const subLabel = g ? g.branch || g.name || "git" : folderSub;
-    const statusDotColor =
-      w.status === "blocked"
-        ? t.blocked
-        : w.status === "working"
-          ? t.working
-          : w.status === "done"
-            ? t.ansi2
-            : on
-              ? t.accent
-              : withAlpha(pal.steel, "55");
-    const statusDotSize =
-      w.status === "blocked" ||
-      w.status === "working" ||
-      w.status === "done" ||
-      on
-        ? 5
-        : 4;
-    const statusLabel =
-      w.status === "blocked" ||
-      w.status === "working" ||
-      w.status === "done"
-        ? w.status
-        : on
-          ? "active"
-          : "idle";
-    const gitSummary = g
-      ? [
-          g.name && g.branch
-            ? `${g.name} (${g.branch})`
-            : g.branch || g.name || "git",
-          g.ahead > 0 ? `↑${g.ahead}` : null,
-          g.behind > 0 ? `↓${g.behind}` : null,
-        ]
-          .filter(Boolean)
-          .join(" ")
-      : null;
-    const tooltipText = [
-      w.name,
-      rawPath || w.folder || null,
-      gitSummary,
-      tabCount > 0 ? `${tabCount} ${tabCount === 1 ? "tab" : "tabs"}` : null,
-      statusLabel,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    const rawPath = (place(w, ps) || w.folder || "")
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "");
+    const tabCount = Array.isArray(w.tabs) ? w.tabs.length : 0;
+    const activity = spaceActivity(w, ps);
+    const dotCol = ledColor(t, activity);
+    const hasAhead = Boolean(g && g.ahead > 0);
+    const hasBehind = Boolean(g && g.behind > 0);
+    const hasGitDelta = hasAhead || hasBehind;
+    const isDragTarget =
+      this.pressed !== null && this.over === w.id && this.pressed !== w.id;
+    const isHovered = this.hoveredId === w.id;
 
-    return v_flex()
-      .relative()
+    const cartridge = h_flex()
       .id(`deck-space-${w.id}`)
-      .h(42)
-      .flex_1()
-      .min_w(0)
-      .px(7)
-      .py(4)
-      .justify_between()
+      .relative()
+      .w_full()
+      .h(KEYCAP_H)
+      .pl(8)
+      .pr(7)
+      .gap(3.5)
+      .items_center()
+      .justify_center()
       .overflow_hidden()
-      .border_1()
-      .when(on, (el) =>
-        el
-          .bg(withAlpha(t.surface, hovered ? "cc" : "99"))
-          .border_color(hovered ? withAlpha(t.accent, "88") : pal.hairline),
-      )
-      .when(!on, (el) =>
-        el
-          .bg(withAlpha(t.surface, hovered ? "a8" : "48"))
-          .border_color(hovered ? pal.hairline : pal.hairlineSoft),
-      )
       .cursor_pointer()
-      .tooltip(tooltipText)
-      .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
+      .child(
+        renderSectorCartridgeShell({
+          cutX: 12,
+          cutY: 32,
+          fillFrom: on ? "#202533" : isHovered ? "#181d29" : "#12151e",
+          fillTo: on ? "#131722" : isHovered ? "#0d1018" : "#090b10",
+          borderCol: on ? "#ffffff4c" : isHovered ? "#ffffff34" : "#ffffff18",
+          spineCol: fill,
+          active: on,
+          canPaint,
+        }),
+      )
+      .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.45))
       .on_hover((over, cx) => {
         const next = over ? w.id : this.hoveredId === w.id ? null : this.hoveredId;
         if (next !== this.hoveredId) {
@@ -678,198 +1068,316 @@ export class DeckSpaceList {
         cx.stop_propagation();
         this.menu(w);
       })
-      .when(on, (el) =>
-        el
-          .child(
-            renderOpticalGlow(t, {
-              tone: w.status === "blocked" ? "alert" : "accent",
-              opacity: 0.16,
-              size: 78,
-              right: -22,
-              top: -22,
-            }),
-          )
-          .child(div().absolute().top(0).bottom(0).left(0).w(2).bg(t.accent)),
+      .when(isDragTarget, (el) =>
+        el.child(
+          div()
+            .absolute()
+            .top(0)
+            .bottom(0)
+            .w(2)
+            .bg(t.accent)
+            .when(fromIndex > i, (line) => line.left(0))
+            .when(fromIndex < i, (line) => line.right(0)),
+        ),
       )
-      .when(
-        this.pressed !== null && this.over === w.id && this.pressed !== w.id,
-        (el) =>
-          el.child(
-            div()
-              .absolute()
-              .top(0)
-              .bottom(0)
-              .w(2)
-              .bg(t.accent)
-              .when(fromIndex > i, (line) => line.left(0))
-              .when(fromIndex < i, (line) => line.right(0)),
-          ),
+      // Minimal content inside cartridge: optional branch icon for linked worktree + concise space name
+      .when(Boolean(tree), (el) =>
+        el.child(
+          deckIcon("branch", 8.5)
+            .relative()
+            .text_color(on ? pal.cool : t.dim),
+        ),
       )
       .child(
-        h_flex()
+        div()
           .relative()
-          .w_full()
-          .items_center()
-          .justify_between()
-          .gap(4)
-          .child(
-            h_flex()
-              .items_center()
-              .gap(4.5)
-              .min_w(0)
-              .when(Boolean(tree), (el) =>
-                el.child(
-                  deckIcon("branch", 11).text_color(on ? pal.cool : t.dim),
-                ),
-              )
-              .when(!tree && letters, (el) =>
-                el.child(letterMark(w.name, fill, 14, 8.5)),
-              )
-              .when(!tree && !letters, (el) =>
-                el.child(
-                  emoji
-                    ? div().text_size(10).line_height(1).flex_none().child(emoji)
-                    : div().size(10).flex_none().bg(fill),
-                ),
-              )
-              .child(
-                div()
-                  .flex_none()
-                  .font_family(monoFont())
-                  .text_size(8.5)
-                  .line_height(1)
-                  .text_color(on ? pal.steel : t.dim)
-                  .child(String(slotNum).padStart(2, "0")),
-              ),
-          )
-          .child(
-            h_flex()
-              .items_center()
-              .gap(4)
-              .flex_none()
-              .when(tabCount > 0, (el) =>
-                el.child(
-                  div()
-                    .flex_none()
-                    .font_family(monoFont())
-                    .text_size(8.5)
-                    .line_height(1)
-                    .text_color(on ? pal.cool : t.dim)
-                    .child(`${tabCount}T`),
-                ),
-              )
-              .child(
-                div()
-                  .size(statusDotSize)
-                  .flex_none()
-                  .bg(statusDotColor),
-              ),
-          ),
-      )
-      .child(
-        h_flex()
-          .relative()
-          .w_full()
           .min_w(0)
-          .items_baseline()
-          .justify_between()
-          .gap(4)
-          .child(
-            div()
-              .min_w(0)
-              .flex_1()
-              .truncate()
-              .font_family(displayFont())
-              .text_size(11.5)
-              .line_height(1.1)
-              .font_weight(on ? 700 : 600)
-              .text_color(on || hovered ? pal.ink : t.foreground)
-              .child(displayName),
-          )
-          .child(
-            h_flex()
-              .flex_none()
-              .max_w(64)
-              .items_center()
-              .gap(2.5)
-              .font_family(monoFont())
-              .text_size(8.5)
-              .line_height(1.05)
-              .child(
-                div()
-                  .min_w(0)
-                  .truncate()
-                  .text_color(
-                    g
-                      ? on
-                        ? pal.cool
-                        : withAlpha(pal.cool, "aa")
-                      : t.dim,
-                  )
-                  .child(subLabel),
-              )
-              .when(Boolean(g && g.ahead > 0), (el) =>
-                el.child(
-                  div().flex_none().text_color(t.ansi2).child(`↑${g.ahead}`),
-                ),
-              )
-              .when(Boolean(g && g.behind > 0), (el) =>
-                el.child(
-                  div().flex_none().text_color(t.ansi3).child(`↓${g.behind}`),
-                ),
-              ),
-          ),
+          .truncate()
+          .font_family(monoFont())
+          .text_size(10)
+          .font_weight(on ? 700 : 500)
+          .line_height(1)
+          .text_color(on ? "#eceae4" : isHovered ? "#d6d9e0" : "#b8bcc6")
+          .child(displayName || String(slotNum)),
+      )
+      // Dark Cockpit 3.5px LED cleanly inside top-right chamfered shoulder (unlit when idle)
+      .when(Boolean(dotCol), (el) =>
+        el.child(
+          div()
+            .absolute()
+            .top(4)
+            .right(9)
+            .size(3.5)
+            .rounded_full()
+            .bg(dotCol)
+            .when(activity === "working" || activity === "blocked", (led) =>
+              led.loop("opacity", {
+                from: 0.35,
+                to: 1.0,
+                period: activity === "blocked" ? 720 : 1100,
+                easing: "ease-in-out",
+              }),
+            ),
+        ),
+      )
+      // Bottom git delta tooth notches seated cleanly above the 2px bottom bus bar
+      .when(hasGitDelta, (el) =>
+        el.child(
+          h_flex()
+            .absolute()
+            .bottom(3)
+            .left(8)
+            .h(2)
+            .gap(1)
+            .when(hasAhead, (b) =>
+              b.child(div().w(6).h(2).bg(t.ansi2 || "#7fa882")),
+            )
+            .when(hasBehind, (b) =>
+              b.child(div().w(6).h(2).bg(t.ansi3 || "#d6a363")),
+            ),
+        ),
+      );
+
+    return div()
+      .flex_1()
+      .min_w(0)
+      .child(
+        wrapHoverLens({
+          id: `deck-space-lens-${w.id}`,
+          anchor: "top_left",
+          openDelay: 160,
+          closeDelay: 220,
+          trigger: cartridge,
+          content: this.buildSpaceLens({
+            w,
+            g,
+            t,
+            pal,
+            fill,
+            activity,
+            sp,
+            ps,
+            tabCount,
+            rawPath,
+          }),
+        }),
       );
   }
 
-  compact({ w }, t, fill) {
+  compact(r, t, fill, sp) {
+    const { w, g } = r;
     const pal = deckPalette(t);
+    const ps = panes();
     const emoji = EMOJI.exec(w.name)?.[0];
-    return railCell(
-      h_flex()
-        .id(`deck-space-rail-${w.id}`)
-        .relative()
-        .w(RAIL_CELL)
-        .h(26)
-        .justify_center()
-        .items_center()
-        .bg(w.active ? withAlpha(t.surface, "d0") : withAlpha(t.surface, "44"))
-        .border_1()
-        .border_color(w.active ? pal.hairline : pal.hairlineSoft)
-        .hover((s) => s.bg(withAlpha(t.surface, "aa")).border_color(pal.hairline))
-        .cursor_pointer()
-        .when(w.active, (el) =>
-          el.child(div().absolute().top(0).bottom(0).left(0).w(2).bg(t.accent)),
-        )
-        .on_click(() => run("space.select", { id: w.id }))
-        .on_mouse_down("right", (_e, cx) => {
-          cx.stop_propagation();
-          this.menu(w);
-        })
-        .tooltip(w.name)
-        .child(
-          div()
-            .relative()
-            .child(
-              lettersOn()
-                ? letterMark(w.name, fill, 17, 9.5)
-                : emoji
-                  ? div().text_size(13).child(emoji)
-                  : div()
-                      .size(9)
-                      .bg(fill)
-                      .opacity(w.active ? 1 : 0.72),
-            ),
-        )
-        .child(
+    const activity = spaceActivity(w, ps);
+    const dotCol = ledColor(t, activity);
+    const rawPath = (place(w, ps) || w.folder || "")
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "");
+    const tabCount = Array.isArray(w.tabs) ? w.tabs.length : 0;
+
+    const trigger = renderKeycap({
+      id: `deck-space-rail-${w.id}`,
+      active: w.active,
+      accentCol: fill,
+      height: 26,
+      px: 0,
+      gap: 0,
+      onClick: () => run("space.select", { id: w.id }),
+    })
+      .w(RAIL_CELL)
+      .justify_center()
+      .when(w.active, (el) =>
+        el
+          .bg("#1d212c")
+          .border_color("#ffffff40")
+          .child(div().absolute().top(0).bottom(0).left(0).w(2).bg(fill)),
+      )
+      .on_mouse_down("right", (_e, cx) => {
+        cx.stop_propagation();
+        this.menu(w);
+      })
+      .child(
+        div()
+          .relative()
+          .child(
+            lettersOn()
+              ? letterMark(w.name, fill, 17, 9.5)
+              : emoji
+                ? div().text_size(12).child(emoji)
+                : div()
+                    .size(8)
+                    .bg(fill)
+                    .opacity(w.active ? 1 : 0.72),
+          ),
+      )
+      .when(Boolean(dotCol), (el) =>
+        el.child(
           div()
             .absolute()
-            .right(2)
-            .text_size(9.5)
-            .text_color(statusTone(t, w.status))
-            .child(statusGlyph(w.status)),
+            .top(3)
+            .right(3)
+            .size(3.5)
+            .rounded_full()
+            .bg(dotCol)
+            .when(activity === "working", (led) =>
+              led.loop("opacity", {
+                from: 0.35,
+                to: 1.0,
+                period: 1100,
+                easing: "ease-in-out",
+              }),
+            ),
         ),
+      );
+
+    return railCell(
+      wrapHoverLens({
+        id: `deck-space-rail-lens-${w.id}`,
+        anchor: "top_left",
+        openDelay: 140,
+        closeDelay: 220,
+        trigger,
+        content: this.buildSpaceLens({
+          w,
+          g,
+          t,
+          pal,
+          fill,
+          activity,
+          sp,
+          ps,
+          tabCount,
+          rawPath,
+        }),
+      }),
     );
+  }
+
+  newSpaceKeycap(t, pal, machineName, passMachine) {
+    const slotKey = machineName ?? "local";
+    const isHovered = this.hoveredNewSlot === slotKey;
+    const create = () =>
+      passMachine
+        ? run("space.new", { machine: machineName ?? "" })
+        : run("space.new");
+
+    const trigger = h_flex()
+      .id(`deck-space-new-slot-${slotKey}`)
+      .relative()
+      .w(NEW_KEYCAP_W)
+      .h(KEYCAP_H)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .overflow_hidden()
+      .cursor_pointer()
+      .child(
+        renderSectorCartridgeShell({
+          cutX: 28,
+          cutY: 28,
+          fillFrom: isHovered ? "#181d29" : "#10131b",
+          fillTo: isHovered ? "#0d1018" : "#080a0f",
+          borderCol: isHovered ? "#ffffff38" : "#ffffff18",
+          spineCol: isHovered ? "#ffffff48" : "#ffffff24",
+          active: false,
+          canPaint,
+        }),
+      )
+      .on_hover((over, cx) => {
+        const next = over
+          ? slotKey
+          : this.hoveredNewSlot === slotKey
+            ? null
+            : this.hoveredNewSlot;
+        if (next !== this.hoveredNewSlot) {
+          this.hoveredNewSlot = next;
+          cx.notify();
+        }
+      })
+      .on_mouse_down("left", stopProp)
+      .on_click((_e, cx) => {
+        cx?.stop_propagation?.();
+        create();
+      })
+      .child(
+        deckIcon("plus", 11)
+          .relative()
+          .pl(2)
+          .text_color(isHovered ? pal.ink : t.muted),
+      );
+
+    return wrapHoverLens({
+      id: `deck-space-new-lens-${slotKey}`,
+      anchor: "top_right",
+      openDelay: 180,
+      closeDelay: 180,
+      trigger,
+      content: renderOpticalLensShell({
+        width: 220,
+        accentCol: t.accent,
+        eyebrow: machineName ? `${machineName.toUpperCase()} // SPACE` : "LOCAL // SPACE",
+        title: machineName ? `New space on ${machineName}` : "Create new space",
+        t,
+        pal,
+        footer: [
+          renderLensActionButton({
+            id: `deck-space-new-lens-btn-${slotKey}`,
+            label: "+ NEW SPACE",
+            primary: true,
+            accentCol: t.accent,
+            t,
+            pal,
+            onClick: create,
+          }),
+        ],
+      }),
+    });
+  }
+
+  renderSequencerRows(list, t, colors, fromIndex, sp, machineName, passMachine) {
+    const pal = deckPalette(t);
+    const trailingPlus = this.newSpaceKeycap(t, pal, machineName, passMachine);
+
+    if (list.length === 0) {
+      return [
+        h_flex()
+          .w_full()
+          .gap(3)
+          .flex_none()
+          .items_center()
+          .child(trailingPlus),
+      ];
+    }
+
+    const perRow = sequencerPerRow(list.length);
+    const rowEls = [];
+    for (let idx = 0; idx < list.length; idx += perRow) {
+      const slice = list.slice(idx, idx + perRow);
+      const isLast = idx + perRow >= list.length;
+      let row = h_flex()
+        .w_full()
+        .gap(3)
+        .flex_none()
+        .items_center()
+        .children(
+          slice.map((item, offset) =>
+            this.tile(
+              item,
+              t,
+              markFill(t, colors[item.w.id]),
+              fromIndex,
+              sp,
+              idx + offset + 1,
+            ),
+          ),
+        );
+      if (isLast) {
+        row = row.child(trailingPlus);
+      }
+      rowEls.push(row);
+    }
+    return rowEls;
   }
 
   grouped(t, collapsed, sp, ms, colors) {
@@ -877,63 +1385,20 @@ export class DeckSpaceList {
     const rows = this.ordered(sp, ms);
     const fromIndex =
       this.pressed === null ? -1 : sp.findIndex((s) => s.id === this.pressed);
-    const drawCompact = (r) => this.compact(r, t, markFill(t, colors[r.w.id]));
-    const newSlot = (machineName, passMachine) => {
-      const slotKey = machineName ?? "local";
-      return h_flex()
-        .id(`deck-space-new-slot-${slotKey}`)
-        .h(42)
-        .flex_1()
-        .min_w(0)
-        .items_center()
-        .justify_center()
-        .gap(4)
-        .border_1()
-        .border_color(pal.hairlineSoft)
-        .font_family(monoFont())
-        .text_size(9.5)
-        .font_semibold()
-        .text_color(t.dim)
-        .hover((s) =>
-          s
-            .bg(withAlpha(t.surface, "66"))
-            .border_color(pal.hairline)
-            .text_color(pal.ink),
-        )
-        .cursor_pointer()
-        .tooltip(machineName ? `New space on ${machineName}` : "New space")
-        .on_click(() =>
-          passMachine
-            ? run("space.new", { machine: machineName ?? "" })
-            : run("space.new"),
-        )
-        .child(deckIcon("plus", 10))
-        .child("NEW");
-    };
+    const drawCompact = (r) => this.compact(r, t, markFill(t, colors[r.w.id]), sp);
     const renderItems = (list, machineName, passMachine) => {
       if (collapsed) return list.map(drawCompact);
-      const paired = [];
-      for (let idx = 0; idx < list.length; idx += 2) {
-        const a = list[idx];
-        const b = list[idx + 1];
-        const pair = h_flex()
-          .w_full()
-          .gap(5)
-          .flex_none()
-          .child(
-            this.tile(a, t, markFill(t, colors[a.w.id]), fromIndex, sp, idx + 1),
-          );
-        if (b) {
-          pair.child(
-            this.tile(b, t, markFill(t, colors[b.w.id]), fromIndex, sp, idx + 2),
-          );
-        } else {
-          pair.child(newSlot(machineName, passMachine));
-        }
-        paired.push(pair);
-      }
-      return paired;
+      return this.renderSequencerRows(
+        list,
+        t,
+        colors,
+        fromIndex,
+        sp,
+        machineName,
+        passMachine,
+      );
     };
+
     this.activeAt = -1;
     let before = 0;
     const remote = [
@@ -957,21 +1422,22 @@ export class DeckSpaceList {
     const loadingRow = (m) =>
       h_flex()
         .id(`deck-machine-loading-${m ?? "local"}`)
-        .h(26)
+        .h(22)
         .flex_none()
-        .px(collapsed ? 0 : 8)
+        .px(collapsed ? 0 : 4)
         .items_center()
         .when(collapsed, (el) => el.justify_center())
         .font_family(monoFont())
-        .text_size(10)
+        .text_size(9)
         .text_color(t.dim)
         .child(collapsed ? "…" : "SYNCING…");
 
     if (!remote.length) {
       if (loading(null) && !rows.length) return [loadingRow(null)];
       const activeIdx = rows.findIndex((r) => r.w.active);
+      const perRow = sequencerPerRow(rows.length);
       this.activeAt =
-        activeIdx < 0 ? -1 : collapsed ? activeIdx : Math.floor(activeIdx / 2);
+        activeIdx < 0 ? -1 : collapsed ? activeIdx : Math.floor(activeIdx / perRow);
       return renderItems(rows, null, false);
     }
 
@@ -985,40 +1451,26 @@ export class DeckSpaceList {
       const login =
         machine?.state === "needs_login" ? `hc machine login ${m}` : null;
       const folded = this.folded.has(m);
-      const iconEl = deckIcon(m ? "server" : "monitor", 12);
-      const badge = div()
-        .absolute()
-        .right(-2)
-        .bottom(-2)
-        .size(5.5)
-        .border_1()
-        .border_color(t.chrome)
-        .bg(connected ? t.ansi2 : t.dim);
+      const iconEl = deckIcon(m ? "server" : "monitor", 10);
+      const dot = div()
+        .size(4)
+        .flex_none()
+        .rounded_full()
+        .bg(connected ? t.ansi2 || "#7fa882" : t.dim);
+
       const head = h_flex()
         .id(`deck-machine-${m ?? "local"}`)
-        .h(24)
+        .h(collapsed ? 22 : 16)
         .flex_none()
-        .px(collapsed ? 0 : 6)
-        .gap(6)
+        .px(collapsed ? 0 : 2)
+        .gap(4)
         .items_center()
         .font_family(monoFont())
-        .text_size(9.5)
+        .text_size(8.5)
         .text_color(t.dim)
-        .when(collapsed, (el) =>
-          el
-            .mt(4)
-            .w(RAIL_CELL)
-            .justify_center()
-            .tooltip(
-              login
-                ? `${m} needs a login: run ${login}. Click for settings.`
-                : m
-                  ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}`
-                  : "This computer",
-            ),
-        )
+        .when(collapsed, (el) => el.mt(3).w(RAIL_CELL).justify_center())
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.text_color(pal.ink))
         .on_click((_e, cx) => {
           if (collapsed && login) {
             run("app.settings", { section: "machines" });
@@ -1034,7 +1486,6 @@ export class DeckSpaceList {
               .id(`deck-machine-logout-${m}`)
               .flex_none()
               .text_color(t.blocked)
-              .tooltip("Agents stop when you disconnect. Click for the fix.")
               .on_click((_e, cx) => {
                 cx.stop_propagation();
                 openOverlay({ mod: "machine-add", kind: "dialog", width: 560 });
@@ -1042,29 +1493,41 @@ export class DeckSpaceList {
               .child("⚠"),
           ),
         )
-        .when(!collapsed, (el) => el.child(iconEl))
         .when(collapsed, (el) =>
           el.child(
             div()
               .relative()
               .flex_none()
               .child(iconEl)
-              .when(Boolean(m), (e) => e.child(badge)),
+              .when(Boolean(m), (e) =>
+                e.child(
+                  div()
+                    .absolute()
+                    .right(-2)
+                    .bottom(-2)
+                    .size(4.5)
+                    .rounded_full()
+                    .bg(connected ? t.ansi2 || "#7fa882" : t.dim),
+                ),
+              ),
           ),
         )
         .when(!collapsed, (el) =>
           el
+            .child(dot)
             .child(
               div()
-                .flex_1()
-                .truncate()
+                .flex_none()
                 .font_bold()
+                .text_color(connected ? t.muted : t.dim)
                 .child((m ?? "LOCAL").toUpperCase()),
             )
+            .child(div().flex_1().h(1).bg("#ffffff0c"))
             .when(!connected && !rebuilt && !login, (e) =>
               e.child(
                 div()
                   .flex_none()
+                  .text_size(8)
                   .child(
                     (machine?.state ?? "asleep")
                       .replace(/_/g, " ")
@@ -1080,19 +1543,15 @@ export class DeckSpaceList {
                   .items_center()
                   .child(
                     div()
-                      .max_w(130)
+                      .max_w(110)
                       .truncate()
-                      .child(repair?.error || "REBUILT ·"),
+                      .child(repair?.error || "REBUILT"),
                   )
                   .child(
                     div()
                       .id(`deck-machine-connect-${m}`)
                       .text_color(repair?.error ? t.blocked : t.accent)
                       .hover((s) => s.text_color(t.foreground))
-                      .tooltip(
-                        repair?.error ||
-                          "This machine was rebuilt or replaced. Click to connect.",
-                      )
                       .on_click((_e, cx) => {
                         cx.stop_propagation();
                         this.reconnect(machine, cx);
@@ -1106,8 +1565,8 @@ export class DeckSpaceList {
                 div()
                   .id(`deck-machine-add-${m ?? "local"}`)
                   .flex_none()
-                  .px(4)
-                  .hover((s) => s.bg(t.hover).text_color(t.foreground))
+                  .px(3)
+                  .hover((s) => s.text_color(pal.ink))
                   .on_click((_e, cx) => {
                     cx.stop_propagation();
                     run("space.new", { machine: m ?? "" });
@@ -1115,112 +1574,164 @@ export class DeckSpaceList {
                   .child("+"),
               ),
             )
-            .child(div().size(5).flex_none().bg(connected ? t.ansi2 : t.dim))
-            .child(deckIcon(`chevron-${folded ? "right" : "down"}`, 10)),
+            .child(deckIcon(`chevron-${folded ? "right" : "down"}`, 8.5)),
         );
 
-      const empty = h_flex()
-        .id(`deck-machine-new-${m ?? "local"}`)
-        .h(26)
-        .flex_none()
-        .px(collapsed ? 0 : 8)
-        .gap(6)
-        .items_center()
-        .font_family(monoFont())
-        .text_size(10)
-        .text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .cursor_pointer()
-        .on_click(() => run("space.new", { machine: m ?? "" }))
-        .when(collapsed, (el) =>
-          el
-            .w(RAIL_CELL)
-            .justify_center()
-            .tooltip(`New space on ${m ?? "this computer"}`)
-            .child(
-              h_flex()
-                .size(18)
-                .border_1()
-                .border_color(t.dim)
-                .items_center()
-                .justify_center()
-                .child(deckIcon("plus", 10)),
-            ),
-        )
-        .when(!collapsed, (el) =>
-          el.child(deckIcon("plus", 11)).child("NEW SPACE"),
-        );
+      const headEl = collapsed
+        ? wrapHoverLens({
+            id: `deck-machine-rail-lens-${m ?? "local"}`,
+            anchor: "top_left",
+            openDelay: 180,
+            closeDelay: 180,
+            trigger: head,
+            content: renderOpticalLensShell({
+              width: 240,
+              accentCol: connected ? t.ansi2 || "#7fa882" : t.blocked,
+              eyebrow: login ? "HOST // AUTH" : "HOST // MACHINE",
+              title: m ? m.toUpperCase() : "LOCAL HOST",
+              badge: connected ? "ON" : (machine?.state ?? "ASLEEP").toUpperCase(),
+              t,
+              pal,
+              body: login
+                ? [
+                    div()
+                      .font_family(monoFont())
+                      .text_size(9)
+                      .text_color(t.blocked)
+                      .child(login),
+                  ]
+                : [],
+              footer: login
+                ? [
+                    renderLensActionButton({
+                      id: `deck-machine-rail-settings-${m}`,
+                      label: "SETTINGS",
+                      primary: true,
+                      accentCol: t.accent,
+                      t,
+                      pal,
+                      onClick: () => run("app.settings", { section: "machines" }),
+                    }),
+                  ]
+                : [],
+            }),
+          })
+        : head;
+
+      const empty = collapsed
+        ? railCell(
+            wrapHoverLens({
+              id: `deck-machine-empty-lens-${m ?? "local"}`,
+              anchor: "top_left",
+              openDelay: 180,
+              closeDelay: 180,
+              trigger: renderKeycap({
+                id: `deck-machine-new-${m ?? "local"}`,
+                height: 22,
+                px: 0,
+                gap: 0,
+                onClick: () => run("space.new", { machine: m ?? "" }),
+                child: deckIcon("plus", 10).text_color(t.muted),
+              })
+                .w(24)
+                .justify_center(),
+              content: renderOpticalLensShell({
+                width: 210,
+                accentCol: t.accent,
+                eyebrow: "SPACE // NEW",
+                title: `New on ${m ?? "local"}`,
+                t,
+                pal,
+                footer: [
+                  renderLensActionButton({
+                    id: `deck-machine-empty-btn-${m ?? "local"}`,
+                    label: "+ NEW SPACE",
+                    primary: true,
+                    accentCol: t.accent,
+                    t,
+                    pal,
+                    onClick: () => run("space.new", { machine: m ?? "" }),
+                  }),
+                ],
+              }),
+            }),
+          )
+        : h_flex()
+            .w_full()
+            .gap(3)
+            .flex_none()
+            .items_center()
+            .child(this.newSpaceKeycap(t, pal, m, true));
 
       if (!collapsed && rebuilt) {
         before += 1;
-        return [head];
+        return [headEl];
       }
       const cell = collapsed ? railCell : (el) => el;
       const guidance =
         !collapsed && login
           ? [
               v_flex()
-                .px(8)
-                .pb(6)
+                .px(4)
+                .pb(4)
                 .gap(3)
                 .flex_none()
                 .font_family(monoFont())
                 .child(
                   div()
-                    .text_size(9.5)
+                    .text_size(8.5)
                     .text_color(t.blocked)
-                    .child("AUTH REQUIRED // RUN:"),
+                    .child("AUTH REQUIRED:"),
                 )
                 .child(
                   h_flex()
-                    .gap(5)
+                    .gap(4)
                     .items_center()
                     .child(
                       div()
                         .flex_1()
                         .min_w(0)
                         .truncate()
-                        .tooltip(login)
-                        .text_size(9.5)
+                        .text_size(8.5)
                         .text_color(t.muted)
                         .child(login),
                     )
                     .child(
-                      div()
-                        .id(`deck-machine-login-copy-${m}`)
-                        .flex_none()
-                        .px(5)
-                        .py(1.5)
-                        .border_1()
-                        .border_color(t.border)
-                        .text_size(9)
-                        .text_color(t.foreground)
-                        .bg(t.raised)
-                        .cursor_pointer()
-                        .hover((s) => s.bg(t.hover))
-                        .on_click((_e, cx) => {
+                      renderKeycap({
+                        id: `deck-machine-login-copy-${m}`,
+                        height: 18,
+                        px: 6,
+                        gap: 0,
+                        onClick: (_e, cx) => {
                           cx.stop_propagation();
                           cx.write_to_clipboard(login);
                           this.copiedLogin = login;
                           cx.notify();
-                        })
-                        .child(this.copiedLogin === login ? "COPIED" : "COPY"),
+                        },
+                        child: div()
+                          .font_family(monoFont())
+                          .text_size(8.5)
+                          .font_bold()
+                          .text_color(pal.ink)
+                          .child(this.copiedLogin === login ? "COPIED" : "COPY"),
+                      }),
                     ),
                 ),
             ]
           : [];
       const items = [
-        cell(head),
+        cell(headEl),
         ...guidance,
         ...(folded
           ? []
           : mine.length
             ? renderItems(mine, m, true)
-            : [loading(m) ? loadingRow(m) : cell(empty)]),
+            : [loading(m) ? loadingRow(m) : empty]),
       ];
       const first = folded ? -1 : mine.findIndex((r) => r.w.active);
+      const perRow = sequencerPerRow(mine.length);
       const firstRow =
-        first < 0 ? -1 : collapsed ? first : Math.floor(first / 2);
+        first < 0 ? -1 : collapsed ? first : Math.floor(first / perRow);
       if (firstRow >= 0) this.activeAt = before + 1 + guidance.length + firstRow;
       before += items.length;
       return items;
@@ -1271,446 +1782,88 @@ export class DeckSpaceList {
     return this.grouped(t, collapsed, sp, ms, colors);
   }
 
-  renderSwitchboard(t, sp, isExpanded, onToggle) {
+  renderSwitchboard(t, sp, _isExpanded, _onToggle) {
     const pal = deckPalette(t);
     const ms = machines();
     const colors = this.ensureColors(sp, ms);
     const orderedRows = this.ordered(sp, ms);
-    const stop = (_e, cx) => cx.stop_propagation();
 
     if (orderedRows.length === 0) {
       return h_flex()
         .id("deck-spaces-switchboard-empty")
         .w_full()
-        .h(26)
-        .px(6)
-        .items_center()
-        .justify_between()
-        .bg(withAlpha(t.surface, "55"))
-        .border_1()
-        .border_color(pal.hairlineSoft)
-        .child(
-          div()
-            .font_family(monoFont())
-            .text_size(9.5)
-            .text_color(t.muted)
-            .child("NO WORKSPACE"),
-        )
-        .child(
-          h_flex()
-            .id("deck-switchboard-new-empty")
-            .h(18)
-            .px(5)
-            .gap(3)
-            .items_center()
-            .cursor_pointer()
-            .text_color(t.muted)
-            .hover((s) => s.text_color(pal.ink))
-            .on_mouse_down("left", stop)
-            .on_click(() => run("space.new"))
-            .child(deckIcon("plus", 10))
-            .child(div().font_family(monoFont()).text_size(9).child("NEW")),
-        );
-    }
-
-    if (isExpanded) {
-      const gridRows = this.grouped(t, false, sp, ms, colors);
-      return v_flex()
-        .id("deck-spaces-switchboard-open")
-        .w_full()
+        .h(KEYCAP_H)
         .flex_none()
-        .gap(4)
-        .child(
-          h_flex()
-            .w_full()
-            .h(22)
-            .items_center()
-            .justify_between()
-            .gap(6)
-            .child(
-              h_flex()
-                .id("deck-spaces-collapse-btn")
-                .h(20)
-                .px(4)
-                .gap(4.5)
-                .items_center()
-                .cursor_pointer()
-                .hover((s) => s.bg(withAlpha(t.foreground, "0a")))
-                .tooltip("Collapse spaces to focus capsule")
-                .on_mouse_down("left", stop)
-                .on_click(onToggle)
-                .child(
-                  div()
-                    .font_family(monoFont())
-                    .text_size(9)
-                    .font_bold()
-                    .text_color(pal.steel)
-                    .child("▴"),
-                )
-                .child(
-                  div()
-                    .font_family(displayFont())
-                    .text_size(10)
-                    .font_weight(700)
-                    .text_color(pal.ink)
-                    .child("SPACES"),
-                )
-                .child(
-                  div()
-                    .font_family(monoFont())
-                    .text_size(9)
-                    .text_color(t.dim)
-                    .child(String(orderedRows.length)),
-                ),
-            )
-            .child(div().flex_1().h(1).bg(pal.hairlineSoft))
-            .child(
-              h_flex()
-                .id("deck-spaces-inline-new")
-                .h(18)
-                .px(6)
-                .gap(3)
-                .flex_none()
-                .items_center()
-                .bg(withAlpha(t.surface, "66"))
-                .border_1()
-                .border_color(pal.hairlineSoft)
-                .font_family(monoFont())
-                .text_size(9)
-                .font_semibold()
-                .text_color(t.muted)
-                .hover((s) =>
-                  s
-                    .bg(withAlpha(t.surface, "cc"))
-                    .border_color(pal.hairline)
-                    .text_color(pal.ink),
-                )
-                .cursor_pointer()
-                .tooltip("New space")
-                .on_mouse_down("left", stop)
-                .on_click(() => run("space.new"))
-                .child(deckIcon("plus", 10))
-                .child("NEW"),
-            ),
-        )
-        .child(
-          v_flex()
-            .w_full()
-            .gap(4)
-            .children(gridRows),
-        );
+        .gap(3)
+        .items_center()
+        .child(this.newSpaceKeycap(t, pal, null, false));
     }
 
-    const activeIdx = Math.max(0, orderedRows.findIndex((r) => r.w.active));
-    const activeRow = orderedRows[activeIdx];
-    const activeSpace = activeRow.w;
-    const activeFill = markFill(t, colors[activeSpace.id]);
-    const activeEmoji = EMOJI.exec(activeSpace.name)?.[0];
-    const activeName =
-      activeEmoji && !activeRow.tree
-        ? activeSpace.name.slice(activeEmoji.length).trimStart()
-        : activeSpace.name;
-    const activeSub = activeRow.g
-      ? activeRow.g.branch || activeRow.g.name || "git"
-      : activeName === "~"
-        ? "HOME"
-        : activeSpace.machine
-          ? activeSpace.machine.toUpperCase()
-          : "";
-
-    const otherEntries = orderedRows
-      .map((row, idx) => ({ row, slotNum: idx + 1 }))
-      .filter((_, idx) => idx !== activeIdx);
-    const maxInlinePips = 3;
-    const visiblePips = otherEntries.slice(0, maxInlinePips);
-    const hiddenPipCount = Math.max(0, otherEntries.length - visiblePips.length);
-
-    return h_flex()
+    const stripRows = this.grouped(t, false, sp, ms, colors);
+    return v_flex()
       .id("deck-spaces-switchboard")
       .w_full()
-      .h(28)
       .flex_none()
-      .gap(3.5)
-      .items_center()
-      // Left: Focus Space Capsule (click to expand Bento drawer)
-      .child(
-        h_flex()
-          .id("deck-space-focus-pill")
-          .relative()
-          .h(26)
-          .flex_1()
-          .min_w(0)
-          .pl(7)
-          .pr(6)
-          .gap(5)
-          .items_center()
-          .overflow_hidden()
-          .bg(withAlpha(t.surface, "99"))
-          .border_1()
-          .border_color(pal.hairline)
-          .hover((s) =>
-            s
-              .bg(withAlpha(t.surface, "e8"))
-              .border_color(withAlpha(t.accent, "99")),
-          )
-          .cursor_pointer()
-          .tooltip(
-            `${activeSpace.name}${activeSub ? ` · ${activeSub}` : ""} · Click to expand all spaces (${orderedRows.length})`,
-          )
-          .on_mouse_down("left", stop)
-          .on_click(onToggle)
-          .on_mouse_down("right", (_e, cx) => {
-            cx.stop_propagation();
-            this.menu(activeSpace);
-          })
-          .child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.accent))
-          .child(letterMark(activeSpace.name, activeFill, 14, 8.5))
-          .child(
-            div()
-              .min_w(0)
-              .flex_1()
-              .truncate()
-              .font_family(displayFont())
-              .text_size(11.5)
-              .font_weight(700)
-              .text_color(pal.ink)
-              .child(activeName || "~"),
-          )
-          .when(Boolean(activeSub), (el) =>
-            el.child(
-              div()
-                .flex_none()
-                .max_w(58)
-                .truncate()
-                .font_family(monoFont())
-                .text_size(8.5)
-                .text_color(activeRow.g ? pal.cool : t.dim)
-                .child(activeSub),
-            ),
-          )
-          .child(
-            div()
-              .flex_none()
-              .font_family(monoFont())
-              .text_size(8.5)
-              .text_color(t.muted)
-              .child("▾"),
-          ),
-      )
-      // Right: Micro-Pips for instant 1-click switching to other spaces
-      .children(
-        visiblePips.map(({ row, slotNum }) => {
-          const sw = row.w;
-          const pipDotCol =
-            sw.status === "blocked"
-              ? t.blocked
-              : sw.status === "working"
-                ? t.working
-                : sw.status === "done"
-                  ? t.ansi2
-                  : null;
-          const pipFill = markFill(t, colors[sw.id]);
-          const shortCode = String(slotNum).padStart(2, "0");
-          const tabCnt = Array.isArray(sw.tabs) ? sw.tabs.length : 0;
-          const tip = [
-            `${shortCode} · ${sw.name}`,
-            row.g?.branch || null,
-            tabCnt > 0 ? `${tabCnt}T` : null,
-            sw.status && sw.status !== "idle" ? sw.status.toUpperCase() : null,
-          ]
-            .filter(Boolean)
-            .join(" · ");
-          return h_flex()
-            .id(`deck-space-pip-${sw.id}`)
-            .relative()
-            .h(26)
-            .min_w(24)
-            .px(5)
-            .gap(3)
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .bg(withAlpha(t.surface, "66"))
-            .border_1()
-            .border_color(pipDotCol ? withAlpha(pipDotCol, "55") : pal.hairlineSoft)
-            .hover((s) =>
-              s
-                .bg(withAlpha(t.surface, "d0"))
-                .border_color(pipFill)
-                .text_color(pal.ink),
-            )
-            .cursor_pointer()
-            .tooltip(tip)
-            .on_mouse_down("left", stop)
-            .on_click(() => run("space.select", { id: sw.id }))
-            .on_mouse_down("right", (_e, cx) => {
-              cx.stop_propagation();
-              this.menu(sw);
-            })
-            .child(
-              div()
-                .font_family(monoFont())
-                .text_size(9)
-                .font_semibold()
-                .text_color(pipDotCol ? pal.ink : t.muted)
-                .child(shortCode),
-            )
-            .when(Boolean(pipDotCol), (el) =>
-              el.child(div().size(4).rounded_full().flex_none().bg(pipDotCol)),
-            );
-        }),
-      )
-      .when(hiddenPipCount > 0, (el) =>
-        el.child(
-          h_flex()
-            .id("deck-space-pip-more")
-            .h(26)
-            .px(4.5)
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .bg(withAlpha(t.surface, "55"))
-            .border_1()
-            .border_color(pal.hairlineSoft)
-            .font_family(monoFont())
-            .text_size(8.5)
-            .text_color(t.muted)
-            .hover((s) => s.bg(withAlpha(t.surface, "cc")).text_color(pal.ink))
-            .cursor_pointer()
-            .tooltip(`Show +${hiddenPipCount} more spaces`)
-            .on_mouse_down("left", stop)
-            .on_click(onToggle)
-            .child(`+${hiddenPipCount}`),
-        ),
-      )
-      .child(
-        h_flex()
-          .id("deck-space-pip-new")
-          .h(26)
-          .w(22)
-          .flex_none()
-          .items_center()
-          .justify_center()
-          .bg(withAlpha(t.surface, "48"))
-          .border_1()
-          .border_color(pal.hairlineSoft)
-          .text_color(t.muted)
-          .hover((s) =>
-            s
-              .bg(withAlpha(t.surface, "cc"))
-              .border_color(pal.hairline)
-              .text_color(pal.ink),
-          )
-          .cursor_pointer()
-          .tooltip("New space")
-          .on_mouse_down("left", stop)
-          .on_click(() => run("space.new"))
-          .child(deckIcon("plus", 10)),
-      );
+      .gap(3)
+      .children(stripRows);
   }
 }
 
-export function renderSpacesSectionHeader({ count, narrow, t }) {
+export function renderSpacesSectionHeader({ count: _count, narrow, t }) {
   const pal = deckPalette(t);
-  const stop = (_e, cx) => cx.stop_propagation();
   if (narrow) {
+    const railNew = renderKeycap({
+      id: "deck-new-space-rail",
+      height: 22,
+      px: 0,
+      gap: 0,
+      onMouseDown: stopProp,
+      onClick: () => run("space.new"),
+      child: deckIcon("plus", 11).text_color(t.muted),
+    })
+      .w(24)
+      .justify_center();
+
     return h_flex()
-      .h(28)
+      .h(26)
       .flex_none()
       .items_center()
       .justify_center()
       .child(
-        h_flex()
-          .id("deck-new-space-rail")
-          .size(24)
-          .items_center()
-          .justify_center()
-          .bg(withAlpha(t.surface, "66"))
-          .border_1()
-          .border_color(pal.hairlineSoft)
-          .text_color(t.muted)
-          .hover((s) =>
-            s
-              .bg(withAlpha(t.surface, "d0"))
-              .border_color(pal.hairline)
-              .text_color(pal.ink),
-          )
-          .cursor_pointer()
-          .tooltip("New space")
-          .on_mouse_down("left", stop)
-          .on_click(() => run("space.new"))
-          .child(deckIcon("plus", 13)),
+        wrapHoverLens({
+          id: "deck-new-space-rail-lens",
+          anchor: "top_left",
+          openDelay: 180,
+          closeDelay: 180,
+          trigger: railNew,
+          content: renderOpticalLensShell({
+            width: 210,
+            accentCol: t.accent,
+            eyebrow: "SPACE // ACTION",
+            title: "Create new space",
+            t,
+            pal,
+            footer: [
+              renderLensActionButton({
+                id: "deck-new-space-rail-lens-btn",
+                label: "+ NEW SPACE",
+                primary: true,
+                accentCol: t.accent,
+                t,
+                pal,
+                onClick: () => run("space.new"),
+              }),
+            ],
+          }),
+        }),
       );
   }
 
-  return h_flex()
-    .relative()
-    .h(26)
-    .flex_none()
-    .px(8)
-    .gap(6)
-    .items_center()
-    .child(
-      div()
-        .flex_none()
-        .font_family(monoFont())
-        .text_size(9.5)
-        .font_semibold()
-        .text_color(pal.steel)
-        .child("00"),
-    )
-    .child(
-      div()
-        .flex_none()
-        .font_family(displayFont())
-        .text_size(10)
-        .font_bold()
-        .text_color(pal.ink)
-        .child("SPACES"),
-    )
-    .when(count > 0, (el) =>
-      el.child(
-        div()
-          .flex_none()
-          .font_family(monoFont())
-          .text_size(9)
-          .text_color(t.dim)
-          .child(String(count)),
-      ),
-    )
-    .child(div().flex_1().h(1).mx(2).bg(pal.hairlineSoft))
-    .child(
-      h_flex()
-        .id("deck-new-space")
-        .h(18)
-        .px(6)
-        .gap(3)
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .bg(withAlpha(t.surface, "55"))
-        .border_1()
-        .border_color(pal.hairlineSoft)
-        .font_family(monoFont())
-        .text_size(9)
-        .font_semibold()
-        .text_color(t.muted)
-        .hover((s) =>
-          s
-            .bg(withAlpha(t.surface, "cc"))
-            .border_color(pal.hairline)
-            .text_color(pal.ink),
-        )
-        .cursor_pointer()
-        .tooltip("New space")
-        .on_mouse_down("left", stop)
-        .on_click(() => run("space.new"))
-        .child(deckIcon("plus", 10))
-        .child("NEW"),
-    );
+  // Sequencer Keycap Strip carries its own trailing [+] keycap — keep header invisible.
+  return div().w_full().h(1).flex_none().bg("#ffffff0c");
 }
 
-// ── Cyber-avionics Popup Menu (Space context menu + Machine switcher) ──────
+// ── MONOLITH v2 Popup Menu (Space context menu + Machine switcher) ──────
 
 function machinesFromSpaces() {
   const result = new Map([[null, null]]);
@@ -1893,14 +2046,14 @@ export class DeckSidebarMenu {
       .min_h(0)
       .p(6)
       .gap(2)
-      .bg(t.popover)
+      .bg(MONOLITH_SURFACE.lensBg)
       .border_1()
-      .border_color(withAlpha(t.border, "cc"))
+      .border_color(MONOLITH_SURFACE.lensBorder)
       .text_color(t.foreground)
       .font_family(monoFont())
       .text_size(11)
       .overflow_hidden()
-      .child(div().absolute().top(0).left(0).right(0).h(1).bg(withAlpha(t.accent, "88")))
+      .child(div().absolute().top(0).left(0).right(0).h(1.5).bg(t.accent))
       .child(
         h_flex()
           .relative()
@@ -1910,7 +2063,7 @@ export class DeckSidebarMenu {
           .items_center()
           .justify_between()
           .border_b(1)
-          .border_color(pal.hairline)
+          .border_color("#ffffff14")
           .child(
             div()
               .text_size(9)
@@ -2017,7 +2170,7 @@ export class DeckSidebarMenu {
               v_flex()
                 .relative()
                 .flex_none()
-                .child(div().mx(4).my(3).h(1).bg(withAlpha(t.border, "aa")))
+                .child(div().mx(4).my(3).h(1).bg("#ffffff14"))
                 .child(row),
             ];
           }
@@ -2031,15 +2184,14 @@ export class DeckSidebarMenu {
               .gap(4)
               .items_center()
               .children(
-                PALETTE.map(([token, name], j) =>
+                PALETTE.map(([token], j) =>
                   h_flex()
                     .id(`deck-swatch-${token}`)
                     .size(26)
                     .items_center()
                     .justify_center()
-                    .tooltip(name)
                     .cursor_pointer()
-                    .hover((s) => s.bg(t.hover))
+                    .hover((s) => s.bg("#191d27"))
                     .when(j === this.colorAt, (el) =>
                       el.border_1().border_color(t.accent),
                     )

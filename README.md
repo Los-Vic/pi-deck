@@ -15,72 +15,73 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 ## Features / 功能亮点
 
 ### English
-- **Multi-Session AGENTS List**: Priority or grouped view with compact terminal ID badges (`t39`, `t40`), duplicate title cleanup, live child counts, pin-to-top, and status highlighting.
-- **Panoramic Holo-Wave Bi-Wing Gyro Cockpit (`fcs_visor.js`)**:
-  - Zoom-invariant GPUI chamfered polygon frames and numbered dashed bus headers (`AGENTS`, `COCKPIT`, `HARNESS`, `TOUCHED`).
-  - Provider eyebrow, model ID, thinking badge, and `custom` model indicator when outside configured tiers; project folder basename, session name, telemetry freshness clock, and **stale detection** (warns when `working` stops updating for ≥60s).
-  - **Centered 276° 3-Ring Isotropic Gyro Core + Twin Pitch-Ladder Bi-Wings `((  ◯  ))`** (`PathBuilder` + `paint_path`, LRU-cached geometry): bilinear scale (`0..50%` high-resolution travel + `50..100%` overdrive), **28 radial trapezoid armor power plates**, **12 concentric curved `TO CMP` depleting headroom fuel plates**, radial `CMP` compaction gate locking claw, white laser needle, and dominant centered `34px` readout (`Compaction Implosion` pulse during `session_compact`).
-  - **5-Stratum Holographic Visor Backdrop & Real Dual-Wing Flight Recorders**: Smoked micro-hatch & etched concentric polar radar range arcs around a circular smoked-obsidian Optical Core Shield, flanked by **Left Wing `TX` real unmodulated `tok/s` history polyline** (`50% PK` datum + zero-overshoot hard-edge spikes + live peak) and **Right Wing `PH` real `phaseHistory` 3-rail digital logic analyzer pulse trace** (`THINK` low vermilion / `TOOL` mid sage / `STREAM` high amber / `BLOCKED` alert red, hover for exact phase sequence), **Left (`THRPT`) & Right (`CACHE`) Fighter-Jet Vertical Calibrated HUD Tapes** with live sliding altitude carets, **4 Subordinate Corner Viewfinder Brackets** (`BURN`, `CACHE`, `THRPT`, `TTFT`), and an embedded 2.5px **Tri-Color Turn Phase Spectrum** prism rim.
-  - **Total Cost Roll-up (`Σ`) & Cross-Session Cost Ledger**: Sums the main session cost plus deduplicated subagent costs with a **Main vs Sub cost breakdown bar**; click the top-left `BURN` viewfinder bracket (or run `Pi Deck: Open Cost Ledger`) to open the persistent **Cost & Cache Ledger** (`TODAY` / `7D` / `30D` / `ALL` rollups, average cache hit %, project & tier/model share bars, and recent session history).
-  - Chamfered fire-control **Tier switcher** (`/plan`, `/deep`, `/exec`, etc., including armed busy-turn queueing) and **Prompt Launch Bar** (auto-discovers global `~/.pi/agent/prompts/*.md` and trusted project `.pi/prompts/*.md` shortcuts for 1-click execution or argument/draft launch).
-  - **Window-Level Notifications, Micro-Acoustics & Dynamic Title**: Edge-triggered Herdr notifications (with click-to-focus) when long turns (`≥20s`) finish in the background, `ask_user` prompts appear, or workers hit `blocked`/`error`/`timeout`, optional subtle sound cues (`pi-deck.sound`, off by default), plus live OS window title status (`[WORKING · 2W] <project> — Herdr`).
-  - **Dark Cockpit, Closed-Loop Soft Control & Inline `ask_user`**: Cruise/engaged/alert dynamic contrast, direct `ABORT ◼` turn stop and worker `STEER` controls, inline `ask_user` decision cards with `FOCUS TO ANSWER ▸`, live fire-control acknowledgements (`ARMED` / `ENGAGED` / `REJECTED`), and busy-safe direct tier switching.
-  - **Clean Exit vs Lock/Wake Resilience**: Clears cached cockpit state immediately when Pi exits back to a live shell (ignoring sticky `pane.app`/`program.key="pi"` and expiring zombie snapshots), while preserving bounded retries across lock/wake.
-- **HARNESS Orchestration View**:
-  - **Interactive `ROLES` Dispatch Bays**: Persistent role callsign bays (`DISPATCH ▸`) that open a tactical task composer with `SYNC` / `ASYNC` mode toggle and candidate touched-file context chips.
-  - **Mini Gantt Timeline & Phase Spectrum**: Shows up to 6 recent worker runs aligned newest-first with the Settled list, short terminal labels, reused run markers (`*`), and per-lane phase spectrum segments (`thinking`, `tool_read`, `tool_write`, `tool_exec`, `streaming`, `blocked`).
-  - Live worker cards with `R/W` / `R/O` badges, turn progress pips, mini context bar, live tool name/concurrency & `tok/s`, touched file count, and Focus / Peek / Kill (2-click confirm) actions.
-  - Settled worker rows showing role badge, summary, file count, cost, duration, and **one-click purge** for settled read-only panes.
-- **Live Worker Dossier Modal** (click any worker):
-  - Auto-refreshes via `watchFolder` + 1s live timer.
-  - **Structured header & live subagent flight strip**: identity & actions bar (with live **`ABORT ◼`** soft stop and inline **`STEER ▸`** prompt bar + closed-loop `ARMED` / `ENGAGED` ack badge) + 4 telemetry tiles (`MODEL`, `CONTEXT`, `TURNS`, `TIMING`) + live subagent `cockpit` strip (`PHASE`, `TOK/S`, `CACHE %`, concurrent `ACTIVE TOOLS`) and `ask_user` decision preview card.
-  - **3 Tabs**: `Report` (Markdown + one-click `Copy` and **`Quote to Main`** to paste sanitized findings into the main Pi editor), `Task` (spec Markdown + Open Spec), and **`Files`** (master-detail list of files modified by that worker + virtualized `Net`/`Latest` diff viewer).
-  - Keyboard shortcuts: `Esc` collapse steer / close, `1`/`2`/`3` switch tabs, `[`/`]` prev/next worker (`r` refresh, `l` ledger in sidebar).
-- **TOUCHED Unified Ledger**:
-  - Merges main session and subagent file edits with role attribution dots, multi-actor filter chips (`ALL` / `MAIN` / roles), one-click `@` path quote to main input, `×N` edit count chips, GitHub-style proportional diffstat bars, and inline/modal unified diff viewing.
-- **Full-Window Cyber-Avionics Chrome (`part: "top" | "spaces" | "foot" | "tabs" | "pane"`)**:
-  - Single-mod multi-part takeover for the entire Herdr window: sidebar command/search bar, `00 // SPACES` list (with Git worktree nesting, ahead/behind counts, multi-machine support, drag-to-reorder, and chamfered context menus), machine/settings footer, chamfered titlebar/tab strip (with overflow menu, panel switches, and window controls), and focused pane headers — all unified with a tiered carbon-weave micro-checkerboard backdrop and crisp 0px right-angle framing (zero `.rounded(...)` boxes; only circular status dots/rings use `.rounded_full()`).
-- **Zero External Icon Dependencies**: All required SVG icons are bundled in `mod/pi-deck/icons/`.
-- **Pi TUI 3.0 & `/hud` Tactical Overlay (`grays-vermilion` + `/cockpit-ui` + `/hud`)**:
-  - Matching Pi 1.12 and Herdr dry-carbon & vermilion theme (`grays-vermilion`).
-  - Truecolor OKLCH gradient 2-line tactical header (distinguishing `MAIN` vs `SUBAGENT POD`), calm stationary dark-carbon top editor datum rail, and live **bottom-left inverted phase plate + `0.1s` digital tactical chronometer** (`◆ THINKING · 0.4s`, `◆ EXEC · BASH · 1.8s`, `◆ STREAM · 118 t/s`) paired with a 6-column Braille `tok/s` sparkline.
-  - Mirrored single-line avionics footer with dynamic `CMP` gate pin (`┃`) + **6-cell `TO CMP` depleting headroom fuel gauge** (`▰▰▰▰▱▱`), tactical tool-call headers (including proportional `+add/-del` diff ratio bars on `edit`/`write` and `EXIT` code badges on `bash`), and zero-token visual settlement cards for `session_compact` and multi-worker waves.
-  - **Floating `/hud` Tactical Overlay**: Run `/hud` inside Pi to open a centered chamfered holographic MFD displaying full context/compaction fuel telemetry, active harness workers, recent touched files, `[1]/[2]/[3]` 1-key tier switching, and `[C]` manual compaction.
-  - Runtime mode control via `/cockpit-ui [full|minimal|off|toggle]` (persisted to `~/.pi/agent/cockpit-ui.json`, enabled by default); header title syncs with `"pi-deck.title"` in `~/.config/herdr-app/shared.json`.
+- **Distinct Mecha Hardware Morphology (`mecha_shapes.js` + `lens_primitives.js`)**:
+  - 3-layer progressive disclosure (*Dark Cockpit* silent baseline → interactive GPUI `HoverCard` optical lenses → `Popover`/Modal tactical lock) with zero explanatory prose clutter and unmistakable silhouette differentiation across every bay (`0px` hard corners, zero `.rounded(...)` boxes except tiny circular status dots).
+  - **`SPACES` Top-Chamfered Sector Cartridges (`spaces_panel.js`)**: 30px industrial cartridges with 4px solid left color spine, top-right 45° chamfer, active bottom bus-bar glow, Git delta teeth, Worktree nesting, and right-outboard Space/Worktree Hover Lenses.
+  - **`AGENTS` Slanted Unit Sync Pods (`main.js`)**: 36px parallelogram pods featuring bold unit callsign plates, live `speedHistory` ECG/heartbeat waves, 10-pip bilinear context fuel strips, and hover Mini-Cockpit Lenses (`[FOCUS]`, `[PIN]`, `[ABORT ◼]`).
+- **3-Tier Monumental Mecha Core Visor (`fcs_visor.js`)**:
+  - **FCS Master Switch Strip**: Recessed laser model plate (3px pulsing left blade + 3-bar stepped physical thinking indicator) paired with a 45° chamfered hatched **Armed Fire-Control Safety Toggle** (`PLAN ▾` / `EXEC ▾` / `DEEP ▾` Popover).
+  - **Tier 1 · Upper 4-Ring Isotropic Gyro Core**: Enlarged 60-tooth aviation compass ring + 4 mechanical lock-claws, `reticle-watermark.svg` backdrop, 32 radial trapezoid armor power plates (`0..50%` fine / `50..100%` overdrive), 12 concentric curved `TO CMP` depleting headroom fuel plates, radial `CMP` locking claw, laser needle, and monumental `42–44px` readout flanked by **left (`tok/s`) & right (`cache %`) vertical calibrated HUD tapes**.
+  - **Tier 2 · Dual-Channel Flight Black-Box Oscilloscope**: Full-width 50/50 split with real gradient-filled **TX Speed Mountain** (left) and **3-Rail Cognitive Phase Logic Analyzer** (right: Think vermilion / Tool sage / Stream amber).
+  - **Tier 3 · Quad Micro-Instrument Strip**: Pure-graphic bare-number cells for **Burn** (`[$cost ◢]` + 5-bar Main vs Sub histogram, clicks into Cost Ledger), **TTFT Health Matrix** (6 discrete LEDs), **Tool Firepower** (`⚡ calls` + crimson `✕ errors` only when non-zero), and **Turn Chronometer** (`T#` + live elapsed timer while working).
+  - Every zone wraps an interactive `HoverCard` optical lens (`[COMPACT]`, `[OPEN LEDGER ▸]`, latency/cache/freshness diagnostics).
+- **HARNESS Armored Ordnance Bays (`harness_bay.js`)**:
+  - **48px Dual-Chamfered Heavy Weapon Pods**: Custom `PathBuilder` vector mecha emblems (`SCT` radar sweep, `IMP` forged pincers, `REV` optical prism), top-right `+` sighting trigger mark, and 6-pip recessed bottom ammo/sortie rails; clicks open the task dispatch composer.
+  - **Unit Magazine Strip & Live Worker Armor**: Stepped unit magazine blocks (`[◫]` Chrono Sequencer toggle, `[✕]` Purge), live worker expansion, DAG stage markers, blocked intercept strip, and unified Worker Hover Lenses.
+  - **Live Worker Dossier Modal**: `watchFolder` + 1s timer, soft `ABORT ◼`, inline `STEER ▸` with closed-loop ack badges, `ask_user` decision preview, and 3 tabs (`Report` with `Quote to Main`, `Task`, `Files` with `Net`/`Latest` virtualized diff viewer).
+- **NEURAL BAY · Cognitive Matrix & Loaded Skills Cartridge Rack (`main.js` + `skill-tracker.ts`)**:
+  - **30-Cell Cognitive Duty-Cycle Matrix**: 2×15 discrete LED spectrum visualizing real `phaseHistory` share (`THINK` / `TOOL` / `STREAM`) with hover millisecond breakdown.
+  - **Loaded Skills Cartridge Rack**: Semiconductor dual-chamfered micro-chips with left metallic contact pins distinguishing **`full`** (`❖` cool cyan), **`partial`** (`◈` amber, truncated `SKILL.md` read), and **`compacted`** (`◇` muted pre-compaction state), plus supporting `refsRead` `+N` badges.
+  - **Top Ruler & Catalog Lens**: Shows `❖ full/total` and a micro-slot LED dot array; hovering opens the **Available Skills Catalog Lens** (1-click draft `/skill:<name>`), and hovering any loaded chip shows description, scope, load source, refs, path, and `[DRAFT /skill]` / `[LOAD NOW]` actions.
+- **`TOUCHED` Bottom Deck · Diff Hull Treemap & Overflow Cargo Mosaic (`main.js`)**:
+  - Anchored at the very bottom beneath the Neural Bay so the skill rack stays pinned in a stable sightline.
+  - **Interactive Diff Hull Treemap**: Pixel-snapped binary-split armor mosaic weighted by churn, hot-turn top edge pulses, worker attribution corner badges, and an anchored bottom-right **hatched overflow cargo micro-matrix** (`+N ◢`) with real-data colored sub-cells and an interactive **Overflow Cargo Lens** (click any hidden file to view diff or expand all).
+  - Compact 22px diff barcode file rows with actor filter Popover (`[N ▾]`), live 10-line colored **Live Diff Loupe** (`@` quote / full diff), overflow fingerprint strip, and a bottom **`02` mecha chassis stencil bay** that fills spare vertical space cleanly.
+- **Pi Agent TUI v3, Skill Tracking & `/hud` Overlay (`extension/pi-deck-bridge/` + `themes/`)**:
+  - Matching `grays-vermilion` matte-carbon & vermilion theme across Pi 1.12 and Herdr.
+  - Single-line dark-cockpit Header with `◢▍` mecha emblem, stepped thinking bars (`▂▄▆`), and live cyan **`❖ <skill>`** chip badge (silent when 0 loaded; `◈` partial / `◇` compacted).
+  - Quiet stationary idle Editor rails that illuminate dynamically with `[▂▄▆ HIGH]` / phase plate / `0.1s` stopwatch / Braille `tok/s` / `[ESC]` only while working; abbreviation-free graphic Footer with `CMP` gate pin (`┃`) and `TO CMP` fuel gauge (`▰▰▰▰▱▱`).
+  - Geometric tool-call category glyphs (`◎` inspect / `◆` forge / `▸` execute / `▮` dispatch / `▲` decision), silent bash exit 0 vs inverted `[ERR N]`, diff ratio barcodes on `edit`/`write`, and **`[SKILL]` cartridge headers** (`FULL` / `PARTIAL`) when reading `SKILL.md`.
+  - **`/hud` Optical Overlay**: Floating borderless MFD featuring the **3-color Cognitive Phase Duty-Cycle Bar**, **`SKILLS` loaded chip row**, context/fuel telemetry, active workers, `[1]/[2]/[3]` tier switching, and `[C]` compaction.
+- **Window-Level Notifications, Ledger & Full-Window Chrome**:
+  - Edge-triggered Herdr notifications (`≥20s` background turn completion, `ask_user`, blocked/error/timeout workers), optional subtle sound cues (`pi-deck.sound`), and live OS window title status.
+  - Persistent cross-session **Cost & Cache Ledger** accessible via the top `$` micro-key or Cockpit `[$cost ◢]` cell (`TODAY`/`7D`/`30D`/`ALL`, cache hit %, project/model shares).
+  - Full-window multi-part chrome (`part: "top" | "spaces" | "foot" | "tabs" | "pane"`) with zero external icon dependencies (bundled in `mod/pi-deck/icons/`).
+  - Runtime mode control via `/cockpit-ui [full|minimal|off|toggle]` (`~/.pi/agent/cockpit-ui.json`); title syncs with `"pi-deck.title"` in `~/.config/herdr-app/shared.json`.
 
 ### 中文
-- **AGENTS 多会话列表**：支持按优先级/按空间分组，显示短终端地址徽标（`t39` / `t40`）、清理冗余前缀、活跃子会话徽标、置顶与状态高亮。
-- **COCKPIT 全息双翼陀螺仪座舱（`fcs_visor.js`）**：
-  - 缩放无关的 GPUI 切角多边形边框与编号虚线总线标题（`AGENTS`、`COCKPIT`、`HARNESS`、`TOUCHED`）。
-  - 展示 provider 眉标、模型 ID、thinking 档位、`custom` 模型徽标、项目目录、会话名、遥测新鲜度及 **stale 告警**（`working` 状态超过 60s 未更新自动提醒）。
-  - **100% 中置 276° 三轨正圆陀螺仪 + 对称双翼俯仰护翼 `((  ◯  ))`**（基于 GPUI `PathBuilder` + `paint_path` 与 LRU 几何缓存）：支持双线性量程（`0..50%` 高精度主行程 + `50..100%` 超载区）、**28 片放射梯形动力装甲扇片**、**12 格同心弯弧 `TO CMP` 递减油量内环**、`CMP` 琥珀径向锁止卡爪、双层径向激光指针与 **34px 超重中心主读数**。
-  - **五层全息光学分划与真实双翼飞行黑匣子**：烟熏微米斜纹、大半径同心极坐标雷达测距暗环与圆形黑曜石防穿透遮罩盘，左右两翼直读真实遥测——**左翼 `TX` 无调制硬边直线 `tok/s` 历史折线**（含 `50% PK` 基准线、零下冲尖峰与实时峰值）与 **右翼 `PH` 真实 `phaseHistory` 三轨数字逻辑分析仪阶梯脉冲图**（朱红低轨 `THINK` / 青绿中轨 `TOOL` / 琥珀高轨 `STREAM` / 告警红 `BLOCKED`，悬停可看最近阶段序列）；搭配桥接上下挂架的**左右战机垂直刻度立柱**（左立柱实时映射 `THRPT` 推力游标，右立柱实时映射 `CACHE` 命中游标）、**四角微缩取景器挂架**（`BURN` / `CACHE` / `THRPT` / `TTFT`）及底沿 2.5px **三色认知光谱棱镜条**。
-  - **主/子总花费汇总（`Σ`）与跨会话成本账本（`Cost Ledger`）**：自动累加主会话与去重后的子会话花费，配合 **Main vs Sub 成本占比条**；点击左上角 `BURN` 取景器挂架（或命令面板 `Pi Deck: Open Cost Ledger`）即可打开跨会话成本与缓存账本（支持 `TODAY` / `7D` / `30D` / `ALL` 统计、平均缓存命中率、项目与档位/模型占比条及最近会话流水）。
-  - 切角火控 **Tier 档位切换栏**（支持忙碌轮次预装排队）与 **Prompt 快捷发射条**（自动扫描全局 `~/.pi/agent/prompts/*.md` 与授信项目 `.pi/prompts/*.md`，支持无参一键触发与带参/草稿弹窗发射）。
-  - **长耗时后台通知、微声学提示与动态窗口标题**：连续运行 `≥20s` 后台完成、主会话触发 `ask_user` 决策或子会话进入 `blocked`/`error`/`timeout` 时弹出可点击跳转的原生通知，支持可选微声学提示（`pi-deck.sound`，默认关闭），并实时同步系统窗口标题状态（如 `[WORKING · 2W] <project> — Herdr`）。
-  - **Dark Cockpit 暗舱张力、闭环软控与内联 `ask_user`**：随巡航/工作/告警动态调节边框对比度；支持主/子会话软中断 `ABORT ◼`、子会话 `STEER` 纠偏、内联 `ask_user` 决策卡（含 `FOCUS TO ANSWER ▸`）、火控回执微徽标（`ARMED` / `ENGAGED` / `REJECTED`），以及忙碌态直发 Tier 切换。
-  - **退出即清理与休眠/唤醒容错**：当 Pi 在终端中退出回到 shell 时立即清空缓存的驾驶舱状态（忽略残留的 `pane.app`/`program.key="pi"` 并过期僵尸快照），同时保留系统锁屏/唤醒时的瞬态重试保护。
-- **HARNESS 编排视图**：
-  - **常驻可交互 `ROLES` 派发舱位**：点击任意角色舱位（`DISPATCH ▸`）即可弹出轻量任务卡，支持 `SYNC` / `ASYNC` 模式切换与最近改动文件芯片勾选。
-  - **迷你 Gantt 时间轴与相位微光谱**：展示最近 6 次 worker 运行，按最新在前与 Settled 列表一一对应，带短终端标、复用标记（`*`），以及按 `thinking`/`tool_read`/`tool_write`/`tool_exec`/`streaming`/`blocked` 着色的相位微光谱条。
-  - 实时 worker 卡片包含 `R/W` / `R/O` 权限标、轮次进度点、迷你上下文条、实时工具名/并发数与 `tok/s`、改动文件数及 `Focus / Peek / Kill（二次确认）` 操作。
-  - Settled 列表同时展示角色、摘要、改动文件数、花费、耗时，并支持 **一键清理已结束的只读子窗格**。
-- **实时 Worker 二级窗口**（点击任意 worker）：
-  - 基于 `watchFolder` + 1s 走表实时更新，内置请求序号防竞态。
-  - **结构化头部与子会话实时遥测带**：身份与操作栏（支持运行态软中断 **`ABORT ◼`**、内联纠偏输入条 **`STEER ▸`** 及闭环回执徽标）+ 4 格指标卡（`MODEL` / `CONTEXT` / `TURNS` / `TIMING`）+ 子会话实时 `cockpit` 飞行遥测条与 `ask_user` 阻塞摘要卡。
-  - **3 个标签页**：`Report`（Markdown + 一键复制 + **`Quote to Main` 一键回填主会话输入框**）、`Task`（任务全文 + 打开 Spec 文件）、**`Files`**（该子 agent 的改动文件清单 + 虚拟列表 `Net`/`Latest` Diff 视图）。
-  - 快捷键：`Esc` 收起纠偏条/关闭、`1`/`2`/`3` 切标签、`[`/`]` 切换上/下一个 worker（侧栏主视图支持 `r` 刷新、`l` 打开账本）。
-- **TOUCHED 统一改动账本**：
-  - 自动合并主会话与子会话的文件改动，带角色归属色点、多角色归属筛选条（`ALL` / `MAIN` / 各角色）、一键 `@` 引用文件路径到主输入框、`×N` 编辑次数、比例 diffstat 条与内联/弹窗 Diff 浏览。
-- **全窗口赛博航电 Chrome 接管（`part: "top" | "spaces" | "foot" | "tabs" | "pane"`）**：
-  - 单 Mod 多 `part` 统一接管整个 Herdr 窗口：侧栏搜索/折叠顶栏、`00 // SPACES` 空间列表（完整保留 Git worktree 归组、ahead/behind、多机支持、拖拽排序与切角右键菜单）、底部机器/设置条、切角标题栏与标签页（含溢出菜单、右侧面板开关与窗口三键）、以及窗格标题栏；全界面覆盖分级碳纤维微棋盘底纹与硬朗 0px 直角边框（全 Mod 仅正圆指示灯/圆环保留 `.rounded_full()`）。
-- **零外部图标依赖**：所需 SVG 图标已内置在 `mod/pi-deck/icons/`。
-- **Pi TUI 3.0 与 `/hud` 战术平显浮窗（`grays-vermilion` + `/cockpit-ui` + `/hud`）**：
-  - 干碳黑与博朗朱红双端统一暗色主题 `grays-vermilion`。
-  - 真彩 OKLCH 渐变 2 行战术抬头铭牌（区分 `MAIN` 与 `SUBAGENT POD`）、100% 沉稳静止的暗碳编辑器顶边基准线，以及底边左侧**反白阶段铭牌 + `0.1s` 实时高精度战术数字秒表**（`◆ THINKING · 0.4s` / `◆ EXEC · BASH · 1.8s` / `◆ STREAM · 118 t/s`）与右侧 6 列盲文实时 `tok/s` 微波形。
-  - 镜像对齐的单行航电 Footer（内置动态 `CMP` 门限卡针 `┃` + **6 格 `TO CMP` 递减油量槽** `▰▰▰▰▱▱`）、12 类高频工具调用头战术化（含 `edit`/`write` 增删比例条与 `bash` 非零退出码 `EXIT` 徽标），以及零 Token 开销的上下文压缩结算卡与子智能体波次结算卡。
-  - **`/hud` 全息战术平显浮窗**：在 Pi 内输入 `/hud` 即可呼出居中悬浮的战术 MFD 面板，一览完整上下文/油量预算、活跃子智能体、改动文件清单，并支持 `[1]/[2]/[3]` 一键切档与 `[C]` 触发压缩。
-  - 支持 `/cockpit-ui [full|minimal|off|toggle]` 实时切换档位并持久化到 `~/.pi/agent/cockpit-ui.json`（默认开启）；Header 标题自动同步 `~/.config/herdr-app/shared.json` 中的 `"pi-deck.title"`。
+- **五区机甲形态分化（`mecha_shapes.js` + `lens_primitives.js`）**：
+  - 三层渐进披露（*Dark Cockpit* 静默基态 → 可交互 GPUI `HoverCard` 光学镜片 → `Popover`/弹窗战术锁定），削减冗余说明文字，让每个分区拥有一眼可辨的专属硬件轮廓（全界面 `0px` 硬朗直角，仅正圆指示灯保留 `.rounded_full()`）。
+  - **`SPACES` 顶切角扇区卡带（`spaces_panel.js`）**：30px 工业卡带（4px 左侧实心色脊 + 右上 45° 切角 + 激活底母线光带 + Git 同步齿 + Worktree 归组 + 悬停 Space/Worktree 镜片）。
+  - **`AGENTS` 斜切联队同步荚舱（`main.js`）**：36px 平行四边形荚舱，内置大字机号牌、实时 `speedHistory` 心电波形、10 格离散 Context 油量点阵与悬停迷你座舱镜片（`[FOCUS]` / `[PIN]` / `[ABORT ◼]`）。
+- **三层巨型全景主球仪（`fcs_visor.js`）**：
+  - **FCS 总控条**：凹槽激光模型铭牌（3px 脉冲左刀片 + 3 格物理阶梯思维光柱）搭配 45° 斜纹 **火控安全拨片**（`PLAN ▾` / `EXEC ▾` / `DEEP ▾` Popover）。
+  - **Tier 1 · 上层 4 轨正圆陀螺仪**：外扩 60 齿航空罗盘圈 + 4 枚机械锁止卡爪、`reticle-watermark.svg` 暗纹、32 片梯形动力装甲扇（`0..50%` 高精度 / `50..100%` 超载）、12 格同心弯弧 `TO CMP` 燃料块、`CMP` 径向锁止爪、激光指针与 `42–44px` 中心读数，左右贴合 **推力（`tok/s`）与缓存（`cache %`）垂直刻度标尺**。
+  - **Tier 2 · 中层双通道飞行黑匣子示波台**：左右 50/50 全宽实时波形——左半渐变填充 **TX 推力山峰图**，右半 **3 轨认知相位数字逻辑分析仪**（朱红 `THINK` / 青绿 `TOOL` / 琥珀 `STREAM`）。
+  - **Tier 3 · 下层无字四联微缩副仪**：**燃烧**（`[$cost ◢]` + 5 柱成本图，点击直达账本）、**TTFT 6 颗 LED 健康矩阵**、**工具火力**（`⚡ calls` + 仅报错时亮红 `✕ errors`）、**轮次秒表**（`T#` + 运行态计时），全区均挂载可交互 `HoverCard` 光学镜片。
+- **HARNESS 重装武器挂架（`harness_bay.js`）**：
+  - **48px 双切角装甲挂架**：定制 `PathBuilder` 矢量角色纹章（`SCT` 扫描雷达 / `IMP` 双刃锻造钳 / `REV` 光学菱镜）、右上 `+` 击发准星与底部 6 格弹药/出击计数格，点击打开任务派发弹窗。
+  - **蜂群弹匣轨与实时装甲**：支持 `[◫]` Chrono Sequencer 时序视图切换、`[✕]` 一键清理只读窗格、DAG 阶段标记、阻塞拦截条与统一 Worker 悬停镜片。
+  - **实时 Worker 二级窗口**：`watchFolder` + 1s 走表，支持 `ABORT ◼` 软中断、`STEER ▸` 纠偏与闭环回执、`ask_user` 预览及 `Report`（含 `Quote to Main`）/ `Task` / `Files`（`Net`/`Latest` Diff）三标签页。
+- **NEURAL BAY · 认知算力矩阵与 Skill 神经芯片舱（`main.js` + `skill-tracker.ts`）**：
+  - **30 格认知算力占比 LED 矩阵**：基于真实 `phaseHistory` 的 2×15 点阵光谱，悬停显示精确百分比与耗时。
+  - **Skill 神经芯片插槽舱（取代原 7 日 Burn 柱图）**：双微切角半导体微芯片与左侧金属触针，精准区分 **`full`**（`❖` 冷青）、**`partial`**（`◈` 琥珀，截断读取 `SKILL.md`）与 **`compacted`**（`◇` 哑灰，压缩前旧加载），并带附属文档 `+N` 徽标。
+  - **顶沿槽位标尺与目录镜片**：展示 `❖ full/total` 与微缩槽位 LED 点阵；悬停打开 **Available Skills Catalog 镜片**（点击一键填入 `/skill:<name>` 草稿），悬停芯片查看描述、作用域、来源、附属文件、路径与 `[DRAFT /skill]` / `[LOAD NOW]` 操作。
+- **`TOUCHED` 置底战术舱 · Diff Hull Treemap 与斜纹溢出微矩阵（`main.js`）**：
+  - 移至侧栏最底部，让上方的 Skill 芯片舱保持固定视觉锚点、不被改动列表挤飞。
+  - **交互式 Diff Hull Treemap**：按像素对齐的二进制切分装甲热力矩阵，支持本轮热点脉冲边、子智能体归属角标，以及停靠在右下角的 **斜纹溢出货物微矩阵（`+N ◢`）**——用真实隐藏文件的着色微格点阵替代空洞黑砖，悬停浮出 **Overflow Cargo Lens** 可直达任意隐藏文件 Diff 或一键展开。
+  - 22px 变更条码文件行（`[N ▾]` 归属筛选 Popover + 10 行着色 **Live Diff Loupe** + `@` 引用）+ 溢出指纹条 + 底部 `02` 机甲线框待机舱自然填满余量。
+- **Pi Agent TUI v3、Skill 追踪与 `/hud` 浮窗（`extension/pi-deck-bridge/` + `themes/`）**：
+  - 双端统一的 `grays-vermilion` 干碳与朱红暗舱主题。
+  - 单行 Header 融入 `◢▍` 机甲纹章、`▂▄▆` 阶梯思维光柱与冷青色 **`❖ <skill>`** 完全加载微标（0 加载静默，部分 `◈` / 压缩 `◇`）。
+  - 待机静默、运行态动态点亮的 Editor 框线（`[▂▄▆ HIGH]` + 阶段铭牌 + `0.1s` 秒表 + 盲文 `tok/s` + `[ESC]`）与无冗余缩写纯图形 Footer（`CMP` 卡针 `┃` + `TO CMP` 油量槽 `▰▰▰▰▱▱`）。
+  - 专属几何工具分类符（`◎` 检视 / `◆` 锻造 / `▸` 执行 / `▮` 派发 / `▲` 决策）、Bash 0 退出静默 vs 红底 `[ERR N]`、增删比例条码，以及读取 `SKILL.md` 时的 **`[SKILL]` 芯片装载头**（`FULL` / `PARTIAL`）。
+  - **`/hud` 光学浮窗**：内置 **3 色 Cognitive Phase Duty-Cycle Bar**、**`SKILLS` 已加载芯片行**、上下文/油量预算、活跃子智能体、`[1]/[2]/[3]` 切档与 `[C]` 压缩。
+- **通知、账本与全窗口 Chrome 接管**：
+  - 支持长耗时（`≥20s`）后台完成、`ask_user` 及子智能体异常的原生点击跳转通知、可选微声学提示（`pi-deck.sound`）与动态窗口标题。
+  - 跨会话 **Cost & Cache Ledger** 可通过顶栏 `$` 微键或主球仪 `[$cost ◢]` 一键打开（`TODAY`/`7D`/`30D`/`ALL`、缓存命中率、项目与模型占比）。
+  - 单 Mod 多 `part` 统一接管全窗口 Chrome（`top` / `spaces` / `foot` / `tabs` / `pane`），零外部图标依赖（全部内置于 `mod/pi-deck/icons/`）。
+  - 支持 `/cockpit-ui [full|minimal|off|toggle]`（持久化至 `~/.pi/agent/cockpit-ui.json`），抬头标题同步 `~/.config/herdr-app/shared.json` 中的 `"pi-deck.title"`。
 
 ---
 
@@ -88,8 +89,8 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 
 ```text
 pi-deck/
-├── mod/pi-deck/                 # Herdr GPUI mod (main, fcs_visor, avionics_viz, deck_modals, chrome & icons/)
-├── extension/pi-deck-bridge/    # Pi TUI 3.0, /hud overlay, telemetry & command bridge
+├── mod/pi-deck/                 # Herdr GPUI mod (main, fcs_visor, harness_bay, mecha_shapes, lens_primitives, spaces_panel, sidebar_chrome, icons/)
+├── extension/pi-deck-bridge/    # Pi TUI v3, skill-tracker, /hud overlay, telemetry & command bridge
 ├── themes/
 │   ├── grays-vermilion.json       # Pi 1.12 dark theme (Matte Carbon & Vermilion)
 │   └── herdr-grays-vermilion.json # Herdr app & terminal theme (Matte Carbon & Vermilion)

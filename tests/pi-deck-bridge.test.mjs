@@ -111,11 +111,15 @@ const {
   renderSegmentedFuelGauge,
   renderCompactionTachBar,
   renderDiffRatioBar,
+  renderThinkingStepGlyph,
   formatCompactionCardLines,
   formatWaveSettlementCardLines,
 } = await import(pathToFileURL(path.join(extDir, "tui-avionics.ts")).href);
-const { renderHudOverlayLines, TacticalHudOverlay } = await import(
+const { renderHudOverlayLines, TacticalHudOverlay, computePhaseDutyCycle } = await import(
   pathToFileURL(path.join(extDir, "hud-overlay.ts")).href
+);
+const { SkillTracker, normalizeSkillPath, detectReadTruncated, canonicalSkillName } = await import(
+  pathToFileURL(path.join(extDir, "skill-tracker.ts")).href
 );
 const { default: piDeckBridgeExtension } = await import(pathToFileURL(path.join(extDir, "index.ts")).href);
 const { visibleWidth: tuiVisibleWidth, Text: TuiText } = await import("@earendil-works/pi-tui");
@@ -737,7 +741,7 @@ try {
     assert.equal(fs.existsSync(bridge.detailPath), false);
   });
 
-  // Neutral carbon base helper (max(R,G,B) - min(R,G,B) <= 8)
+  // Dry-carbon base helper (max(R,G,B) - min(R,G,B) <= 18 for cool slate dry-carbon)
   const assertNeutralHex = (hex, label) => {
     const m = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/.exec(hex);
     assert.ok(m, `${label} must be #rrggbb: ${hex}`);
@@ -745,7 +749,7 @@ try {
     const g = parseInt(m[2], 16);
     const b = parseInt(m[3], 16);
     const spread = Math.max(r, g, b) - Math.min(r, g, b);
-    assert.ok(spread <= 8, `${label} (${hex}) is not neutral carbon (RGB spread ${spread} > 8)`);
+    assert.ok(spread <= 18, `${label} (${hex}) is not dry-carbon (RGB spread ${spread} > 18)`);
   };
 
   // Theme schema validation tests (grays-vermilion)
@@ -811,6 +815,13 @@ try {
       for (const varKey of ["void", "carbon", "slate", "slateRaised"]) {
         assertBaseHex(theme.vars[varKey], `${themeName}.vars.${varKey}`);
       }
+      assert.equal(theme.vars.void, "#040507");
+      assert.equal(theme.vars.carbon, "#090b10");
+      assert.equal(theme.vars.slate, "#12151c");
+      assert.equal(theme.vars.slateRaised, "#252a36");
+      assert.equal(theme.vars.silkSilver, "#eceae4");
+      assert.equal(theme.vars.vermilion, "#e35d3c");
+      assert.equal(theme.vars.vermilionBright, "#df6848");
       for (const expKey of ["pageBg", "cardBg", "infoBg"]) {
         assertBaseHex(theme.export[expKey], `${themeName}.export.${expKey}`);
       }
@@ -837,6 +848,12 @@ try {
         assertBaseHex(herdrTheme.colors[baseKey], `herdr-${themeName}.colors.${baseKey}`);
       }
       assertBaseHex(herdrTheme.background, `herdr-${themeName}.background`);
+      assert.equal(herdrTheme.colors.chrome, "#040507");
+      assert.equal(herdrTheme.colors.background, "#090b10");
+      assert.equal(herdrTheme.colors.popover, "#12151c");
+      assert.equal(herdrTheme.colors.raised, "#252a36");
+      assert.equal(herdrTheme.colors.foreground, "#eceae4");
+      assert.equal(herdrTheme.colors.accent, "#e35d3c");
     });
   }
 
@@ -863,12 +880,16 @@ try {
         width,
         plainTheme,
       );
-      assert.equal(mainHeader.length, 2);
+      assert.equal(mainHeader.length, 1);
       for (const line of mainHeader) {
         assert.equal(tuiVisibleWidth(line), width, `mainHeader width ${tuiVisibleWidth(line)} !== ${width}: ${line}`);
       }
       if (width >= 70) {
-        assert.ok(mainHeader[0].includes("GRAY'S CONTROL CENTER"));
+        assert.ok(mainHeader[0].startsWith("◢▍ GRAY'S CONTROL CENTER"));
+        assert.ok(mainHeader[0].includes("▂▄▆"));
+        assert.ok(!mainHeader[0].includes("//"));
+        assert.ok(!mainHeader[0].includes("MAIN"));
+        assert.ok(mainHeader[0].includes("[PLAN]"));
       }
 
       const subHeader = formatHeaderLines(
@@ -887,13 +908,15 @@ try {
         width,
         plainTheme,
       );
-      assert.equal(subHeader.length, 2);
+      assert.equal(subHeader.length, 1);
       for (const line of subHeader) {
         assert.equal(tuiVisibleWidth(line), width, `subHeader width ${tuiVisibleWidth(line)} !== ${width}: ${line}`);
       }
       if (width >= 70) {
-        assert.ok(subHeader[0].includes("SUBAGENT POD"));
-        assert.ok(subHeader[0].includes("IMPLEMENTER"));
+        assert.ok(subHeader[0].startsWith("▍ [IMPLEMENTER · R/W]"));
+        assert.ok(subHeader[0].includes("▂▄"));
+        assert.ok(subHeader[0].includes("↑t3x"));
+        assert.ok(!subHeader[0].includes("//"));
       }
 
       const topBorderMain = formatEditorTopBorder(
@@ -910,6 +933,25 @@ try {
         plainTheme,
       );
       assert.equal(tuiVisibleWidth(topBorderMain), width, `topBorderMain width mismatch at ${width}`);
+      assert.ok(!topBorderMain.includes("COMMAND"));
+      if (width >= 40) {
+        assert.ok(topBorderMain.includes("[▂▄▆ HIGH]"));
+        assert.ok(topBorderMain.includes("[/PLAN]"));
+      }
+
+      const topBorderOff = formatEditorTopBorder(
+        width,
+        0,
+        {
+          isSubagent: false,
+          terminalId: "t3x",
+          thinkingLevel: "off",
+          isBashMode: false,
+        },
+        borderColor,
+        plainTheme,
+      );
+      assert.ok(!topBorderOff.includes("[OFF]"));
 
       const topBorderBash = formatEditorTopBorder(
         width,
@@ -930,7 +972,15 @@ try {
 
       const botBorder = formatEditorBottomBorder(width, 3, true, borderColor, plainTheme);
       assert.equal(tuiVisibleWidth(botBorder), width, `botBorder width mismatch at ${width}`);
-      assert.ok(botBorder.includes("ENGAGED"));
+      assert.ok(botBorder.includes("█ EXEC"));
+      if (width >= 36) assert.ok(botBorder.includes("[ESC]"));
+      assert.ok(!botBorder.includes("TRANSMIT"));
+
+      const botIdle = formatEditorBottomBorder(width, 0, false, borderColor, plainTheme);
+      assert.equal(tuiVisibleWidth(botIdle), width, `botIdle width mismatch at ${width}`);
+      assert.ok(!botIdle.includes("READY"));
+      assert.ok(!botIdle.includes("TRANSMIT"));
+      assert.ok(botIdle.includes("/hud"));
 
       const footer = formatFooterLine(
         {
@@ -952,6 +1002,9 @@ try {
       );
       assert.ok(tuiVisibleWidth(footer) <= width, `footer width ${tuiVisibleWidth(footer)} > ${width}: ${footer}`);
       assert.ok(!footer.includes("\n"));
+      assert.ok(!footer.includes("CTX "));
+      assert.ok(!footer.includes("CMP "));
+      assert.ok(!footer.includes("CH "));
     }
 
     const bashLine = formatToolCallHeader(
@@ -961,7 +1014,7 @@ try {
       cjkCwd,
       plainTheme,
     );
-    assert.ok(bashLine.startsWith("▎ ◢ BASH // echo hello world [30s]"));
+    assert.ok(bashLine.startsWith("▍ ◢ BASH echo hello world [30s]"));
 
     const readLine = formatToolCallHeader(
       "read",
@@ -970,7 +1023,7 @@ try {
       cjkCwd,
       plainTheme,
     );
-    assert.ok(readLine.includes("▎ ▸ READ // src/index.ts [L20..+50] · 42ms"));
+    assert.ok(readLine.includes("▍ ◎ READ src/index.ts [L20..+50] · 42ms"));
 
     const editLine = formatToolCallHeader(
       "edit",
@@ -979,7 +1032,7 @@ try {
       cjkCwd,
       plainTheme,
     );
-    assert.ok(editLine.includes("▍  ERR  EDIT // a.ts [×2] · 1.3s"));
+    assert.ok(editLine.includes("▍ [ERR] EDIT a.ts [×2] · 1.3s"));
 
     const dispatchLine = formatToolCallHeader(
       "herdr_dispatch",
@@ -988,7 +1041,9 @@ try {
       cjkCwd,
       plainTheme,
     );
-    assert.ok(dispatchLine.includes("▍ ▸  DISPATCH  // 2 WORKERS (SCOUT+IMPLEMENTER) [ASYNC] · 300ms"));
+    assert.ok(dispatchLine.includes("▍ ▮  DISPATCH  2 WORKERS (SCOUT+IMPLEMENTER) [ASYNC]"));
+    assert.ok(dispatchLine.includes("▮SCT ▮IMP"));
+    assert.ok(dispatchLine.includes("· 300ms"));
 
     // file_path alias support
     const readAliasLine = formatToolCallHeader(
@@ -998,7 +1053,7 @@ try {
       cjkCwd,
       plainTheme,
     );
-    assert.ok(readAliasLine.includes("▎ ▸ READ // src/alias.ts · 12ms"));
+    assert.ok(readAliasLine.includes("▍ ◎ READ src/alias.ts · 12ms"));
   });
 
   // Narrow widths (1..35), emoji, newline, and ANSI injection safety tests
@@ -1136,7 +1191,7 @@ try {
     );
     assert.equal(editRes, editBox, "edit must return original Box instance");
     assert.equal(editBox.children[1], editDiff, "edit must preserve diff child");
-    assert.ok(editTitle.render()[0].includes("▸ EDIT // foo.ts"));
+    assert.ok(editTitle.render()[0].includes("◆ EDIT foo.ts"));
 
     // write: preserves lines[1..N] code preview while replacing line 0
     const writeState = {};
@@ -1159,7 +1214,7 @@ try {
     );
     const lines = writeRes1.render(80);
     assert.equal(lines.length, 3);
-    assert.ok(lines[0].includes("▸ WRITE // bar.ts"));
+    assert.ok(lines[0].includes("◆ WRITE bar.ts"));
     assert.equal(lines[1], "const x = 1;");
     assert.equal(lines[2], "export default x;");
     wrappedWrite.renderCall(
@@ -1191,7 +1246,7 @@ try {
       },
     );
     assert.equal(bashState.startedAt, 123456, "bash must invoke base.renderCall to set startedAt");
-    assert.ok(bashRes.render(80)[0].includes("◢ BASH // ls"));
+    assert.ok(bashRes.render(80)[0].includes("◢ BASH ls"));
 
     // edit: renderResult rebuilding callComponent.children keeps EDIT // header,
     // and box.render re-applies header if async diff swaps children[0]
@@ -1226,10 +1281,10 @@ try {
       durationMs: undefined,
       state: editState,
     });
-    assert.ok(editRes2.render(80)[0].includes("◢ EDIT // rebuilt.ts"));
+    assert.ok(editRes2.render(80)[0].includes("◢ EDIT rebuilt.ts"));
     // Simulate async diff callback swapping children[0] directly before render
     editBox2.children[0] = new TuiText("async native header", 0, 0);
-    assert.ok(editRes2.render(80)[0].includes("◢ EDIT // rebuilt.ts"), "box.render guard must keep header");
+    assert.ok(editRes2.render(80)[0].includes("◢ EDIT rebuilt.ts"), "box.render guard must keep header");
     // Now renderResult rebuilds children[0]
     wrappedEdit2.renderResult(
       { content: [{ type: "text", text: "ok" }] },
@@ -1238,7 +1293,7 @@ try {
       { args: editArgs2, cwd: parentCwd, isError: false, durationMs: 42, state: editState },
     );
     const editAfterResult = editBox2.render(80);
-    assert.ok(editAfterResult[0].includes("▸ EDIT // rebuilt.ts"), "renderResult must keep tactical EDIT // header");
+    assert.ok(editAfterResult[0].includes("◆ EDIT rebuilt.ts"), "renderResult must keep blade EDIT header");
     assert.ok(editAfterResult[0].includes("42ms"));
     assert.equal(editAfterResult[1], "diff-final");
 
@@ -1258,7 +1313,7 @@ try {
       { cwd: parentCwd, isPartial: false, executionStarted: true, isError: false, durationMs: 12, state: {} },
     );
     const narrowLines = writeLongComp.render(36);
-    assert.ok(narrowLines[0].includes("WRITE //"), "first line should be tactical header");
+    assert.ok(narrowLines[0].includes("WRITE "), "first line should be blade header");
     assert.equal(narrowLines[1].trim(), "", "blank separator line should follow header directly");
     assert.equal(narrowLines[2].trim(), "const alpha = 1;");
     assert.equal(narrowLines[3].trim(), "const beta = 2;");
@@ -1293,7 +1348,7 @@ try {
       ),
     );
     assert.equal(tuiVisibleWidth(topMain), width);
-    assert.equal(topMain.indexOf("◈"), 2, `topMain ◈ should be at column 2, got: ${JSON.stringify(topMain)}`);
+    assert.equal(topMain.indexOf("t3x"), 2, `topMain coordinate should be at column 2, got: ${JSON.stringify(topMain)}`);
     assert.ok(topMain.endsWith(" ─"), `topMain should end with ' ─', got: ${JSON.stringify(topMain)}`);
 
     const topSub = stripAnsi(
@@ -1313,16 +1368,18 @@ try {
       ),
     );
     assert.equal(tuiVisibleWidth(topSub), width);
-    assert.equal(topSub.indexOf("◆"), 2, `topSub ◆ should be at column 2, got: ${JSON.stringify(topSub)}`);
+    assert.equal(topSub.indexOf("[IMPLEMENTER]"), 2, `topSub role tag should be at column 2, got: ${JSON.stringify(topSub)}`);
 
     const botIdle = stripAnsi(formatEditorBottomBorder(width, 0, false, borderColor, ansiTheme));
     assert.equal(tuiVisibleWidth(botIdle), width);
-    assert.equal(botIdle.indexOf("◇"), 2, `botIdle ◇ should be at column 2, got: ${JSON.stringify(botIdle)}`);
-    assert.ok(botIdle.endsWith("↵ TRANSMIT · ESC ─"), `botIdle right rail mismatch: ${JSON.stringify(botIdle)}`);
+    assert.ok(botIdle.endsWith("/hud ─"), `botIdle right whisper mismatch: ${JSON.stringify(botIdle)}`);
+    assert.ok(!botIdle.includes("READY"));
+    assert.ok(!botIdle.includes("TRANSMIT"));
 
     const botWorking = stripAnsi(formatEditorBottomBorder(width, 0, true, borderColor, ansiTheme));
     assert.equal(tuiVisibleWidth(botWorking), width);
-    assert.equal(botWorking.indexOf("◆"), 2, `botWorking ◆ should be at column 2, got: ${JSON.stringify(botWorking)}`);
+    assert.equal(botWorking.indexOf("█"), 2, `botWorking █ should be at column 2, got: ${JSON.stringify(botWorking)}`);
+    assert.ok(botWorking.endsWith("[ESC] ─"), `botWorking right keycap mismatch: ${JSON.stringify(botWorking)}`);
 
     const footer = stripAnsi(
       formatFooterLine(
@@ -1339,16 +1396,21 @@ try {
           totalCost: 1.23,
           modelId: "gemini-helium",
           thinkingLevel: "high",
+          isWorking: true,
         },
         width,
         ansiTheme,
       ),
     );
     assert.equal(tuiVisibleWidth(footer), width);
-    assert.equal(footer.indexOf("◈"), 2, `footer ◈ should be at column 2, got: ${JSON.stringify(footer)}`);
-    assert.ok(footer.endsWith("  "), `footer should end with 2-space right margin, got: ${JSON.stringify(footer)}`);
+    assert.equal(footer.indexOf("AdventureRPG"), 2, `footer folder should be at column 2, got: ${JSON.stringify(footer)}`);
+    assert.ok(footer.endsWith("/hud  "), `footer should end with '/hud  ', got: ${JSON.stringify(footer)}`);
+    assert.ok(!footer.includes("[⚡"), `footer should hide worker badge when 0, got: ${JSON.stringify(footer)}`);
+    assert.ok(!footer.includes("CTX"), `footer should omit CTX label, got: ${JSON.stringify(footer)}`);
+    assert.ok(!footer.includes("CH "), `footer should omit CH label, got: ${JSON.stringify(footer)}`);
     assert.ok(!footer.includes("HIGH"), `footer should omit duplicate thinking level, got: ${JSON.stringify(footer)}`);
-    assert.ok(footer.includes("· 45 tok/s"), `footer mid segments should use ' · ' separator, got: ${JSON.stringify(footer)}`);
+    assert.ok(footer.includes("90%"), `footer should show quiet cache pct, got: ${JSON.stringify(footer)}`);
+    assert.ok(footer.includes("45"), `footer should show live speed when working, got: ${JSON.stringify(footer)}`);
 
     const footerWide = stripAnsi(
       formatFooterLine(
@@ -1356,7 +1418,7 @@ try {
           cwd: "D:/UnityProjects/AdventureRPG",
           gitBranch: "main",
           terminalId: "t3x",
-          liveWorkers: 0,
+          liveWorkers: 2,
           contextPercent: 25,
           contextTokens: 250000,
           contextWindow: 1000000,
@@ -1365,16 +1427,18 @@ try {
           totalCost: 1.23,
           modelId: "gemini-helium",
           thinkingLevel: "high",
+          isWorking: false,
         },
         140,
         ansiTheme,
       ),
     );
-    assert.ok(footerWide.includes("· CH 90% · 45 tok/s"), `footerWide mid segments should use ' · ' separator, got: ${JSON.stringify(footerWide)}`);
-    assert.ok(footerWide.includes("$1.23 · gemini-helium"), `footerWide right side should show cost · model, got: ${JSON.stringify(footerWide)}`);
-    assert.ok(!footerWide.includes("HIGH"), `footerWide should omit duplicate HIGH, got: ${JSON.stringify(footerWide)}`);
+    assert.ok(footerWide.includes("[⚡2]"), `footerWide should show [⚡2] when liveWorkers > 0, got: ${JSON.stringify(footerWide)}`);
+    assert.ok(footerWide.includes("$1.23 · /hud"), `footerWide right side should show cost · /hud, got: ${JSON.stringify(footerWide)}`);
+    assert.ok(!footerWide.includes("gemini-helium"), `footerWide should omit duplicate modelId, got: ${JSON.stringify(footerWide)}`);
+    assert.ok(!footerWide.includes(" 45"), `footerWide should hide live speed when idle, got: ${JSON.stringify(footerWide)}`);
 
-    // Middle fill of formatEditorTopBorder must use theme border color, not highlighted borderColor
+    // Middle fill of formatEditorTopBorder must use calm theme border color, not highlighted borderColor
     const taggedTheme = {
       fg: (color, text) => (color === "border" ? `\x1b[38;5;240m${text}\x1b[0m` : text),
       bold: (text) => text,
@@ -1402,11 +1466,11 @@ try {
       `topColored should keep right anchor in borderColor: ${JSON.stringify(topColored)}`,
     );
     assert.ok(
-      /\x1b\[38;5;240m─+···─+\x1b\[0m/.test(topColored),
-      `topColored middle fill should use theme 'border' color, not borderColor: ${JSON.stringify(topColored)}`,
+      /\x1b\[38;5;240m─+\x1b\[0m/.test(topColored),
+      `topColored middle fill should use calm theme 'border' color without dots: ${JSON.stringify(topColored)}`,
     );
 
-    // Footer omits CH 0% and omits $0.00 when totalCost is 0
+    // Footer omits 0% cache and omits $0.00 when totalCost is 0
     const footerZero = stripAnsi(
       formatFooterLine(
         {
@@ -1457,9 +1521,9 @@ try {
     if (typeof editor.render === "function") {
       const rendered = editor.render(width).map(stripAnsi);
       assert.ok(rendered.length >= 3, `expected >= 3 rendered editor lines, got ${rendered.length}`);
-      assert.equal(rendered[0].indexOf("◈"), 2, `editor top border ◈ should be at column 2`);
+      assert.equal(rendered[0].indexOf("t3x"), 2, `editor top border coordinate should be at column 2`);
       assert.ok(rendered[1].startsWith("  "), `editor empty input line should start with 2 spaces, got: ${JSON.stringify(rendered[1])}`);
-      assert.equal(rendered[rendered.length - 1].indexOf("◇"), 2, `editor bottom border ◇ should be at column 2`);
+      assert.ok(rendered[rendered.length - 1].endsWith("/hud ─"), `editor idle bottom border should whisper /hud`);
     }
   });
 
@@ -2150,7 +2214,7 @@ try {
         { isRunning: false, isError: false, durationMs: 15 },
         parentCwd,
         plainTheme,
-      ).includes("▸ GREP // needle · 15ms"),
+      ).includes("▍ ◎ GREP needle · 15ms"),
     );
 
     // Worktree .git file with relative and absolute gitdir pointers
@@ -2696,7 +2760,7 @@ try {
       parentCwd,
       taggedTheme,
     );
-    assert.ok(readHdr.startsWith("<mdCode:▎> <mdCode:▸> <mdCode:READ>"));
+    assert.ok(readHdr.startsWith("<mdCode:▍> <mdCode:◎> <mdCode:READ>"));
     assert.ok(readHdr.includes("<muted:src/app.ts>"));
 
     const editHdr = formatToolCallHeader(
@@ -2706,8 +2770,44 @@ try {
       parentCwd,
       taggedTheme,
     );
-    assert.ok(editHdr.startsWith("<accent:▍> <success:▸> **<accent:EDIT>**"));
+    assert.ok(editHdr.startsWith("<accent:▍> <success:◆> **<accent:EDIT>**"));
     assert.ok(editHdr.includes("<toolTitle:src/app.ts>"));
+
+    const bashDoneHdr = formatToolCallHeader(
+      "bash",
+      { command: "echo ok" },
+      { isRunning: false, isError: false, durationMs: 20, exitCode: 0 },
+      parentCwd,
+      taggedTheme,
+    );
+    assert.ok(bashDoneHdr.startsWith("<warning:▍> <success:▸> <toolTitle:BASH>"));
+
+    const askDoneHdr = formatToolCallHeader(
+      "ask_user",
+      { title: "Select mode" },
+      { isRunning: false, isError: false, durationMs: 120 },
+      parentCwd,
+      taggedTheme,
+    );
+    assert.ok(askDoneHdr.startsWith("<warning:▍> <warning:▲> [PLATE:#e68a56: ASK ]"));
+
+    const dispatchDoneHdr = formatToolCallHeader(
+      "herdr_dispatch",
+      { role: "scout", title: "scan" },
+      { isRunning: false, isError: false, durationMs: 200 },
+      parentCwd,
+      taggedTheme,
+    );
+    assert.ok(dispatchDoneHdr.startsWith("<accent:▍> <success:▮> [PLATE:#df6848: DISPATCH ]"));
+
+    const srcCheckHdr = formatToolCallHeader(
+      "source_check",
+      {},
+      { isRunning: false, isError: false, durationMs: 5 },
+      parentCwd,
+      taggedTheme,
+    );
+    assert.ok(srcCheckHdr.startsWith("<mdCode:▍> <mdCode:◎> <mdCode:SOURCE_CHECK>"));
 
     const dispatchSingle = formatToolCallHeader(
       "herdr_dispatch",
@@ -2718,6 +2818,7 @@ try {
     );
     assert.ok(dispatchSingle.includes("[PLATE:#df6848: DISPATCH ]"));
     assert.ok(dispatchSingle.includes("IMPLEMENTER · cockpit-tui-2.0 [WAIT]"));
+    assert.ok(dispatchSingle.includes("<accent:▮><toolTitle:IMP>"));
 
     const askHdr = formatToolCallHeader(
       "ask_user",
@@ -2732,11 +2833,11 @@ try {
     const errHdr = formatToolCallHeader(
       "bash",
       { command: "false" },
-      { isRunning: false, isError: true, durationMs: 90 },
+      { isRunning: false, isError: true, durationMs: 90, exitCode: 2 },
       parentCwd,
       taggedTheme,
     );
-    assert.ok(errHdr.startsWith("<error:▍> [PLATE:#d65d5a: ERR ] <error:BASH>"));
+    assert.ok(errHdr.startsWith("<error:▍> [PLATE:#d65d5a:[ERR 2]] <error:BASH>"));
   });
 
   await test("formatHarnessWidgetLine formats live workers with width clamping and CockpitUiController mounts/clears widget", () => {
@@ -2890,21 +2991,25 @@ try {
     assert.equal(controller.getMode(), "minimal");
     assert.deepEqual(loadCockpitUiConfig(), { enabled: true, mode: "minimal" });
     const minLine = capturedFooter.render(100)[0];
-    assert.equal(minLine.indexOf("◈"), 2);
-    assert.ok(minLine.includes("main"));
-    assert.ok(minLine.includes("CTX 25%"));
-    assert.ok(!minLine.includes("CH 92%"), "minimal footer must omit CH");
+    assert.equal(minLine.indexOf(path.basename(parentCwd)), 2);
+    assert.ok(minLine.includes("25%"));
+    assert.ok(!minLine.includes("CTX"), "minimal footer must omit CTX");
+    assert.ok(!minLine.includes("CH"), "minimal footer must omit CH");
     assert.ok(!minLine.includes("tok/s"), "minimal footer must omit tok/s");
     assert.ok(!minLine.includes("gemini-helium"), "minimal footer must omit modelId");
+    assert.ok(!minLine.includes("92%"), "minimal footer must omit cache pct");
 
     // Switching back to "on" restores full mode
     controller.handleToggleCommand("on", tuiCtx);
     assert.equal(controller.getMode(), "full");
     assert.deepEqual(loadCockpitUiConfig(), { enabled: true, mode: "full" });
     const fullLine = capturedFooter.render(140)[0];
-    assert.ok(fullLine.includes("CH 92%"));
-    assert.ok(fullLine.includes("58 tok/s"));
-    assert.ok(fullLine.includes("gemini-helium"));
+    assert.ok(fullLine.includes("92%"), "full footer shows quiet cache pct");
+    assert.ok(fullLine.includes("▰"), "full footer shows 6-cell fuel gauge");
+    assert.ok(!fullLine.includes("CH 92%"), "full footer omits CH abbreviation");
+    assert.ok(!fullLine.includes("58 tok/s"), "full footer hides live speed when idle");
+    assert.ok(!fullLine.includes("gemini-helium"), "full footer omits duplicate modelId");
+    assert.ok(fullLine.includes("/hud"), "full footer ends with /hud");
 
     // Split integer/decimal luminance in cost
     const taggedTheme = { fg: (c, s) => `<${c}:${s}>` };
@@ -3193,10 +3298,10 @@ try {
     const fuelEmpty = stripAnsi(renderSegmentedFuelGauge(0, 6, "error", richTheme));
     assert.equal(fuelEmpty, "▱▱▱▱▱▱");
 
-    // Compaction tach bar with gate pin
+    // Compaction tach bar with bold gate pin ┃
     const tach = stripAnsi(renderCompactionTachBar(12, 30, 10, richTheme));
     assert.equal(tuiVisibleWidth(tach), 10);
-    assert.ok(tach.includes("│"));
+    assert.ok(tach.includes("┃"));
 
     // Compaction budget helper
     const b = computeCompactionBudget({ tokens: 100000, contextWindow: 1000000, reserveTokens: 700000 });
@@ -3208,15 +3313,35 @@ try {
     // Diff ratio bar
     assert.equal(tuiVisibleWidth(renderDiffRatioBar(12, 4, 8, richTheme)), 8);
 
-    // Zero-token milestone cards
+    // Stepped thinking glyph mapping (v3 mecha-core)
+    assert.equal(renderThinkingStepGlyph("off"), "");
+    assert.equal(renderThinkingStepGlyph(""), "");
+    assert.equal(renderThinkingStepGlyph(null), "");
+    assert.equal(renderThinkingStepGlyph("minimal"), "▂");
+    assert.equal(renderThinkingStepGlyph("low"), "▂");
+    assert.equal(renderThinkingStepGlyph("medium"), "▂▄");
+    assert.equal(renderThinkingStepGlyph("high"), "▂▄▆");
+    assert.equal(renderThinkingStepGlyph("xhigh"), "▂▄▆");
+    assert.equal(renderThinkingStepGlyph("max"), "▂▄▆");
+    const taggedStepTheme = { fg: (tok, s) => `<${tok}:${s}>` };
+    assert.equal(renderThinkingStepGlyph("off", taggedStepTheme), "");
+    assert.equal(renderThinkingStepGlyph("low", taggedStepTheme), "<accent:▂>");
+    assert.equal(renderThinkingStepGlyph("medium", taggedStepTheme), "<accent:▂▄>");
+    assert.equal(renderThinkingStepGlyph("high", taggedStepTheme), "<accent:▂▄▆>");
+    assert.equal(renderThinkingStepGlyph("max", taggedStepTheme), "<thinkingMax:▂▄▆>");
+
+    // Borderless zero-token settlement cards
     const compLines = formatCompactionCardLines(
       { tokensBefore: 299000, tokensAfter: 42000, contextWindow: 1048576, reason: "threshold" },
       72,
       richTheme,
     );
-    assert.equal(compLines.length, 3);
-    assert.ok(stripAnsi(compLines[0]).includes("COMPACTION COMPLETE"));
-    assert.ok(stripAnsi(compLines[0]).includes("-86%"));
+    assert.equal(compLines.length, 4);
+    assert.ok(stripAnsi(compLines[0]).includes("─"));
+    assert.ok(stripAnsi(compLines[1]).includes("▍ COMPACT"));
+    assert.ok(stripAnsi(compLines[1]).includes("-86%"));
+    assert.ok(stripAnsi(compLines[2]).includes("»"));
+    assert.ok(stripAnsi(compLines[3]).includes("─"));
 
     const waveLines = formatWaveSettlementCardLines(
       {
@@ -3232,8 +3357,11 @@ try {
       72,
       richTheme,
     );
-    assert.ok(waveLines.length >= 4);
-    assert.ok(stripAnsi(waveLines[0]).includes("HARNESS WAVE"));
+    assert.ok(waveLines.length >= 5);
+    assert.ok(stripAnsi(waveLines[0]).includes("─"));
+    assert.ok(stripAnsi(waveLines[1]).includes("▍ WAVE"));
+    assert.ok(stripAnsi(waveLines[1]).includes("▮SCT ▮IMP"));
+    assert.ok(stripAnsi(waveLines[waveLines.length - 1]).includes("─"));
   });
 
   await test("cockpit-ui 3.0 laser borders, TO CMP fuel footer, diff tool headers, and /hud overlay", async () => {
@@ -3256,8 +3384,7 @@ try {
     };
     const stripAnsi = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 
-    // Motion Plan 1: Top border remains calm dark-carbon datum rail (no square-wave blocks);
-    // bottom border drives live 0.1s tactical chrono & Braille sparkline
+    // Quiet top border lights up left blade when working; bottom border drives 0.1s chrono + sparkline + [ESC]
     const topRelay = formatEditorTopBorder(
       84,
       0,
@@ -3276,6 +3403,7 @@ try {
     );
     assert.equal(tuiVisibleWidth(topRelay), 84);
     assert.ok(!stripAnsi(topRelay).includes("⎢"));
+    assert.ok(stripAnsi(topRelay).startsWith("▍ t40"));
 
     const botChrono = formatEditorBottomBorder(
       84,
@@ -3286,7 +3414,8 @@ try {
       { phase: "thinking", phaseElapsedMs: 420 },
     );
     assert.equal(tuiVisibleWidth(botChrono), 84);
-    assert.ok(stripAnsi(botChrono).includes("THINKING · 0.4s"));
+    assert.ok(stripAnsi(botChrono).includes("█ THINK · 0.4s"));
+    assert.ok(stripAnsi(botChrono).includes("[ESC]"));
 
     const botLive = formatEditorBottomBorder(
       84,
@@ -3297,9 +3426,9 @@ try {
       { phase: "streaming", tokPerSec: 118, speedHistory: [40, 80, 110, 118] },
     );
     assert.equal(tuiVisibleWidth(botLive), 84);
-    assert.ok(stripAnsi(botLive).includes("STREAM · 118 t/s"));
+    assert.ok(stripAnsi(botLive).includes("█ STREAM · 118 t/s"));
 
-    // Mirror footer with TO CMP fuel blocks
+    // Abbreviation-free dual-track footer with ┃ compaction pin & 6-cell fuel gauge
     const mirrorFooter = stripAnsi(
       formatFooterLine(
         {
@@ -3318,13 +3447,16 @@ try {
           totalCost: 1.48,
           modelId: "gemini-4-neon",
           thinkingLevel: "high",
+          isWorking: true,
         },
         140,
         richTheme,
       ),
     );
     assert.equal(tuiVisibleWidth(mirrorFooter), 140);
-    assert.ok(mirrorFooter.includes("CMP "), `expected CMP fuel strip in mirrorFooter: ${mirrorFooter}`);
+    assert.ok(!mirrorFooter.includes("CMP "), `expected abbreviation-free footer: ${mirrorFooter}`);
+    assert.ok(!mirrorFooter.includes("CTX "), `expected abbreviation-free footer: ${mirrorFooter}`);
+    assert.ok(mirrorFooter.includes("┃"), `expected compaction pin ┃ in mirrorFooter: ${mirrorFooter}`);
     assert.ok(mirrorFooter.includes("▰"), `expected fuel cells in mirrorFooter: ${mirrorFooter}`);
 
     // Tool diff count estimation + header rendering
@@ -3343,7 +3475,21 @@ try {
     );
     assert.ok(editHdr.includes("+3") && editHdr.includes("-1"));
 
-    const bashHdr = stripAnsi(
+    // Bash exit 0: silent (no EXIT 0, short duration hidden); notable duration shown; non-zero shows [ERR N]
+    const bashSilent = stripAnsi(
+      formatToolCallHeader(
+        "bash",
+        { command: "npm test" },
+        { isRunning: false, isError: false, durationMs: 80, exitCode: 0 },
+        "",
+        richTheme,
+      ),
+    );
+    assert.ok(!bashSilent.includes("EXIT 0"));
+    assert.ok(!bashSilent.includes("ERR"));
+    assert.ok(!bashSilent.includes("80ms"));
+
+    const bashNotable = stripAnsi(
       formatToolCallHeader(
         "bash",
         { command: "npm test" },
@@ -3352,9 +3498,21 @@ try {
         richTheme,
       ),
     );
-    assert.ok(bashHdr.includes("EXIT 0"));
+    assert.ok(!bashNotable.includes("EXIT 0"));
+    assert.ok(bashNotable.includes("420ms"));
 
-    // /hud Tactical Overlay rendering & keyboard shortcuts
+    const bashFail = stripAnsi(
+      formatToolCallHeader(
+        "bash",
+        { command: "npm test" },
+        { isRunning: false, isError: true, durationMs: 420, exitCode: 1 },
+        "",
+        richTheme,
+      ),
+    );
+    assert.ok(bashFail.includes("[ERR 1]"));
+
+    // /hud Optical-Lens Overlay rendering & keyboard shortcuts
     const hudSnap = {
       deckTitle: "PI-DECK",
       terminalId: "t40",
@@ -3372,7 +3530,11 @@ try {
       cacheHitPct: 96,
       totalCost: 1.48,
       speedHistory: [35, 62, 88, 120, 95, 112],
-      liveWorkerCount: 1,
+      liveWorkerCount: 2,
+      workers: [
+        { role: "scout", status: "working" },
+        { role: "implementer", status: "working" },
+      ],
       touchedFiles: [{ path: "mod/pi-deck/avionics_viz.js", added: 106, removed: 18 }],
       tiers: [
         { cmdName: "plan", active: true },
@@ -3380,15 +3542,70 @@ try {
         { cmdName: "exec", active: false },
       ],
     };
-    for (const w of [52, 72, 86]) {
+    for (const w of [58, 72, 86]) {
       const hudLines = renderHudOverlayLines(hudSnap, w, richTheme);
       assert.ok(hudLines.length >= 12);
       for (const l of hudLines) {
         assert.equal(tuiVisibleWidth(l), w, `hud line width mismatch at ${w}: ${stripAnsi(l)}`);
       }
-      assert.ok(hudLines.some((l) => stripAnsi(l).includes("TO CMP")));
-      assert.ok(hudLines.some((l) => stripAnsi(l).includes("THROUGHPUT OSCILLOSCOPE")));
+      assert.ok(hudLines.some((l) => stripAnsi(l).includes("FUEL")));
+      assert.ok(hudLines.some((l) => stripAnsi(l).includes("▮SCT ▮IMP")));
+      assert.ok(
+        hudLines.some((l) =>
+          stripAnsi(l).includes("[1] PLAN  [2] DEEP  [3] EXEC   [C] COMPACT   [ESC] CLOSE"),
+        ),
+        `expected hardware keycap bottom bar at width ${w}`,
+      );
+      assert.ok(!stripAnsi(hudLines[0]).includes("┌"));
+      assert.ok(!hudLines.some((l) => stripAnsi(l).includes("DUTY")), "legacy hudSnap omits duty-cycle bar");
     }
+
+    // /hud v3 Cognitive Phase Duty-Cycle Bar from phaseHistory & precomputed phaseDutyCycle
+    const dutyFromHist = computePhaseDutyCycle({
+      isWorking: false,
+      phaseHistory: [
+        { phase: "thinking", startedAt: 0, endedAt: 500 },
+        { phase: "tool", startedAt: 500, endedAt: 800, toolName: "read" },
+        { phase: "streaming", startedAt: 800, endedAt: 1000 },
+      ],
+    });
+    assert.deepEqual(dutyFromHist, { thinkPct: 50, toolPct: 30, streamPct: 20 });
+
+    const taggedHudTheme = {
+      fg: (c, t) => `<${c}:${t}>`,
+      bold: (t) => t,
+    };
+    const hudWithDuty = {
+      ...hudSnap,
+      phaseHistory: [
+        { phase: "thinking", startedAt: 0, endedAt: 500 },
+        { phase: "tool", startedAt: 500, endedAt: 800, toolName: "edit" },
+        { phase: "streaming", startedAt: 800, endedAt: 1000 },
+      ],
+    };
+    for (const w of [50, 58, 72, 86]) {
+      const lines = renderHudOverlayLines(hudWithDuty, w, richTheme);
+      for (const l of lines) {
+        assert.equal(tuiVisibleWidth(l), w, `hud duty line width mismatch at ${w}: ${stripAnsi(l)}`);
+      }
+      const dutyIdx = lines.findIndex((l) => stripAnsi(l).includes("DUTY"));
+      assert.ok(dutyIdx > 0, `expected DUTY legend row at width ${w}`);
+      const legendPlain = stripAnsi(lines[dutyIdx]);
+      assert.ok(legendPlain.includes("THINK 50%"));
+      assert.ok(legendPlain.includes("TOOL 30%"));
+      assert.ok(legendPlain.includes("STREAM 20%"));
+      const barPlain = stripAnsi(lines[dutyIdx + 1]);
+      assert.ok(barPlain.includes("█") && barPlain.includes("▓"));
+    }
+    const taggedDutyLines = renderHudOverlayLines(
+      { ...hudSnap, phaseDutyCycle: { thinkPct: 40, toolPct: 35, streamPct: 25 } },
+      200,
+      taggedHudTheme,
+    );
+    const barTagged = taggedDutyLines[taggedDutyLines.findIndex((l) => l.includes("DUTY")) + 1];
+    assert.ok(barTagged.includes("<accent:█"));
+    assert.ok(barTagged.includes("<mdCode:▓"));
+    assert.ok(barTagged.includes("<warning:█"));
 
     let actionResult = undefined;
     const overlay = new TacticalHudOverlay({
@@ -3588,6 +3805,403 @@ try {
     assert.equal(r2.verifySummary?.repairTurnsUsed, 2);
     assert.equal(r2.conflicts?.length, 1);
     assert.deepEqual(r2.modifiedFiles, ["Assets/Clock.cs", "Assets/Pool.cs"]);
+  });
+
+  // Loaded Skills Tracking: SkillTracker unit tests
+  await test("SkillTracker handles catalog sync, read full/partial/multi-chunk, refsRead, slash/xml, compaction, and branch rebuild", () => {
+    assert.equal(canonicalSkillName("skill:herdr-core:2"), "herdr-core");
+    assert.equal(canonicalSkillName("lark-doc"), "lark-doc");
+    assert.equal(
+      normalizeSkillPath("C:\\Users\\Think\\.pi\\skills\\herdr-core\\SKILL.md"),
+      normalizeSkillPath("/c/Users/Think/.pi/skills/herdr-core/SKILL.md"),
+    );
+    assert.equal(
+      normalizeSkillPath("./skills/foo/SKILL.md", "C:\\proj"),
+      normalizeSkillPath("c:/proj/skills/foo/SKILL.md"),
+    );
+    assert.equal(detectReadTruncated("[120 more lines in file. Use offset=51 to continue.]"), true);
+    assert.equal(detectReadTruncated("Showing lines 1-50 of 120"), true);
+    assert.equal(detectReadTruncated("Showing lines 1-120 of 120"), false);
+    assert.equal(detectReadTruncated("Output truncated to 50KB"), true);
+    assert.equal(detectReadTruncated("# Complete skill doc"), false);
+
+    const tracker = new SkillTracker();
+    tracker.syncCatalogFromCommands([
+      {
+        name: "skill:herdr-core:1",
+        description: "Orchestrate workers safely",
+        source: "skill",
+        sourceInfo: {
+          path: "C:\\Users\\Think\\.pi\\skills\\herdr-core\\SKILL.md",
+          baseDir: "C:\\Users\\Think\\.pi\\skills\\herdr-core",
+          scope: "user",
+        },
+      },
+      {
+        name: "non-skill-cmd",
+        source: "extension",
+      },
+    ]);
+    tracker.syncCatalogFromSystemPrompt([
+      {
+        name: "lark-doc",
+        description: "Lark document automation " + "x".repeat(160),
+        filePath: "c:/Users/Think/.pi/skills/lark-doc/SKILL.md",
+      },
+      {
+        name: "p4-helper",
+        path: "/c/proj/.pi/skills/p4-helper/SKILL.md",
+        scope: "project",
+      },
+    ]);
+
+    const catSnap = tracker.snapshot();
+    assert.equal(catSnap.availableCount, 3);
+    assert.equal(catSnap.fullCount, 0);
+    assert.equal(catSnap.partialCount, 0);
+    assert.equal(catSnap.compactedCount, 0);
+    assert.equal(catSnap.available[0].name, "herdr-core");
+    assert.equal(catSnap.available[1].name, "lark-doc");
+    assert.ok(catSnap.available[1].description.length <= 140);
+    assert.equal(catSnap.available[2].name, "p4-helper");
+
+    // Partial read then multi-chunk read to EOF upgrades to full
+    const r1 = tracker.recordReadToolEnd({
+      path: "/c/Users/Think/.pi/skills/herdr-core/SKILL.md",
+      offset: 1,
+      limit: 50,
+      resultText: "# Herdr\n[80 more lines in file. Use offset=51 to continue.]",
+      isError: false,
+      now: 100,
+    });
+    assert.deepEqual(r1, { skillName: "herdr-core", status: "partial", isSkillFile: true });
+    assert.equal(tracker.snapshot().partialCount, 1);
+
+    // Supporting ref read inside loaded skill baseDir
+    const ref1 = tracker.recordReadToolEnd({
+      path: "C:\\Users\\Think\\.pi\\skills\\herdr-core\\refs\\usage.md",
+      resultText: "usage guide",
+      isError: false,
+      now: 110,
+    });
+    assert.deepEqual(ref1, { skillName: "herdr-core", status: "partial", isSkillFile: false });
+    // Duplicate ref is ignored
+    assert.equal(
+      tracker.recordReadToolEnd({
+        path: "c:/Users/Think/.pi/skills/herdr-core/refs/usage.md",
+        resultText: "usage guide",
+        isError: false,
+        now: 115,
+      }),
+      null,
+    );
+
+    // Second chunk reaches EOF -> upgrades to full!
+    const r2 = tracker.recordReadToolEnd({
+      path: "C:\\Users\\Think\\.pi\\skills\\herdr-core\\SKILL.md",
+      offset: 51,
+      limit: 100,
+      resultText: "## End of doc",
+      isError: false,
+      now: 120,
+    });
+    assert.deepEqual(r2, { skillName: "herdr-core", status: "full", isSkillFile: true });
+    // Already-full must never downgrade on subsequent partial read
+    const r3 = tracker.recordReadToolEnd({
+      path: "C:\\Users\\Think\\.pi\\skills\\herdr-core\\SKILL.md",
+      offset: 1,
+      limit: 10,
+      resultText: "Showing lines 1-10 of 120",
+      isError: false,
+      now: 130,
+    });
+    assert.equal(r3?.status, "full");
+    assert.deepEqual(tracker.snapshot().loaded[0].refsRead, ["refs/usage.md"]);
+
+    // Fallback SKILL.md outside catalog
+    const rFallback = tracker.recordReadToolEnd({
+      path: "/tmp/custom-skills/my-custom/SKILL.md",
+      resultText: "# Custom",
+      isError: false,
+      now: 140,
+    });
+    assert.deepEqual(rFallback, { skillName: "my-custom", status: "full", isSkillFile: true });
+
+    // Error read returns null
+    assert.equal(
+      tracker.recordReadToolEnd({
+        path: "/tmp/custom-skills/broken/SKILL.md",
+        resultText: "ENOENT",
+        isError: true,
+        now: 145,
+      }),
+      null,
+    );
+
+    // Slash input
+    assert.equal(tracker.recordSlashInput("/skill:lark-doc summarize this", 150), true);
+    assert.equal(tracker.getLoadedStatus("lark-doc"), "full");
+    assert.equal(tracker.recordSlashInput("not a skill command", 151), false);
+
+    // Compaction marks full & partial as compacted and preserves refsRead
+    assert.equal(tracker.markCompacted(), true);
+    const cmpSnap = tracker.snapshot();
+    assert.equal(cmpSnap.fullCount, 0);
+    assert.equal(cmpSnap.partialCount, 0);
+    assert.equal(cmpSnap.compactedCount, 3);
+    const herdrCmp = cmpSnap.loaded.find((x) => x.name === "herdr-core");
+    assert.deepEqual(herdrCmp?.refsRead, ["refs/usage.md"]);
+
+    // Post-compaction partial read resets status to partial, full read upgrades back to full
+    const postPartial = tracker.recordReadToolEnd({
+      path: "C:\\Users\\Think\\.pi\\skills\\herdr-core\\SKILL.md",
+      offset: 1,
+      limit: 20,
+      resultText: "Showing lines 1-20 of 100",
+      isError: false,
+      now: 200,
+    });
+    assert.equal(postPartial?.status, "partial");
+
+    // Branch rebuild replays user <skill>, assistant read toolCall, toolResult, and compaction
+    tracker.rebuildFromBranch(
+      [
+        {
+          type: "message",
+          timestamp: 1000,
+          message: {
+            role: "user",
+            content: [{ type: "text", text: '<skill name="p4-helper" location="/c/proj/.pi/skills/p4-helper/SKILL.md">\nbody\n</skill>' }],
+          },
+        },
+        {
+          type: "compaction",
+          timestamp: 1500,
+        },
+        {
+          type: "message",
+          timestamp: 2000,
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: "tc_r1",
+                name: "read",
+                arguments: { path: "c:/Users/Think/.pi/skills/herdr-core/SKILL.md" },
+              },
+              {
+                type: "toolCall",
+                id: "tc_r2",
+                name: "read",
+                arguments: { path: "c:/Users/Think/.pi/skills/lark-doc/SKILL.md", offset: 1, limit: 30 },
+              },
+            ],
+          },
+        },
+        {
+          type: "message",
+          timestamp: 2100,
+          message: {
+            role: "toolResult",
+            toolCallId: "tc_r1",
+            toolName: "read",
+            content: [{ type: "text", text: "# full herdr doc" }],
+            isError: false,
+          },
+        },
+        {
+          type: "message",
+          timestamp: 2200,
+          message: {
+            role: "toolResult",
+            toolCallId: "tc_r2",
+            toolName: "read",
+            content: [{ type: "text", text: "[50 more lines in file]" }],
+            isError: false,
+          },
+        },
+      ],
+      "C:\\proj",
+    );
+    const rebuilt = tracker.snapshot();
+    assert.equal(rebuilt.fullCount, 1);
+    assert.equal(rebuilt.partialCount, 1);
+    assert.equal(rebuilt.compactedCount, 1);
+    assert.deepEqual(
+      rebuilt.loaded.map((x) => [x.name, x.status]),
+      [
+        ["herdr-core", "full"],
+        ["lark-doc", "partial"],
+        ["p4-helper", "compacted"],
+      ],
+    );
+  });
+
+  // Loaded Skills UI: formatHeaderLines, formatToolCallHeader, renderHudOverlayLines
+  await test("Cockpit TUI & /hud render loaded skills cleanly with exact widths", () => {
+    const plainTheme = { fg: (_c, s) => s };
+    const baseHeader = {
+      deckTitle: "GRAY'S CONTROL CENTER",
+      isSubagent: false,
+      terminalId: "t3x",
+      activeTier: "plan",
+      cwd: parentCwd,
+      gitBranch: "main",
+      modelId: "gemini-helium",
+      thinkingLevel: "high",
+    };
+
+    // 0 skills -> Dark Cockpit silence
+    const h0 = formatHeaderLines({ ...baseHeader, loadedSkills: [] }, 100, plainTheme)[0];
+    assert.equal(tuiVisibleWidth(h0), 100);
+    assert.ok(!h0.includes("❖") && !h0.includes("◈") && !h0.includes("◇"));
+
+    // 1 full skill
+    const h1 = formatHeaderLines(
+      { ...baseHeader, loadedSkills: [{ name: "herdr-core", status: "full", via: "read", filePath: "", loadedAt: 1 }] },
+      110,
+      plainTheme,
+    )[0];
+    assert.equal(tuiVisibleWidth(h1), 110);
+    assert.ok(h1.includes("❖ herdr-core"));
+
+    // 2 full skills
+    const h2 = formatHeaderLines(
+      {
+        ...baseHeader,
+        loadedSkills: [
+          { name: "herdr-core", status: "full", via: "read", filePath: "", loadedAt: 2 },
+          { name: "lark-doc", status: "full", via: "command", filePath: "", loadedAt: 1 },
+        ],
+      },
+      120,
+      plainTheme,
+    )[0];
+    assert.equal(tuiVisibleWidth(h2), 120);
+    assert.ok(h2.includes("❖ herdr-core · lark-doc"));
+
+    // 3 full skills -> ❖ newest +2
+    const h3 = formatHeaderLines(
+      {
+        ...baseHeader,
+        loadedSkills: [
+          { name: "herdr-core", status: "full", via: "read", filePath: "", loadedAt: 3 },
+          { name: "lark-doc", status: "full", via: "command", filePath: "", loadedAt: 2 },
+          { name: "p4-helper", status: "full", via: "read", filePath: "", loadedAt: 1 },
+        ],
+      },
+      110,
+      plainTheme,
+    )[0];
+    assert.equal(tuiVisibleWidth(h3), 110);
+    assert.ok(h3.includes("❖ herdr-core +2"));
+
+    // Narrow width graceful degradation (exact width held)
+    const hNarrow = formatHeaderLines(
+      {
+        ...baseHeader,
+        loadedSkills: [
+          { name: "herdr-core", status: "full", via: "read", filePath: "", loadedAt: 2 },
+          { name: "lark-doc", status: "full", via: "command", filePath: "", loadedAt: 1 },
+        ],
+      },
+      52,
+      plainTheme,
+    )[0];
+    assert.equal(tuiVisibleWidth(hNarrow), 52);
+
+    // Partial & Compacted fallback glyphs
+    const hPart = formatHeaderLines(
+      { ...baseHeader, loadedSkills: [{ name: "herdr-core", status: "partial", via: "read", filePath: "", loadedAt: 1 }] },
+      110,
+      plainTheme,
+    )[0];
+    assert.ok(hPart.includes("◈ herdr-core"));
+    const hCmp = formatHeaderLines(
+      { ...baseHeader, loadedSkills: [{ name: "herdr-core", status: "compacted", via: "read", filePath: "", loadedAt: 1 }] },
+      110,
+      plainTheme,
+    )[0];
+    assert.ok(hCmp.includes("◇ 1"));
+
+    // formatToolCallHeader skill cartridge headers
+    const skRun = formatToolCallHeader(
+      "read",
+      { path: "C:/skills/herdr-core/SKILL.md" },
+      { isRunning: true, isError: false, durationMs: undefined },
+      parentCwd,
+      plainTheme,
+    );
+    assert.equal(skRun, "▍ ◢ [SKILL] herdr-core");
+
+    const skFull = formatToolCallHeader(
+      "read",
+      { path: "C:/skills/herdr-core/SKILL.md" },
+      { isRunning: false, isError: false, durationMs: 38 },
+      parentCwd,
+      plainTheme,
+    );
+    assert.equal(skFull, "▍ ❖ [SKILL] herdr-core · FULL · 38ms");
+
+    const skPart = formatToolCallHeader(
+      "read",
+      { path: "C:/skills/herdr-core/SKILL.md" },
+      { isRunning: false, isError: false, durationMs: 45, skillMeta: { name: "herdr-core", status: "partial" } },
+      parentCwd,
+      plainTheme,
+    );
+    assert.equal(skPart, "▍ ◇ [SKILL] herdr-core · PARTIAL · 45ms");
+
+    // renderHudOverlayLines SKILLS section across [50, 58, 72, 86]
+    const hudSnap = {
+      deckTitle: "GRAY'S CONTROL CENTER",
+      terminalId: "t3x",
+      modelId: "gemini-helium",
+      provider: "google-vertex",
+      thinkingLevel: "high",
+      phase: "streaming",
+      isWorking: true,
+      tokens: 180000,
+      contextWindow: 1000000,
+      percent: 18,
+      reserveTokens: 40000,
+      compactionEnabled: true,
+      tokPerSec: 75,
+      cacheHitPct: 92,
+      totalCost: 2.34,
+      speedHistory: [40, 55, 68, 75],
+      phaseHistory: [{ phase: "thinking", startedAt: 1000, endedAt: 2000 }],
+      liveWorkerCount: 0,
+      touchedFiles: [],
+      tiers: [{ cmdName: "plan", active: true }],
+      skills: {
+        availableCount: 8,
+        fullCount: 2,
+        partialCount: 1,
+        compactedCount: 1,
+        loaded: [
+          { name: "herdr-core", status: "full", via: "read", filePath: "", loadedAt: 4 },
+          { name: "lark-doc", status: "full", via: "command", filePath: "", loadedAt: 3 },
+          { name: "p4-helper", status: "partial", via: "read", filePath: "", loadedAt: 2 },
+          { name: "unity-audio", status: "compacted", via: "read", filePath: "", loadedAt: 1 },
+        ],
+        available: [],
+      },
+    };
+    for (const width of [50, 58, 72, 86]) {
+      const lines = renderHudOverlayLines(hudSnap, width, plainTheme);
+      const skillsHeader = lines.find((l) => l.includes("SKILLS"));
+      assert.ok(skillsHeader, `SKILLS header missing at width ${width}`);
+      assert.ok(skillsHeader.includes("2 / 8"));
+      assert.ok(skillsHeader.includes("1 PART"));
+      assert.ok(skillsHeader.includes("1 CMP"));
+      const chipRow = lines.find((l) => l.includes("❖ herdr-core"));
+      assert.ok(chipRow, `SKILLS chip row missing at width ${width}`);
+      for (const l of lines) {
+        assert.equal(tuiVisibleWidth(l), width, `HUD line width ${tuiVisibleWidth(l)} !== ${width}: ${l}`);
+      }
+    }
   });
 
   console.log(results.join("\n"));

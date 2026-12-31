@@ -25,23 +25,23 @@ export interface AvionicsThemeLike {
 }
 
 const FALLBACK_HEX: Readonly<Record<string, string>> = {
-  accent: "#df6848",
-  border: "#2e2e33",
-  borderMuted: "#222226",
-  borderAccent: "#df6848",
+  accent: "#e35d3c",
+  border: "#252a36",
+  borderMuted: "#191d26",
+  borderAccent: "#e35d3c",
   success: "#7fa882",
   error: "#d65d5a",
   warning: "#e68a56",
-  muted: "#82807c",
-  dim: "#686560",
-  text: "#b5b2ab",
-  toolTitle: "#dcd6ca",
+  muted: "#83868e",
+  dim: "#5d616b",
+  text: "#c4c2bc",
+  toolTitle: "#eceae4",
   mdCode: "#7d9c91",
   thinkingMax: "#d6a363",
-  customMessageBg: "#171719",
-  toolSuccessBg: "#171719",
-  userMessageBg: "#1d1d20",
-  errorSurface: "#241616",
+  customMessageBg: "#090b10",
+  toolSuccessBg: "#090b10",
+  userMessageBg: "#12151c",
+  errorSurface: "#241416",
 };
 
 const PARSED_CACHE = new Map<string, Color>();
@@ -174,6 +174,32 @@ export function phaseToneToken(phase: string, compacting = false): string {
     default:
       return "accent";
   }
+}
+
+/**
+ * Maps thinking level to stepped mecha bars:
+ * `off` -> "", `minimal`/`low` -> "▂", `medium` -> "▂▄", `high`/`xhigh`/`max` -> "▂▄▆".
+ * Colored with `thinkingMax` (xhigh/max) or `accent` when `theme` is provided.
+ */
+export function renderThinkingStepGlyph(
+  level: string | null | undefined,
+  theme?: AvionicsThemeLike,
+): string {
+  const norm = String(level ?? "off").trim().toLowerCase();
+  let glyph = "";
+  let token = "accent";
+  if (norm === "minimal" || norm === "low") {
+    glyph = "▂";
+  } else if (norm === "medium") {
+    glyph = "▂▄";
+  } else if (norm === "high") {
+    glyph = "▂▄▆";
+  } else if (norm === "xhigh" || norm === "max") {
+    glyph = "▂▄▆";
+    token = "thinkingMax";
+  }
+  if (!glyph) return "";
+  return theme ? theme.fg(token, glyph) : glyph;
 }
 
 export interface MechaRelaySpec {
@@ -609,8 +635,51 @@ export function renderSegmentedFuelGauge(
   return out;
 }
 
+export function shortRoleCode(role: string): string {
+  const clean = String(role || "WRK").trim().toUpperCase();
+  if (!clean) return "WRK";
+  if (clean.includes("SCOUT") || clean.includes("EXPLORE")) return "SCT";
+  if (clean.includes("IMPL") || clean.includes("CODER") || clean.includes("BUILD")) return "IMP";
+  if (clean.includes("REV") || clean.includes("AUDIT")) return "REV";
+  if (clean.includes("PLAN") || clean.includes("ARCH")) return "PLN";
+  if (clean.includes("TEST") || clean.includes("QA")) return "TST";
+  if (clean.includes("DEBUG") || clean.includes("FIX")) return "DBG";
+  if (clean.includes("DOC")) return "DOC";
+  return clean.slice(0, 3);
+}
+
+export function isReadOnlyRoleName(role: string): boolean {
+  const r = String(role || "").toLowerCase();
+  return r.includes("scout") || r.includes("review") || r.includes("audit") || r.includes("readonly") || r.includes("explore");
+}
+
 /**
- * Compact context tachometer bar with an amber compaction gate marker (`│`).
+ * Compact magazine-style role blocks (`▮SCT ▮IMP ▮REV`) aligned with Monolith v2 sidebar.
+ */
+export function renderDispatchMagazine(
+  items: ReadonlyArray<{ role: string; status?: string }>,
+  theme: AvionicsThemeLike,
+  maxItems = 6,
+): string {
+  if (!items || items.length === 0) return "";
+  const shown = items.slice(0, Math.max(1, maxItems)).map((w) => {
+    const code = shortRoleCode(w.role);
+    const st = String(w.status || "").toLowerCase();
+    const isErr = st === "error" || st === "timeout" || st === "aborted";
+    const isBlocked = st === "blocked";
+    const tone = isErr || isBlocked
+      ? "error"
+      : isReadOnlyRoleName(w.role)
+        ? "mdCode"
+        : "accent";
+    return `${theme.fg(tone, "▮")}${theme.fg(isErr || isBlocked ? "error" : "toolTitle", code)}`;
+  });
+  const extra = items.length > shown.length ? ` ${theme.fg("dim", `+${items.length - shown.length}`)}` : "";
+  return shown.join(" ") + extra;
+}
+
+/**
+ * Compact context tachometer bar with an amber compaction gate pin (`┃`).
  * Exact visible width equals `slots`.
  */
 export function renderCompactionTachBar(
@@ -644,7 +713,7 @@ export function renderCompactionTachBar(
   let out = "";
   for (let i = 0; i < n; i++) {
     if (i === gateIdx) {
-      out += theme.fg("warning", "│");
+      out += theme.fg("warning", "┃");
       continue;
     }
     if (i < filled) {
@@ -712,7 +781,7 @@ export function formatCompactionCardLines(
   theme: AvionicsThemeLike,
 ): string[] {
   const safeW = Math.max(24, width);
-  const innerW = Math.max(16, safeW - 4);
+  const innerW = Math.max(16, safeW - 2);
   const rail = theme.fg("warning", "▍ ");
   const before = data.tokensBefore ?? null;
   const after = data.tokensAfter ?? null;
@@ -721,44 +790,44 @@ export function formatCompactionCardLines(
       ? Math.max(0, Math.min(99, Math.round(((before - after) / before) * 100)))
       : null;
 
-  const reasonTag = data.reason ? ` // ${String(data.reason).toUpperCase()}` : "";
+  const reasonTag = data.reason ? ` · ${String(data.reason).toUpperCase()}` : "";
   const titleLeft =
-    theme.fg("warning", "◈ ") +
     (typeof theme.bold === "function"
-      ? theme.bold(theme.fg("toolTitle", "COMPACTION COMPLETE"))
-      : theme.fg("toolTitle", "COMPACTION COMPLETE")) +
+      ? theme.bold(theme.fg("toolTitle", "COMPACT"))
+      : theme.fg("toolTitle", "COMPACT")) +
     theme.fg("dim", reasonTag);
   const statsRight =
     before !== null && after !== null
       ? `${theme.fg("muted", fmtTok(before))} ${theme.fg("dim", "→")} ${theme.fg("mdCode", fmtTok(after))}${
-          savedPct !== null ? theme.fg("success", ` (-${savedPct}%)`) : ""
+          savedPct !== null ? theme.fg("success", ` -${savedPct}%`) : ""
         }`
       : before !== null
-        ? theme.fg("muted", `FROM ${fmtTok(before)}`)
+        ? theme.fg("muted", fmtTok(before))
         : "";
 
   const win = data.contextWindow && data.contextWindow > 0 ? data.contextWindow : Math.max(before ?? 1, 1);
   const beforePct = before !== null ? Math.min(100, (before / win) * 100) : 80;
   const afterPct = after !== null ? Math.min(100, (after / win) * 100) : 15;
-  const beforeBar = renderSegmentedFuelGauge(beforePct, 8, "warning", theme);
-  const afterBar = renderSegmentedFuelGauge(afterPct, 8, "mdCode", theme);
+  const beforeBar = renderSegmentedFuelGauge(beforePct, 6, "warning", theme);
+  const afterBar = renderSegmentedFuelGauge(afterPct, 6, "mdCode", theme);
 
-  const line1Gap = Math.max(1, innerW - visibleWidth(titleLeft) - visibleWidth(statsRight));
-  const line1 = rail + truncateToWidth(
+  const topRule = renderGradientRule(safeW, "warning", "border", theme);
+  const headGap = Math.max(1, innerW - visibleWidth(titleLeft) - visibleWidth(statsRight));
+  const headLine = rail + truncateToWidth(
     visibleWidth(titleLeft) + visibleWidth(statsRight) + 1 <= innerW
-      ? titleLeft + " ".repeat(line1Gap) + statsRight
+      ? titleLeft + " ".repeat(headGap) + statsRight
       : `${titleLeft} ${statsRight}`,
     innerW,
     "…",
   );
-  const line2 = rail + renderGradientRule(innerW, "warning", "border", theme);
-  const line3 = rail + truncateToWidth(
-    `${theme.fg("dim", "REACTOR ")} ${beforeBar} ${theme.fg("accent", "»")} ${afterBar}  ${theme.fg("dim", "CONTEXT IMPLOSION NOMINAL")}`,
+  const gaugeLine = rail + truncateToWidth(
+    `${beforeBar} ${theme.fg("accent", "»")} ${afterBar}`,
     innerW,
     "…",
   );
+  const botRule = renderGradientRule(safeW, "border", "warning", theme);
 
-  return [line1, line2, line3];
+  return [topRule, headLine, gaugeLine, botRule];
 }
 
 export interface WaveWorkerSummary {
@@ -782,62 +851,64 @@ export function formatWaveSettlementCardLines(
   theme: AvionicsThemeLike,
 ): string[] {
   const safeW = Math.max(24, width);
-  const innerW = Math.max(16, safeW - 4);
+  const innerW = Math.max(16, safeW - 2);
   const workers = Array.isArray(data.workers) ? data.workers : [];
   const failed = workers.filter((w) => w.status === "error" || w.status === "timeout" || w.status === "aborted").length;
   const railToken = failed > 0 ? "warning" : "mdCode";
   const rail = theme.fg(railToken, "▍ ");
 
   const doneCount = workers.length - failed;
+  const magazine = renderDispatchMagazine(workers, theme, 6);
   const titleLeft =
-    theme.fg("accent", "◈ ") +
     (typeof theme.bold === "function"
-      ? theme.bold(theme.fg("toolTitle", `HARNESS WAVE · ${workers.length} AGENTS`))
-      : theme.fg("toolTitle", `HARNESS WAVE · ${workers.length} AGENTS`));
+      ? theme.bold(theme.fg("toolTitle", "WAVE"))
+      : theme.fg("toolTitle", "WAVE")) +
+    (magazine ? `  ${magazine}` : `  ${theme.fg("muted", String(workers.length))}`);
   const durStr =
     typeof data.durationMs === "number" && Number.isFinite(data.durationMs)
       ? ` · ${(data.durationMs / 1000).toFixed(1)}s`
       : "";
   const statusRight =
     (failed > 0
-      ? theme.fg("warning", `${doneCount}/${workers.length} OK`)
-      : theme.fg("success", `${doneCount}/${workers.length} DONE`)) +
+      ? theme.fg("warning", `${doneCount}/${workers.length}`)
+      : theme.fg("success", `${doneCount}/${workers.length}`)) +
     theme.fg("dim", durStr);
 
-  const line1Gap = Math.max(1, innerW - visibleWidth(titleLeft) - visibleWidth(statusRight));
-  const line1 = rail + truncateToWidth(
+  const topRule = renderGradientRule(safeW, railToken, "border", theme);
+  const headGap = Math.max(1, innerW - visibleWidth(titleLeft) - visibleWidth(statusRight));
+  const headLine = rail + truncateToWidth(
     visibleWidth(titleLeft) + visibleWidth(statusRight) + 1 <= innerW
-      ? titleLeft + " ".repeat(line1Gap) + statusRight
+      ? titleLeft + " ".repeat(headGap) + statusRight
       : `${titleLeft} ${statusRight}`,
     innerW,
     "…",
   );
-  const line2 = rail + renderGradientRule(innerW, railToken, "border", theme);
   const lanes = workers.slice(0, 4).map((w) => {
-    const role = (w.role || "WORKER").toUpperCase();
+    const code = shortRoleCode(w.role);
     const ok = w.status !== "error" && w.status !== "timeout" && w.status !== "aborted";
-    const icon = ok ? theme.fg("success", "●") : theme.fg("error", "▲");
+    const block = theme.fg(ok ? (isReadOnlyRoleName(w.role) ? "mdCode" : "accent") : "error", "▮");
     const label = w.title ? ` ${theme.fg("muted", w.title)}` : "";
     const d =
       typeof w.durationMs === "number" && Number.isFinite(w.durationMs)
         ? theme.fg("dim", ` ${(w.durationMs / 1000).toFixed(1)}s`)
         : "";
-    return `${rail}  ${icon} ${theme.fg("toolTitle", role.padEnd(11))}${label}${d}`;
+    return `${rail}${block}${theme.fg(ok ? "toolTitle" : "error", code)}${label}${d}`;
   });
   const extraCount = workers.length > 4 ? workers.length - 4 : 0;
   if (extraCount > 0) {
-    lanes.push(`${rail}  ${theme.fg("dim", `+${extraCount} more workers`)}`);
+    lanes.push(`${rail}${theme.fg("dim", `+${extraCount}`)}`);
   }
   if ((data.files ?? 0) > 0 || (data.added ?? 0) > 0 || (data.removed ?? 0) > 0) {
-    const diffBar = renderDiffRatioBar(data.added ?? 0, data.removed ?? 0, 10, theme);
+    const diffBar = renderDiffRatioBar(data.added ?? 0, data.removed ?? 0, 8, theme);
     lanes.push(
       rail +
         truncateToWidth(
-          `${theme.fg("dim", "TOUCHED ")}${theme.fg("toolTitle", `${data.files ?? 0}F`)}  ${theme.fg("success", `+${data.added ?? 0}`)} ${theme.fg("error", `-${data.removed ?? 0}`)}  ${diffBar}`,
+          `${theme.fg("toolTitle", `${data.files ?? 0}F`)}  ${theme.fg("success", `+${data.added ?? 0}`)} ${theme.fg("error", `-${data.removed ?? 0}`)}  ${diffBar}`,
           innerW,
           "…",
         ),
     );
   }
-  return [line1, line2, ...lanes.map((l) => truncateToWidth(l, safeW, "…"))];
+  const botRule = renderGradientRule(safeW, "border", railToken, theme);
+  return [topRule, headLine, ...lanes.map((l) => truncateToWidth(l, safeW, "…")), botRule];
 }

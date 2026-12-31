@@ -3,26 +3,26 @@
   "name": "grays-vermilion",
   "appearance": "dark",
   "vars": {
-    "void": "#121213",
-    "carbon": "#171719",
-    "slate": "#1d1d20",
-    "slateRaised": "#262323",
-    "borderSubtle": "#222226",
-    "borderLine": "#2e2e33",
-    "vermilion": "#df6848",
-    "vermilionBright": "#e87c5e",
+    "void": "#040507",
+    "carbon": "#090b10",
+    "slate": "#12151c",
+    "slateRaised": "#252a36",
+    "borderSubtle": "#191d26",
+    "borderLine": "#252a36",
+    "vermilion": "#e35d3c",
+    "vermilionBright": "#df6848",
     "ember": "#e68a56",
     "ochre": "#d6a363",
     "copper": "#b8847a",
     "sage": "#7fa882",
     "slateSage": "#7d9c91",
     "crimson": "#d65d5a",
-    "silkSilver": "#dcd6ca",
-    "textPrimary": "#b5b2ab",
-    "textMuted": "#82807c",
-    "textDim": "#686560",
-    "errorSurface": "#241616",
-    "searchSurface": "#2b211b"
+    "silkSilver": "#eceae4",
+    "textPrimary": "#c4c2bc",
+    "textMuted": "#83868e",
+    "textDim": "#5d616b",
+    "errorSurface": "#241416",
+    "searchSurface": "#261b18"
   },
   "colors": {
     "accent": "vermilion",
@@ -83,8 +83,8 @@
     "bashMode": "slateSage"
   },
   "export": {
-    "pageBg": "#121213",
-    "cardBg": "#171719",
-    "infoBg": "#1d1d20"
+    "pageBg": "#040507",
+    "cardBg": "#090b10",
+    "infoBg": "#12151c"
   }
 }

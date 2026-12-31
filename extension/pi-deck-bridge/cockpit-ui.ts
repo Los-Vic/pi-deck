@@ -5,16 +5,21 @@ import { CustomEditor, type ExtensionContext, type ToolRenderers } from "@earend
 import { type Component, type TUI, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { CockpitActiveTool, CockpitPhase } from "./herdr-bridge.ts";
 import {
+  deriveSkillNameFromPath,
+  detectReadTruncated,
+  type TelemetryLoadedSkill,
+} from "./skill-tracker.ts";
+import {
   buildMechaRelayFrames,
-  canUseTruecolorStyle,
   computeCompactionBudget,
+  isReadOnlyRoleName,
   phaseToneToken,
   renderBrailleSparkline,
   renderCompactionTachBar,
   renderDiffRatioBar,
-  renderGradientRule,
-  renderRelayRail,
+  renderDispatchMagazine,
   renderSegmentedFuelGauge,
+  renderThinkingStepGlyph,
 } from "./tui-avionics.ts";
 
 export const DEFAULT_DECK_TITLE = "GRAY'S CONTROL CENTER";
@@ -118,6 +123,7 @@ export interface CockpitHeaderInput {
   gitBranch?: string | null;
   modelId: string;
   thinkingLevel: string;
+  loadedSkills?: ReadonlyArray<TelemetryLoadedSkill>;
 }
 
 export interface CockpitFooterInput {
@@ -137,6 +143,7 @@ export interface CockpitFooterInput {
   modelId: string;
   thinkingLevel: string;
   minimal?: boolean;
+  isWorking?: boolean;
 }
 
 export interface CockpitEditorBorderInput {
@@ -165,6 +172,11 @@ export interface CockpitEditorBottomMeta {
   phaseFlash?: boolean;
 }
 
+export interface CockpitToolSkillMeta {
+  name: string;
+  status?: "running" | "full" | "partial";
+}
+
 export interface CockpitToolState {
   isRunning: boolean;
   isError: boolean;
@@ -172,6 +184,7 @@ export interface CockpitToolState {
   diffAdded?: number;
   diffRemoved?: number;
   exitCode?: number | null;
+  skillMeta?: CockpitToolSkillMeta;
 }
 
 export interface CockpitUiTelemetrySource {
@@ -192,6 +205,9 @@ export interface CockpitUiTelemetrySource {
   getActiveTier(ctx: ExtensionContext): string | null;
   getLiveWorkerCount(): number;
   getLiveWorkers?: () => ReadonlyArray<CockpitLiveWorker>;
+  getLoadedSkills?: () => ReadonlyArray<TelemetryLoadedSkill>;
+  resolveSkillForReadPath?: (rawPath: string, cwd: string) => { name: string } | null;
+  getSkillStatus?: (name: string) => "full" | "partial" | "compacted" | null;
   getEditorPaddingX?: () => number | undefined;
 }
 
@@ -354,69 +370,106 @@ export function formatHeaderLines(
   if (width <= 0) return [""];
   const border = (s: string) => theme.fg("border", s);
   const accent = (s: string) => theme.fg("accent", s);
-  const warn = (s: string) => theme.fg("warning", s);
   const dim = (s: string) => theme.fg("dim", s);
   const muted = (s: string) => theme.fg("muted", s);
   const toolTitle = (s: string) => theme.fg("toolTitle", s);
   const code = (s: string) => theme.fg("mdCode", s);
 
-  const thinkingUpper = sanitizeSingleLine(input.thinkingLevel || "off").toUpperCase() || "OFF";
   const modelLabel = sanitizeSingleLine(input.modelId || "unknown") || "unknown";
   const wsName = cwdBaseName(input.cwd);
   const cleanBranch = sanitizeSingleLine(input.gitBranch);
   const branchSeg = cleanBranch ? " " + code(`(${cleanBranch})`) : "";
-  const cleanTermId = sanitizeSingleLine(input.terminalId);
   const cleanDeckTitle = sanitizeSingleLine(input.deckTitle) || DEFAULT_DECK_TITLE;
 
-  let topLeft: string;
-  let topRight: string;
-  let coordLeft: string;
+  const buildSkillChipCandidates = (): string[] => {
+    const raw = input.loadedSkills;
+    if (!raw || raw.length === 0) return [];
+    const full = raw.filter((s) => s.status === "full");
+    const partial = raw.filter((s) => s.status === "partial");
+    const compacted = raw.filter((s) => s.status === "compacted");
+    if (full.length > 0) {
+      const n1 = sanitizeSingleLine(full[0]!.name);
+      if (full.length === 1) {
+        return [code(`❖ ${n1}`), code("❖ 1")];
+      }
+      if (full.length === 2) {
+        const n2 = sanitizeSingleLine(full[1]!.name);
+        return [code(`❖ ${n1} · ${n2}`), code(`❖ ${n1} +1`), code("❖ 2")];
+      }
+      return [code(`❖ ${n1} +${full.length - 1}`), code(`❖ ${full.length}`)];
+    }
+    if (partial.length > 0) {
+      const warn = (s: string) => theme.fg("warning", s);
+      const n1 = sanitizeSingleLine(partial[0]!.name);
+      if (partial.length === 1) {
+        return [warn(`◈ ${n1}`), warn("◈ 1")];
+      }
+      return [warn(`◈ ${n1} +${partial.length - 1}`), warn(`◈ ${partial.length}`)];
+    }
+    if (compacted.length > 0) {
+      return [dim(`◇ ${compacted.length}`)];
+    }
+    return [];
+  };
+
+  let left: string;
+  let rightBase: string;
+  const stepGlyph = renderThinkingStepGlyph(sanitizeSingleLine(input.thinkingLevel), theme);
+  const thinkStepSeg = stepGlyph ? " " + stepGlyph : "";
 
   if (input.isSubagent) {
     const roleUpper = sanitizeSingleLine(input.roleId || "WORKER").toUpperCase() || "WORKER";
-    const modeTag = input.writable ? "RW" : "RO";
-    const idSeg = cleanTermId ? ` [${cleanTermId}]` : "";
-    topLeft = warn("◆ SUBAGENT POD // ") + boldText(theme, toolTitle(roleUpper)) + muted(idSeg) + " ";
-    topRight = " " + renderInvertedPlate(theme, ` ${modeTag} `, input.writable ? "warning" : "mdCode", "warning");
+    const modeTag = input.writable ? "R/W" : "R/O";
+    const roleTone = input.writable ? "warning" : "mdCode";
     const cleanParent = sanitizeSingleLine(input.parentAddress);
-    const parentSeg = cleanParent ? `${dim("PARENT // ")}${muted(cleanParent)}   ` : "";
-    coordLeft = `  ${parentSeg}${dim("WORKSPACE // ")}${toolTitle(wsName)}${branchSeg}   ${dim("ENGINE // ")}${accent(modelLabel)}${dim(" · ")}${muted(thinkingUpper)}`;
+    const parentSeg = cleanParent ? "  " + dim(`↑${cleanParent}`) : "";
+    left =
+      theme.fg(roleTone, "▍") +
+      " " +
+      renderInvertedPlate(theme, `[${roleUpper} · ${modeTag}]`, roleTone, roleTone) +
+      " " +
+      toolTitle(wsName) +
+      branchSeg +
+      " ";
+    rightBase = muted(modelLabel) + thinkStepSeg + parentSeg;
   } else {
-    const idSeg = cleanTermId ? ` [${cleanTermId}]` : "";
     const cleanTier = sanitizeSingleLine(input.activeTier);
     const tierPlate = cleanTier
-      ? " " + renderInvertedPlate(theme, ` /${cleanTier.toUpperCase()} `, "accent", "accent")
+      ? "  " + renderInvertedPlate(theme, `[${cleanTier.toUpperCase()}]`, "accent", "accent")
       : "";
-    topLeft = accent("◈ ") + boldText(theme, toolTitle(cleanDeckTitle)) + dim(" // TUI UPLINK") + muted(idSeg) + " ";
-    topRight = " " + renderInvertedPlate(theme, " MAIN ", "toolTitle", "accent") + tierPlate;
-    coordLeft = `  ${dim("WORKSPACE // ")}${toolTitle(wsName)}${branchSeg}   ${dim("ENGINE // ")}${accent(modelLabel)}${dim(" · ")}${muted(thinkingUpper)}`;
+    left =
+      accent("◢▍") +
+      " " +
+      boldText(theme, toolTitle(cleanDeckTitle)) +
+      dim(" · ") +
+      muted(wsName) +
+      branchSeg +
+      " ";
+    rightBase = muted(modelLabel) + thinkStepSeg + tierPlate;
   }
 
-  const useTruecolor = canUseTruecolorStyle(theme);
-  const topFill = useTruecolor
-    ? (gap: number) =>
-        renderGradientRule(gap, input.isSubagent ? "warning" : "accent", "border", theme)
-    : undefined;
+  let skillSeg = "";
+  const skillCandidates = buildSkillChipCandidates();
+  if (skillCandidates.length > 0) {
+    const baseRightW = visibleWidth(" " + rightBase);
+    const leftW = visibleWidth(left);
+    for (const candidate of skillCandidates) {
+      const seg = candidate + "  ";
+      if (leftW + visibleWidth(seg) + baseRightW <= width) {
+        skillSeg = seg;
+        break;
+      }
+    }
+  }
+  const right = " " + skillSeg + rightBase;
+
   const line1 = ensureWidthExact(
-    buildFramedLine(topLeft, topRight, width, border, false, topFill),
+    buildFramedLine(left, right, width, border, false),
     width,
     "─",
     border,
   );
-
-  const hintRight = width >= 44 ? dim("[/hud · ctrl+o]") + "  " : "";
-  let line2: string;
-  if (hintRight && visibleWidth(coordLeft) + 2 + visibleWidth(hintRight) <= width) {
-    const gap = width - visibleWidth(coordLeft) - visibleWidth(hintRight);
-    line2 = coordLeft + " ".repeat(gap) + hintRight;
-  } else {
-    const fittedLeft = truncateToWidth(coordLeft, width, "");
-    const pad = Math.max(0, width - visibleWidth(fittedLeft));
-    line2 = fittedLeft + " ".repeat(pad);
-  }
-  line2 = ensureWidthExact(line2, width, " ");
-
-  return [line1, line2];
+  return [line1];
 }
 
 export function formatEditorTopBorder(
@@ -428,42 +481,62 @@ export function formatEditorTopBorder(
 ): string {
   if (width <= 0) return "";
   const border = (s: string) => theme.fg("border", s);
-  const accent = (s: string) => theme.fg("accent", s);
-  const warn = (s: string) => theme.fg("warning", s);
   const dim = (s: string) => theme.fg("dim", s);
 
-  const hiddenSeg = hiddenLineCount > 0 ? dim(` [↑${hiddenLineCount}]`) : "";
-  const cleanTermId = sanitizeSingleLine(input.terminalId);
-
-  let left: string;
-  if (input.isSubagent) {
-    const roleUpper = sanitizeSingleLine(input.roleId || "WORKER").toUpperCase() || "WORKER";
-    const modeTag = input.writable ? "RW" : "RO";
-    left = borderColor("─ ") + warn(`◆ POD // ${roleUpper} · ${modeTag}`) + hiddenSeg + " ";
-  } else {
-    const idSeg = cleanTermId ? dim(` // ${cleanTermId}`) : "";
-    left = borderColor("─ ") + accent("◈ COMMAND") + idSeg + hiddenSeg + " ";
-  }
-
-  const thinkingUpper = sanitizeSingleLine(input.thinkingLevel || "off").toUpperCase() || "OFF";
-  const cleanTier = sanitizeSingleLine(input.activeTier);
-  const rightBadge = input.isBashMode
-    ? renderInvertedPlate(theme, " ! BASH ", "mdCode", "success")
-    : renderInvertedPlate(theme, ` ${thinkingUpper} `, "toolTitle", "accent") +
-      (cleanTier ? " " + renderInvertedPlate(theme, ` /${cleanTier.toUpperCase()} `, "accent", "accent") : "");
-  const right = width >= 30 ? " " + rightBadge + borderColor(" ─") : borderColor(" ─");
-
-  // Keep minimal right badge even on narrow widths
   if (width < 12) {
     return ensureWidthExact(border("─".repeat(width)), width, "─", border);
   }
 
-  // Avoid over-wide left label on tight widths (do not double-wrap already colored rightBadge)
-  const safeRight = visibleWidth(right) > Math.floor(width * 0.55) ? rightBadge + borderColor(" ─") : right;
-  // Motion Plan 1: Top border remains a calm, razor-clean dark-carbon datum rail at all times;
-  // live kinetic feedback is driven purely by the bottom-left 0.1s tactical chrono & sparkline.
+  const hiddenSeg = hiddenLineCount > 0 ? dim(` ↑${hiddenLineCount}`) : "";
+  const cleanTermId = sanitizeSingleLine(input.terminalId);
+  const activeTone = phaseToneToken(input.phase ?? "thinking", Boolean(input.compacting));
+  const working = Boolean(input.isWorking);
+
+  let left: string;
+  if (input.isSubagent) {
+    const roleUpper = sanitizeSingleLine(input.roleId || "WORKER").toUpperCase() || "WORKER";
+    const roleTone = working ? activeTone : input.writable ? "warning" : "mdCode";
+    const mark = working ? theme.fg(activeTone, "▍") + " " : borderColor("─ ");
+    left = mark + theme.fg(roleTone, `[${roleUpper}]`) + hiddenSeg + " ";
+  } else if (cleanTermId) {
+    const mark = working ? theme.fg(activeTone, "▍") + " " : borderColor("─ ");
+    const coord = working ? theme.fg(activeTone, cleanTermId) : dim(cleanTermId);
+    left = mark + coord + hiddenSeg + " ";
+  } else {
+    left = working
+      ? theme.fg(activeTone, "▍") + hiddenSeg + " "
+      : hiddenSeg
+        ? borderColor("─") + hiddenSeg + " "
+        : borderColor("─");
+  }
+
+  const thinkingUpper = sanitizeSingleLine(input.thinkingLevel || "off").toUpperCase() || "OFF";
+  const cleanTier = sanitizeSingleLine(input.activeTier);
+  const plates: string[] = [];
+  if (input.isBashMode) {
+    plates.push(renderInvertedPlate(theme, " ! BASH ", "mdCode", "success"));
+  } else {
+    if (thinkingUpper !== "OFF") {
+      const thinkStep = renderThinkingStepGlyph(thinkingUpper);
+      const thinkLabel = thinkStep ? `[${thinkStep} ${thinkingUpper}]` : `[${thinkingUpper}]`;
+      plates.push(renderInvertedPlate(theme, thinkLabel, "toolTitle", "accent"));
+    }
+    if (cleanTier) {
+      plates.push(renderInvertedPlate(theme, `[/${cleanTier.toUpperCase()}]`, "accent", "accent"));
+    }
+  }
+  const rightBadge = plates.join(" ");
+  const right =
+    width >= 30 && rightBadge
+      ? " " + rightBadge + borderColor(" ─")
+      : borderColor(" ─");
+
+  const safeRight =
+    rightBadge && visibleWidth(right) > Math.floor(width * 0.55)
+      ? rightBadge + borderColor(" ─")
+      : right;
   return ensureWidthExact(
-    buildFramedLine(left, safeRight, width, border, true),
+    buildFramedLine(left, safeRight, width, border, false),
     width,
     "─",
     border,
@@ -480,73 +553,80 @@ export function formatEditorBottomBorder(
 ): string {
   if (width <= 0) return "";
   const border = (s: string) => theme.fg("border", s);
+  const dim = (s: string) => theme.fg("dim", s);
+  const muted = (s: string) => theme.fg("muted", s);
+
   if (width < 12) {
     return ensureWidthExact(border("─".repeat(width)), width, "─", border);
   }
 
-  const hiddenSeg = hiddenLineCount > 0 ? theme.fg("dim", ` [↓${hiddenLineCount}]`) : "";
+  const hiddenSeg = hiddenLineCount > 0 ? dim(` ↓${hiddenLineCount}`) : "";
 
-  let left: string;
-  if (isWorking) {
-    const elapsedSec =
-      typeof meta?.phaseElapsedMs === "number" &&
-      Number.isFinite(meta.phaseElapsedMs) &&
-      meta.phaseElapsedMs >= 100
-        ? ` · ${(meta.phaseElapsedMs / 1000).toFixed(1)}s`
-        : "";
-    let plateText = ` ◆ ENGAGED${elapsedSec} `;
-    let plateToken = "warning";
-    if (meta?.compacting) {
-      plateText = ` ◆ COMPACTING${elapsedSec} `;
-      plateToken = "warning";
-    } else if (meta?.phase && meta.phase !== "idle") {
-      if (meta.phase === "thinking") {
-        plateText = ` ◆ THINKING${elapsedSec} `;
-        plateToken = "accent";
-      } else if (meta.phase === "streaming") {
-        const rate =
-          typeof meta.tokPerSec === "number" && Number.isFinite(meta.tokPerSec) && meta.tokPerSec > 0
-            ? ` · ${Math.round(meta.tokPerSec)} t/s`
-            : elapsedSec;
-        plateText = ` ◆ STREAM${rate} `;
-        plateToken = "mdCode";
-      } else if (meta.phase === "blocked") {
-        plateText = " ▲ BLOCKED ";
-        plateToken = "error";
-      } else if (meta.phase === "tool" || meta.phase === "waiting_sub") {
-        const toolTag = meta.activeToolName
-          ? ` · ${sanitizeSingleLine(meta.activeToolName).toUpperCase().slice(0, 12)}`
-          : "";
-        plateText = ` ◆ EXEC${toolTag}${elapsedSec} `;
-        plateToken = "warning";
-      }
-    }
-    const flashToken = meta?.phaseFlash ? "toolTitle" : plateToken;
-    left = borderColor("─") + renderInvertedPlate(theme, plateText, flashToken, plateToken) + hiddenSeg + " ";
-  } else {
-    left = borderColor("─ ") + theme.fg("dim", "◇ READY") + hiddenSeg + " ";
+  // Idle state (Dark Cockpit): calm dark-carbon rule + subtle /hud whisper only.
+  if (!isWorking) {
+    const left = hiddenSeg ? borderColor("─") + hiddenSeg + " " : borderColor("─");
+    const right = width >= 20 ? " " + dim("/hud") + borderColor(" ─") : borderColor(" ─");
+    return ensureWidthExact(buildFramedLine(left, right, width, border, false), width, "─", border);
   }
 
+  // Working state (Dynamic L1 Illumination): inverted phase plate + 0.1s chronometer.
+  const elapsedSec =
+    typeof meta?.phaseElapsedMs === "number" &&
+    Number.isFinite(meta.phaseElapsedMs) &&
+    meta.phaseElapsedMs >= 100
+      ? ` · ${(meta.phaseElapsedMs / 1000).toFixed(1)}s`
+      : "";
+  let plateText = `█ EXEC${elapsedSec}`;
+  let plateToken = "warning";
+  if (meta?.compacting) {
+    plateText = `█ COMPACT${elapsedSec}`;
+    plateToken = "thinkingMax";
+  } else if (meta?.phase && meta.phase !== "idle") {
+    if (meta.phase === "thinking") {
+      plateText = `█ THINK${elapsedSec}`;
+      plateToken = "accent";
+    } else if (meta.phase === "streaming") {
+      const rate =
+        typeof meta.tokPerSec === "number" && Number.isFinite(meta.tokPerSec) && meta.tokPerSec > 0
+          ? ` · ${Math.round(meta.tokPerSec)} t/s`
+          : elapsedSec;
+      plateText = `█ STREAM${rate}`;
+      plateToken = "mdCode";
+    } else if (meta.phase === "blocked") {
+      plateText = "█ BLOCKED";
+      plateToken = "error";
+    } else if (meta.phase === "tool" || meta.phase === "waiting_sub") {
+      const toolTag = meta.activeToolName
+        ? ` · ${sanitizeSingleLine(meta.activeToolName).toUpperCase().slice(0, 12)}`
+        : "";
+      plateText = `█ EXEC${toolTag}${elapsedSec}`;
+      plateToken = "warning";
+    }
+  }
+  const flashToken = meta?.phaseFlash ? "toolTitle" : plateToken;
+  const left =
+    borderColor("─") +
+    renderInvertedPlate(theme, ` ${plateText} `, flashToken, plateToken) +
+    hiddenSeg +
+    " ";
+
   const speedSamples = meta?.speedHistory ?? [];
-  const showSpark =
-    width >= 60 &&
-    speedSamples.length > 0 &&
-    (isWorking || (typeof meta?.tokPerSec === "number" && meta.tokPerSec > 0));
+  const hasLiveRate = typeof meta?.tokPerSec === "number" && Number.isFinite(meta.tokPerSec) && meta.tokPerSec > 0;
+  const showSpark = width >= 48 && (speedSamples.length > 0 || hasLiveRate);
   const sparkTone = phaseToneToken(meta?.phase ?? "streaming", Boolean(meta?.compacting));
   const sparkSeg = showSpark
     ? renderBrailleSparkline(
-        typeof meta?.tokPerSec === "number" && meta.tokPerSec > 0
-          ? [...speedSamples, meta.tokPerSec]
-          : speedSamples,
+        hasLiveRate ? [...speedSamples, meta!.tokPerSec!] : speedSamples,
         6,
         sparkTone,
         theme,
       ) + " "
     : "";
 
-  const right = width >= 36
-    ? " " + sparkSeg + theme.fg("dim", "↵ TRANSMIT · ESC") + borderColor(" ─")
-    : borderColor(" ─");
+  const right =
+    width >= 30
+      ? " " + sparkSeg + muted("[ESC]") + borderColor(" ─")
+      : borderColor(" ─");
 
   return ensureWidthExact(buildFramedLine(left, right, width, border, false), width, "─", border);
 }
@@ -583,157 +663,130 @@ export function formatFooterLine(
   theme: ThemeLike,
 ): string {
   if (width <= 0) return "";
-  const accent = (s: string) => theme.fg("accent", s);
   const dim = (s: string) => theme.fg("dim", s);
   const muted = (s: string) => theme.fg("muted", s);
   const warn = (s: string) => theme.fg("warning", s);
   const err = (s: string) => theme.fg("error", s);
-  const code = (s: string) => theme.fg("mdCode", s);
   const toolTitle = (s: string) => theme.fg("toolTitle", s);
 
   const wsName = cwdBaseName(input.cwd);
-  const cleanBranch = sanitizeSingleLine(input.gitBranch);
-  const cleanTermId = sanitizeSingleLine(input.terminalId);
-  const cleanModelId = sanitizeSingleLine(input.modelId || "unknown") || "unknown";
-
-  const ctxPct = typeof input.contextPercent === "number" && Number.isFinite(input.contextPercent)
-    ? Math.max(0, Math.min(100, Math.round(input.contextPercent)))
-    : null;
+  const ctxPct =
+    typeof input.contextPercent === "number" && Number.isFinite(input.contextPercent)
+      ? Math.max(0, Math.min(100, Math.round(input.contextPercent)))
+      : null;
   const budget = computeCompactionBudget({
     tokens: input.contextTokens,
     contextWindow: input.contextWindow,
     reserveTokens: input.reserveTokens ?? null,
     compactionEnabled: input.compactionEnabled ?? true,
   });
-  const ctxColor =
-    budget.hasCustomGate && budget.compactAtPct !== null && ctxPct !== null
-      ? budget.isOverGate || ctxPct >= budget.compactAtPct
-        ? err
-        : ctxPct >= budget.compactAtPct * 0.78
-          ? warn
-          : accent
-      : ctxPct !== null && ctxPct >= 85
-        ? err
-        : ctxPct !== null && ctxPct >= 70
-          ? warn
-          : accent;
+  const isOver = budget.hasCustomGate && budget.compactAtPct !== null && ctxPct !== null
+    ? budget.isOverGate || ctxPct >= budget.compactAtPct
+    : ctxPct !== null && ctxPct >= 85;
+  const isNear = budget.hasCustomGate && budget.compactAtPct !== null && ctxPct !== null
+    ? !isOver && ctxPct >= budget.compactAtPct * 0.78
+    : !isOver && ctxPct !== null && ctxPct >= 70;
+  const ctxColor = isOver ? err : isNear ? warn : muted;
 
-  const sep = dim("  ");
+  // Left: <folder> + inverted [⚡N] pulse badge ONLY when liveWorkers > 0
+  const wsSeg = muted(wsName);
+  const workersSeg =
+    input.liveWorkers > 0
+      ? " " + renderInvertedPlate(theme, `[⚡${input.liveWorkers}]`, "warning", "warning")
+      : "";
+  const leftFull = wsSeg + workersSeg;
 
-  // Build candidate segments in priority order
-  const wsSeg = accent("◈ ") + muted(wsName);
-  const branchSeg = cleanBranch ? dim(" // ") + code(cleanBranch) : "";
-  const termSeg = cleanTermId ? dim(` [${cleanTermId}]`) : "";
-  const workersSeg = input.liveWorkers > 0 ? " " + warn(`◆ ${input.liveWorkers} LIVE`) : "";
-
+  // Center: dual-track graphic gauges (no CTX / CMP / CH / 191k/1.0M clutter)
   const ctxBarFull =
     ctxPct !== null
-      ? (() => {
-          const bar = budget.hasCustomGate
-            ? renderCompactionTachBar(ctxPct, budget.compactAtPct, 8, theme)
-            : formatReactorBar(ctxPct, 8);
-          const tokPart =
-            input.contextTokens !== null && input.contextWindow !== null
-              ? ` · ${formatTokensCompact(input.contextTokens)}/${formatTokensCompact(input.contextWindow)}`
-              : "";
-          return dim("CTX ") + ctxColor(`${ctxPct}% `) + (budget.hasCustomGate ? bar : ctxColor(bar)) + muted(tokPart);
-        })()
+      ? `${ctxColor(`${ctxPct}%`)} ${renderCompactionTachBar(ctxPct, budget.compactAtPct, 7, theme)}`
       : "";
-  const cmpFuelSeg =
-    budget.hasCustomGate && budget.toCompactPct !== null
-      ? (() => {
-          const fuelTone = budget.isOverGate
-            ? "error"
-            : budget.toCompactPct <= 22
-              ? "warning"
-              : "mdCode";
-          const fuelStrip = renderSegmentedFuelGauge(budget.toCompactPct, 6, fuelTone, theme);
-          const fuelVal = budget.isOverGate
-            ? `+${formatTokensCompact(budget.spilloverTokens)}`
-            : formatTokensCompact(budget.toCompactTokens ?? 0);
-          const lbl = budget.isOverGate ? err("OVER ") : dim("CMP ");
-          return lbl + fuelStrip + " " + theme.fg(fuelTone, fuelVal);
-        })()
-      : "";
-  const ctxBarMinimal =
+  const ctxBarCompact =
     ctxPct !== null
-      ? dim("CTX ") + ctxColor(`${ctxPct}% ${formatReactorBar(ctxPct, 6)}`)
+      ? `${ctxColor(`${ctxPct}%`)} ${renderCompactionTachBar(ctxPct, budget.compactAtPct, 5, theme)}`
       : "";
-  const ctxCompact =
-    ctxPct !== null
-      ? dim("CTX ") + ctxColor(`${ctxPct}%`)
-      : "";
+  const ctxPctOnly = ctxPct !== null ? ctxColor(`${ctxPct}%`) : "";
+
+  const fuelPct = budget.hasCustomGate
+    ? budget.toCompactPct
+    : ctxPct !== null
+      ? Math.max(0, Math.min(100, 100 - ctxPct))
+      : null;
+  const fuelTone =
+    budget.isOverGate
+      ? "error"
+      : fuelPct !== null && fuelPct <= 22
+        ? "warning"
+        : "muted";
+  const fuelGaugeSeg =
+    fuelPct !== null ? renderSegmentedFuelGauge(fuelPct, 6, fuelTone, theme) : "";
+
   const cacheSeg =
     typeof input.cacheHitPct === "number" && Number.isFinite(input.cacheHitPct) && input.cacheHitPct > 0
-      ? code(`CH ${Math.round(input.cacheHitPct)}%`)
+      ? dim(`${Math.round(input.cacheHitPct)}%`)
       : "";
-  const speedSeg =
-    input.tokPerSec !== null && input.tokPerSec > 0
-      ? boldText(theme, toolTitle(`${Math.round(input.tokPerSec)} tok/s`))
-      : "";
-  const speedWithSparkSeg =
-    speedSeg && Array.isArray(input.speedHistory) && input.speedHistory.length > 0
-      ? `${renderBrailleSparkline([...input.speedHistory, input.tokPerSec!], 4, "mdCode", theme)} ${speedSeg}`
-      : speedSeg;
 
+  const showLiveSpeed =
+    (input.isWorking ?? true) &&
+    typeof input.tokPerSec === "number" &&
+    Number.isFinite(input.tokPerSec) &&
+    input.tokPerSec > 0;
+  const speedSeg = showLiveSpeed
+    ? (() => {
+        const samples =
+          Array.isArray(input.speedHistory) && input.speedHistory.length > 0
+            ? [...input.speedHistory, input.tokPerSec!]
+            : [input.tokPerSec!];
+        return `${renderBrailleSparkline(samples, 4, "mdCode", theme)} ${boldText(theme, toolTitle(String(Math.round(input.tokPerSec!))))}`;
+      })()
+    : "";
+
+  // Right: $<cost> · /hud (minimal; details live in /hud)
   const costSeg = input.totalCost > 0 ? formatSplitCost(input.totalCost, theme) : "";
-  const modelSeg = muted(cleanModelId);
+  const hudHint = dim("/hud");
+  const rightFull = costSeg ? `${costSeg}${dim(" · ")}${hudHint}` : hudHint;
+  const rightCostOnly = costSeg || hudHint;
 
-  // Assemble tiered variants from richest to tightest
   const joinPresent = (parts: string[], glue: string) => parts.filter(Boolean).join(glue);
-  const midGlue = ` ${dim("·")} `;
-
-  const leftFull = wsSeg + branchSeg + termSeg + workersSeg;
-  const leftMinimal = wsSeg + branchSeg + workersSeg;
-  const leftNoBranch = wsSeg + termSeg + workersSeg;
-  const leftMin = wsSeg + workersSeg;
-
-  const midDeluxe = joinPresent([ctxBarFull, cmpFuelSeg, cacheSeg, speedWithSparkSeg], midGlue);
-  const midWithFuel = joinPresent([ctxBarFull, cmpFuelSeg, speedSeg], midGlue);
-  const midFull = joinPresent([ctxBarFull, cacheSeg, speedSeg], midGlue);
-  const midNoCache = joinPresent([ctxBarFull, speedSeg], midGlue);
-  const midCompact = joinPresent([ctxCompact, speedSeg], midGlue);
-
-  const rightFull = joinPresent([costSeg, modelSeg], midGlue);
-  const rightCompact = joinPresent([costSeg, muted(cleanModelId)], midGlue);
+  const midFull = joinPresent([ctxBarFull, fuelGaugeSeg, cacheSeg, speedSeg], "  ");
+  const midNoSpeed = joinPresent([ctxBarFull, fuelGaugeSeg, cacheSeg], "  ");
+  const midDual = joinPresent([ctxBarFull, fuelGaugeSeg], " ");
+  const midCompact = joinPresent([ctxBarCompact, speedSeg], "  ");
 
   const padOuter = width >= 44;
   const innerWidth = padOuter ? width - 4 : width;
+  const wrapOuter = (inner: string): string => (padOuter ? "  " + inner + "  " : inner);
 
   const variants: Array<{ left: string; mid: string; right: string }> = input.minimal
     ? [
-        { left: leftMinimal, mid: ctxBarMinimal, right: costSeg },
-        { left: leftMinimal, mid: ctxCompact, right: costSeg },
-        { left: leftMin, mid: ctxCompact, right: costSeg },
+        { left: leftFull, mid: ctxBarCompact, right: rightCostOnly },
+        { left: leftFull, mid: ctxPctOnly, right: costSeg },
+        { left: wsSeg, mid: ctxPctOnly, right: costSeg },
         { left: wsSeg, mid: "", right: costSeg },
       ]
-    : innerWidth >= 72
+    : innerWidth >= 56
       ? [
-          ...(cmpFuelSeg || speedWithSparkSeg !== speedSeg
-            ? [
-                { left: leftFull, mid: midDeluxe, right: rightFull },
-                { left: leftFull, mid: midWithFuel, right: rightFull },
-              ]
-            : []),
           { left: leftFull, mid: midFull, right: rightFull },
-          { left: leftFull, mid: midNoCache, right: rightFull },
-          { left: leftNoBranch, mid: midNoCache, right: rightFull },
-          { left: leftNoBranch, mid: midCompact, right: rightCompact },
-          { left: leftMin, mid: ctxCompact, right: costSeg },
+          { left: leftFull, mid: midNoSpeed, right: rightFull },
+          { left: leftFull, mid: midDual, right: rightFull },
+          { left: leftFull, mid: midCompact, right: rightCostOnly },
+          { left: leftFull, mid: ctxBarCompact, right: rightCostOnly },
+          { left: wsSeg, mid: ctxPctOnly, right: costSeg },
         ]
       : [
-          { left: leftMin, mid: ctxCompact, right: costSeg },
+          { left: leftFull, mid: ctxPctOnly, right: costSeg },
+          { left: wsSeg, mid: ctxPctOnly, right: costSeg },
           { left: wsSeg, mid: "", right: costSeg },
         ];
 
-  const wrapOuter = (inner: string): string => (padOuter ? "  " + inner + "  " : inner);
-
   for (const v of variants) {
-    const core = joinPresent([v.left, v.mid, v.right], " ");
     const leftW = visibleWidth(v.left);
     const midW = visibleWidth(v.mid);
     const rightW = visibleWidth(v.right);
-    const minSepW = (v.left && v.mid ? 2 : 0) + (v.mid && v.right ? 2 : 0) + (!v.mid && v.left && v.right ? 2 : 0);
+    const minSepW =
+      (v.left && v.mid ? 2 : 0) +
+      (v.mid && v.right ? 2 : 0) +
+      (!v.mid && v.left && v.right ? 2 : 0);
 
     if (leftW + midW + rightW + minSepW <= innerWidth) {
       const remaining = innerWidth - (leftW + midW + rightW);
@@ -745,12 +798,11 @@ export function formatFooterLine(
       if (v.left && v.right) {
         return wrapOuter(v.left + " ".repeat(remaining) + v.right);
       }
-      return wrapOuter(core);
+      return wrapOuter(joinPresent([v.left, v.mid, v.right], " "));
     }
   }
 
-  // Absolute fallback: truncate tightest variant
-  const tight = joinPresent([wsSeg, ctxCompact, costSeg], sep);
+  const tight = joinPresent([wsSeg, ctxPctOnly, costSeg], dim("  "));
   return wrapOuter(truncateToWidth(tight, innerWidth, "…"));
 }
 
@@ -868,7 +920,16 @@ export function summarizeToolTarget(toolName: string, args: unknown, cwd: string
   }
 }
 
-const COLD_READ_TOOLS = new Set<string>(["read", "grep", "find", "ls", "web_search", "fetch_content"]);
+const COLD_READ_TOOLS = new Set<string>([
+  "read",
+  "grep",
+  "find",
+  "ls",
+  "web_search",
+  "fetch_content",
+  "get_search_content",
+  "source_check",
+]);
 const WARM_WRITE_TOOLS = new Set<string>(["edit", "write"]);
 
 function countTextLines(text: unknown): number {
@@ -917,6 +978,29 @@ export function estimateToolDiffCounts(
   return null;
 }
 
+function extractDispatchRoleItems(args: unknown): Array<{ role: string }> {
+  if (!args || typeof args !== "object") return [];
+  const a = args as Record<string, unknown>;
+  const list = Array.isArray(a.workers)
+    ? a.workers
+    : Array.isArray(a.nodes)
+      ? a.nodes
+      : null;
+  if (list && list.length > 0) {
+    const items: Array<{ role: string }> = [];
+    for (const w of list) {
+      if (!w || typeof w !== "object") continue;
+      const r = (w as Record<string, unknown>).role;
+      items.push({ role: typeof r === "string" && sanitizeSingleLine(r) ? sanitizeSingleLine(r) : "worker" });
+    }
+    return items;
+  }
+  if (typeof a.role === "string" && sanitizeSingleLine(a.role)) {
+    return [{ role: sanitizeSingleLine(a.role) }];
+  }
+  return [];
+}
+
 export function formatToolCallHeader(
   toolName: string,
   args: unknown,
@@ -924,12 +1008,56 @@ export function formatToolCallHeader(
   cwd: string,
   theme: ThemeLike,
 ): string {
+  const isBash = toolName === "bash";
+  const hasExitCode = typeof state.exitCode === "number" && Number.isFinite(state.exitCode);
+  const isNotableDuration =
+    typeof state.durationMs === "number" &&
+    Number.isFinite(state.durationMs) &&
+    (!isBash || state.isError || (hasExitCode && state.exitCode !== 0) || state.durationMs >= 250);
+  const durationText = isNotableDuration
+    ? theme.fg("dim", ` · ${formatDurationCompact(state.durationMs!)}`)
+    : "";
+
+  // Skill cartridge header for `read` targeting SKILL.md
+  let skillMeta = state.skillMeta;
+  if (!skillMeta && toolName === "read" && args && typeof args === "object") {
+    const a = args as Record<string, unknown>;
+    const rawPath = typeof a.file_path === "string" ? a.file_path : typeof a.path === "string" ? a.path : "";
+    const derived = rawPath ? deriveSkillNameFromPath(rawPath) : null;
+    if (derived) {
+      skillMeta = {
+        name: derived,
+        status: state.isRunning ? "running" : "full",
+      };
+    }
+  }
+  if (toolName === "read" && skillMeta?.name) {
+    const sName = sanitizeSingleLine(skillMeta.name);
+    if (state.isError) {
+      const rail = theme.fg("error", "▍");
+      const errPlate = renderInvertedPlate(theme, "[ERR]", "error", "error");
+      return `${rail} ${errPlate} ${theme.fg("error", "[SKILL]")} ${theme.fg("muted", sName)}${durationText}`;
+    }
+    if (state.isRunning || skillMeta.status === "running") {
+      const rail = theme.fg("warning", "▍");
+      const glyph = theme.fg("warning", "◢");
+      const badge = theme.fg("warning", "[SKILL]");
+      return `${rail} ${glyph} ${badge} ${theme.fg("toolTitle", sName)}${durationText}`;
+    }
+    if (skillMeta.status === "partial") {
+      const rail = theme.fg("warning", "▍");
+      const glyph = theme.fg("warning", "◇");
+      const badge = theme.fg("warning", "[SKILL]");
+      return `${rail} ${glyph} ${badge} ${theme.fg("toolTitle", sName)}${theme.fg("warning", " · PARTIAL")}${durationText}`;
+    }
+    const rail = theme.fg("mdCode", "▍");
+    const glyph = theme.fg("mdCode", "❖");
+    const badge = theme.fg("mdCode", "[SKILL]");
+    return `${rail} ${glyph} ${badge} ${theme.fg("toolTitle", sName)}${theme.fg("mdCode", " · FULL")}${durationText}`;
+  }
+
   const { label, detail } = summarizeToolTarget(toolName, args, cwd);
-  const sep = detail ? theme.fg("dim", " // ") : "";
-  const durationText =
-    typeof state.durationMs === "number" && Number.isFinite(state.durationMs)
-      ? theme.fg("dim", ` · ${formatDurationCompact(state.durationMs)}`)
-      : "";
+  const sep = detail ? " " : "";
 
   let metricSuffix = "";
   if (
@@ -942,28 +1070,42 @@ export function formatToolCallHeader(
     if (add > 0) parts.push(theme.fg("success", `+${add}`));
     if (rem > 0) parts.push(theme.fg("error", `-${rem}`));
     metricSuffix = `  ${parts.join(" ")} ${renderDiffRatioBar(add, rem, 6, theme)}`;
-  } else if (typeof state.exitCode === "number" && Number.isFinite(state.exitCode)) {
-    metricSuffix =
-      state.exitCode === 0
-        ? `  ${theme.fg("success", "EXIT 0")}`
-        : `  ${renderInvertedPlate(theme, ` EXIT ${state.exitCode} `, "error", "error")}`;
+  } else if (isBash && hasExitCode && state.exitCode !== 0) {
+    // Dark Cockpit rule: silent on exit 0, illuminate red [ERR N] ONLY on non-zero exit code!
+    metricSuffix = `  ${renderInvertedPlate(theme, `[ERR ${state.exitCode}]`, "error", "error")}`;
+  } else if (toolName === "herdr_dispatch") {
+    const mag = renderDispatchMagazine(extractDispatchRoleItems(args), theme, 5);
+    if (mag) metricSuffix = `  ${mag}`;
   }
 
   if (state.isError) {
     const rail = theme.fg("error", "▍");
-    const errPlate = renderInvertedPlate(theme, " ERR ", "error", "error");
+    const errTag = hasExitCode && state.exitCode !== 0 ? `[ERR ${state.exitCode}]` : "[ERR]";
+    const errPlate = renderInvertedPlate(theme, errTag, "error", "error");
     const labelText = theme.fg("error", label);
     const detailText = detail ? theme.fg("muted", detail) : "";
-    return `${rail} ${errPlate} ${labelText}${sep}${detailText}${metricSuffix}${durationText}`;
+    const showMetric = !(isBash && hasExitCode && state.exitCode !== 0);
+    return `${rail} ${errPlate} ${labelText}${sep}${detailText}${showMetric ? metricSuffix : ""}${durationText}`;
   }
 
   const isCold = COLD_READ_TOOLS.has(toolName);
   const isWarm = WARM_WRITE_TOOLS.has(toolName);
+  const categoryGlyph = isCold
+    ? "◎"
+    : isWarm
+      ? "◆"
+      : toolName === "herdr_dispatch"
+        ? "▮"
+        : toolName === "ask_user"
+          ? "▲"
+          : "▸";
   const glyph = state.isRunning
     ? theme.fg("warning", "◢")
     : isCold
-      ? theme.fg("mdCode", "▸")
-      : theme.fg("success", "▸");
+      ? theme.fg("mdCode", categoryGlyph)
+      : toolName === "ask_user"
+        ? theme.fg("warning", categoryGlyph)
+        : theme.fg("success", categoryGlyph);
 
   let rail: string;
   let labelText: string;
@@ -982,11 +1124,11 @@ export function formatToolCallHeader(
     labelText = boldText(theme, theme.fg("accent", label));
     detailText = detail ? theme.fg("toolTitle", detail) : "";
   } else if (isCold) {
-    rail = theme.fg("mdCode", "▎");
+    rail = theme.fg("mdCode", "▍");
     labelText = theme.fg("mdCode", label);
     detailText = detail ? theme.fg("muted", detail) : "";
   } else {
-    rail = theme.fg("warning", "▎");
+    rail = theme.fg("warning", "▍");
     labelText = theme.fg("toolTitle", label);
     detailText = detail ? theme.fg("muted", detail) : "";
   }
@@ -1003,8 +1145,7 @@ function formatElapsedMinSec(ms: number): string {
 }
 
 function isReadOnlyWorkerRole(role: string): boolean {
-  const r = role.toLowerCase();
-  return r.includes("scout") || r.includes("review") || r.includes("audit") || r.includes("readonly") || r.includes("explore");
+  return isReadOnlyRoleName(role);
 }
 
 export function formatHarnessWidgetLine(
@@ -1248,25 +1389,25 @@ export class CockpitUiController {
     const phase = this.telemetry.getPhase();
     let msg = "";
     if (phase === "thinking") {
-      msg = "THINKING // 深度推演中…";
+      msg = "THINK · 深度推演中…";
     } else if (phase === "streaming") {
       const rate = this.telemetry.getTokPerSec();
       msg = rate !== null && rate > 0
-        ? `STREAMING // 生成响应 · ${Math.round(rate)} tok/s`
-        : "STREAMING // 生成响应中…";
+        ? `STREAM · 生成响应 · ${Math.round(rate)} tok/s`
+        : "STREAM · 生成响应中…";
     } else if (phase === "blocked") {
       const activeTool = this.telemetry.getActiveTool();
       const target = activeTool?.target ? ` · ${sanitizeSingleLine(activeTool.target)}` : "";
-      msg = `BLOCKED // 等待用户响应${target}`;
+      msg = `BLOCKED · 等待用户响应${target}`;
     } else if (phase === "tool" || phase === "waiting_sub") {
       const activeTool = this.telemetry.getActiveTool();
       if (activeTool) {
         const nameUpper = sanitizeSingleLine(activeTool.name).toUpperCase();
         const cleanTarget = sanitizeSingleLine(activeTool.target);
         const target = cleanTarget ? ` · ${cleanTarget}` : "";
-        msg = `EXEC // ${nameUpper}${target}`;
+        msg = `EXEC · ${nameUpper}${target}`;
       } else {
-        msg = phase === "waiting_sub" ? "EXEC // 等待子智能体响应…" : "EXEC // 执行工具中…";
+        msg = phase === "waiting_sub" ? "EXEC · 等待子智能体响应…" : "EXEC · 执行工具中…";
       }
     }
 
@@ -1311,7 +1452,9 @@ export class CockpitUiController {
           const writable = this.telemetry.isSubagent ? this.telemetry.isRoleWritable(ctx) : false;
           const parentAddress = this.telemetry.isSubagent ? this.telemetry.getParentAddress() : null;
           const activeTier = this.telemetry.isSubagent ? null : this.telemetry.getActiveTier(ctx);
-          const key = `${width}|${this.deckTitle}|${ctx.cwd}|${gitBranch}|${modelId}|${thinkingLevel}|${roleId}|${writable}|${parentAddress}|${activeTier}`;
+          const loadedSkills = this.telemetry.getLoadedSkills?.() ?? [];
+          const skillsKey = loadedSkills.map((s) => `${s.name}:${s.status}`).join(",");
+          const key = `${width}|${this.deckTitle}|${ctx.cwd}|${gitBranch}|${modelId}|${thinkingLevel}|${roleId}|${writable}|${parentAddress}|${activeTier}|${skillsKey}`;
           if (key === cachedKey && width === cachedWidth && cachedTheme === activeTheme) {
             return cachedLines;
           }
@@ -1331,6 +1474,7 @@ export class CockpitUiController {
               gitBranch,
               modelId,
               thinkingLevel,
+              loadedSkills,
             },
             width,
             activeTheme,
@@ -1453,6 +1597,7 @@ export class CockpitUiController {
                 modelId: ctx.model?.id || "unknown",
                 thinkingLevel: ctx.thinkingLevel || "off",
                 minimal: this.mode === "minimal",
+                isWorking: this.telemetry.isWorking(),
               },
               width,
               activeTheme,
@@ -1586,6 +1731,63 @@ export class CockpitUiController {
             },
           }
         : {}),
+      ...(toolName === "read" && base.renderResult
+        ? {
+            renderResult: (result, options, fallbackTheme, context) => {
+              if (!this.enabled) {
+                return base.renderResult!(result, options, fallbackTheme, context);
+              }
+              const liveTheme = this.currentCtx?.ui.theme ?? fallbackTheme;
+              const res = base.renderResult!(result, options, liveTheme, context);
+              if (!options?.isPartial) {
+                const a = context.args && typeof context.args === "object"
+                  ? (context.args as Record<string, unknown>)
+                  : {};
+                const rawPath = typeof a.file_path === "string" ? a.file_path : typeof a.path === "string" ? a.path : "";
+                const resolved = rawPath
+                  ? (this.telemetry.resolveSkillForReadPath?.(rawPath, context.cwd) ??
+                      (() => {
+                        const d = deriveSkillNameFromPath(rawPath);
+                        return d ? { name: d } : null;
+                      })())
+                  : null;
+                if (resolved) {
+                  const contentArr = (result as { content?: Array<{ type?: string; text?: string }> })?.content;
+                  const resultText = Array.isArray(contentArr)
+                    ? contentArr
+                        .map((c) => (c?.type === "text" && typeof c.text === "string" ? c.text : ""))
+                        .filter(Boolean)
+                        .join("\n")
+                    : "";
+                  const trackedStatus = this.telemetry.getSkillStatus?.(resolved.name);
+                  const status: "full" | "partial" =
+                    trackedStatus === "full"
+                      ? "full"
+                      : trackedStatus === "partial" || detectReadTruncated(resultText)
+                        ? "partial"
+                        : "full";
+                  const headerLine = formatToolCallHeader(
+                    "read",
+                    context.args,
+                    {
+                      isRunning: false,
+                      isError: Boolean(context.isError || (result as { isError?: unknown })?.isError),
+                      durationMs: context.durationMs,
+                      skillMeta: { name: resolved.name, status },
+                    },
+                    context.cwd,
+                    liveTheme,
+                  );
+                  const callComp = (context.state as { callComponent?: unknown } | undefined)?.callComponent;
+                  if (hasSetText(callComp)) {
+                    callComp.setText(headerLine);
+                  }
+                }
+              }
+              return res;
+            },
+          }
+        : {}),
       renderCall: (args, liveTheme, context) => {
         const isRunning =
           context.isPartial ||
@@ -1594,6 +1796,25 @@ export class CockpitUiController {
           toolName === "edit" || toolName === "write"
             ? estimateToolDiffCounts(toolName, args)
             : null;
+        let skillMeta: CockpitToolSkillMeta | undefined;
+        if (toolName === "read" && args && typeof args === "object") {
+          const a = args as Record<string, unknown>;
+          const rawPath = typeof a.file_path === "string" ? a.file_path : typeof a.path === "string" ? a.path : "";
+          const resolved = rawPath
+            ? (this.telemetry.resolveSkillForReadPath?.(rawPath, context.cwd) ??
+                (() => {
+                  const d = deriveSkillNameFromPath(rawPath);
+                  return d ? { name: d } : null;
+                })())
+            : null;
+          if (resolved) {
+            const trackedStatus = this.telemetry.getSkillStatus?.(resolved.name);
+            skillMeta = {
+              name: resolved.name,
+              status: isRunning ? "running" : trackedStatus === "partial" ? "partial" : "full",
+            };
+          }
+        }
         const headerLine = formatToolCallHeader(
           toolName,
           args,
@@ -1603,6 +1824,7 @@ export class CockpitUiController {
             durationMs: context.durationMs,
             diffAdded: diff?.added,
             diffRemoved: diff?.removed,
+            ...(skillMeta ? { skillMeta } : {}),
           },
           context.cwd,
           liveTheme,
