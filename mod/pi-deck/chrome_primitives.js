@@ -842,6 +842,123 @@ export function renderCrispText({
 /**
  * Compact HUD index label with a vertical accent pip bar.
  */
+/**
+ * Unified mecha Bay header row shared across Bays 01–04.
+ * Guarantees identical `w(20) h(15)` index badge, `// LABEL` baseline,
+ * connecting hairline rule, and right-aligned status slot.
+ */
+export function renderBayHeader({
+  id,
+  index,
+  label,
+  active = false,
+  activeCol = "#e35d3c",
+  right = null,
+} = {}) {
+  const rightItems = Array.isArray(right) ? right.filter(Boolean) : right ? [right] : [];
+  const row = h_flex()
+    .w_full()
+    .h(18)
+    .flex_none()
+    .items_center()
+    .gap(6)
+    .overflow_hidden();
+  if (id) row.id(id);
+  row
+    .child(
+      h_flex()
+        .flex_none()
+        .items_center()
+        .gap(5)
+        .child(
+          div()
+            .flex_none()
+            .w(20)
+            .h(15)
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(active ? withAlpha(activeCol, "18") : "#05070c")
+            .border_1()
+            .border_color(active ? withAlpha(activeCol, "66") : "#ffffff24")
+            .font_family(monoFont())
+            .text_size(7)
+            .font_bold()
+            .line_height(1)
+            .text_color(active ? activeCol : "#8c94a3")
+            .child(String(index ?? "")),
+        )
+        .child(
+          div()
+            .flex_none()
+            .font_family(monoFont())
+            .text_size(8)
+            .font_bold()
+            .line_height(1)
+            .text_color("#8c94a3")
+            .child(`// ${String(label ?? "")}`),
+        ),
+    )
+    .child(div().flex_1().min_w(0).h(1).bg("#ffffff12"));
+  if (rightItems.length > 0) {
+    row.child(
+      h_flex()
+        .flex_none()
+        .items_center()
+        .gap(4)
+        .children(rightItems),
+    );
+  }
+  return row;
+}
+
+/**
+ * Unified 15px mecha status capsule placed in the right slot of `renderBayHeader`.
+ */
+export function renderBayStatusPill({
+  label = null,
+  color = "#6d7583",
+  dotColor = null,
+  showDot = true,
+  borderColor = null,
+  bg = "#05070c",
+  pulse = null,
+  children = null,
+} = {}) {
+  const pill = h_flex()
+    .flex_none()
+    .h(15)
+    .px(5)
+    .gap(4)
+    .items_center()
+    .bg(bg)
+    .border_1()
+    .border_color(borderColor || "#ffffff14");
+  if (showDot && dotColor !== false) {
+    let dot = div().size(3.5).flex_none().rounded_full().bg(dotColor || color);
+    if (pulse) dot = dot.loop("opacity", pulse);
+    pill.child(dot);
+  }
+  if (label !== null && label !== undefined && label !== "") {
+    pill.child(
+      div()
+        .flex_none()
+        .font_family(monoFont())
+        .text_size(7)
+        .font_bold()
+        .line_height(1)
+        .text_color(color)
+        .child(String(label)),
+    );
+  }
+  if (Array.isArray(children)) {
+    for (const c of children) if (c) pill.child(c);
+  } else if (children) {
+    pill.child(children);
+  }
+  return pill;
+}
+
 export function renderIndexTag({
   label,
   pipCol,

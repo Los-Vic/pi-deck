@@ -9,6 +9,8 @@ import {
   renderGradientOverlay,
   renderSlashOverlay,
   renderInvertedPlate,
+  renderBayHeader,
+  renderBayStatusPill,
   toLayoutPx,
 } from "./chrome_primitives.js";
 import {
@@ -355,20 +357,26 @@ function renderWorkerOpticalLens({
 }
 
 /**
- * Row 1: 48px Heavy Armored Weapon Bays (`Ordnance Pods`) with custom vector
- * role emblems, mechanical sighting `+`, and recessed discrete ammo pip rail.
+ * Row 1: 56px Heavy Armored Weapon Bays (`Ordnance Pods`, 52px on very narrow widths)
+ * with custom vector role emblems, mechanical corner launch glyph `+┐`,
+ * and recessed discrete ammo pip rail.
  */
-function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
+function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, chamberWidth = null) {
   if (!Array.isArray(configuredRoles) || configuredRoles.length === 0) return null;
   const validRoles = configuredRoles.filter((item) =>
     Boolean(typeof item === "string" ? item : item?.roleId || item?.id),
   );
   if (validRoles.length === 0) return null;
 
-  const cols = computeRoleGridColumns(
-    validRoles.length,
-    Math.max(160, (deck.cockpitWidth ?? deck.panelWidth ?? 280) - 24),
-  );
+  const availableWidth =
+    typeof chamberWidth === "number" && Number.isFinite(chamberWidth) && chamberWidth > 0
+      ? chamberWidth
+      : Math.max(160, (deck.cockpitWidth ?? deck.panelWidth ?? 280) - 36);
+  const isVeryNarrow = availableWidth < 225;
+  const podHeight = isVeryNarrow ? 52 : 56;
+  const emblemSize = isVeryNarrow ? 18 : 20;
+
+  const cols = computeRoleGridColumns(validRoles.length, availableWidth);
   const rows = [];
   for (let i = 0; i < validRoles.length; i += cols) {
     rows.push(validRoles.slice(i, i + cols));
@@ -447,7 +455,7 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
     const pod = v_flex()
       .id(`deck-role-bay-${roleId}`)
       .w_full()
-      .h(48)
+      .h(podHeight)
       .relative()
       .overflow_hidden()
       .cursor_pointer()
@@ -468,7 +476,7 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
       .child(
         renderOrdnancePodShell({
           cutX: 11,
-          cutY: 20,
+          cutY: 18,
           fillFrom: hasLive ? "#1d2232" : isHovered ? "#1a1f2d" : "#141822",
           fillTo: hasLive ? "#0e121c" : isHovered ? "#0c0f17" : "#0a0d13",
           borderCol: isHovered ? withAlpha(roleCol, "88") : "#ffffff1c",
@@ -496,18 +504,18 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
             }),
         ),
       )
-      // Top-right crisp mechanical sighting `+` trigger mark
+      // Top-right crisp mechanical corner launch glyph `+┐`
       .child(
         div()
           .absolute()
-          .top(3)
-          .right(5)
+          .top(4)
+          .right(7)
           .font_family(monoFont())
-          .text_size(9.5)
+          .text_size(8)
           .font_bold()
           .line_height(1)
-          .text_color(isHovered ? roleCol : hasLive ? activeCol : "#8f97a6")
-          .child("+"),
+          .text_color(isHovered ? roleCol : hasLive ? activeCol : "#7f8797")
+          .child("+┐"),
       )
       // Upper Armored Chamber: custom vector emblem + mecha callsign + live/blocked plate
       .child(
@@ -516,17 +524,16 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
           .flex_1()
           .min_h(0)
           .w_full()
-          .pl(7)
-          .pr(12)
-          .pt(5)
-          .pb(2)
+          .px(10)
+          .pt(isVeryNarrow ? 8 : 10)
+          .pb(isVeryNarrow ? 3 : 4)
           .gap(5)
           .items_center()
           .child(
             renderRoleEmblemVector({
               roleId,
               color: activeCol,
-              size: 20,
+              size: emblemSize,
               active: isEngaged,
               canPaint,
             }),
@@ -542,7 +549,7 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
                   .min_w(0)
                   .truncate()
                   .font_family(monoFont())
-                  .text_size(10)
+                  .text_size(isVeryNarrow ? 9.5 : 10)
                   .font_bold()
                   .line_height(1)
                   .text_color(isEngaged ? "#eceae4" : "#c2c6ce")
@@ -558,7 +565,7 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
                         bg: t.blocked,
                         fg: pal.inkOnPlate,
                         size: 7.5,
-                        px: 3.5,
+                        px: 3,
                         py: 0.5,
                       }),
                     ),
@@ -574,7 +581,7 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
                         bg: activeCol,
                         fg: pal.inkOnPlate,
                         size: 7.5,
-                        px: 3.5,
+                        px: 3,
                         py: 0.5,
                       }),
                     ),
@@ -587,10 +594,10 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
         h_flex()
           .relative()
           .flex_none()
-          .h(10)
+          .h(isVeryNarrow ? 12 : 14)
           .w_full()
-          .pl(10)
-          .pr(9)
+          .px(10)
+          .pb(isVeryNarrow ? 3 : 4)
           .items_center()
           .child(
             renderDiscretePipBar({
@@ -598,8 +605,8 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
               total: 6,
               activeCol: hasLive ? activeCol : withAlpha(roleCol, "bb"),
               emptyCol: "#ffffff12",
-              height: 3.5,
-              gap: 2,
+              height: 4,
+              gap: 2.5,
             }),
           ),
       );
@@ -619,13 +626,13 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp) {
 
   return v_flex()
     .w_full()
-    .gap(3)
+    .gap(8)
     .children(
       rows.map((rowItems) => {
         const padCount = validRoles.length > cols ? Math.max(0, cols - rowItems.length) : 0;
         const row = h_flex()
           .w_full()
-          .gap(3)
+          .gap(8)
           .children(rowItems.map((item) => renderRoleKey(item)));
         for (let p = 0; p < padCount; p++) {
           row.child(div().flex_1().min_w(0));
@@ -661,9 +668,9 @@ function renderBlockedInterceptStrip(deck, blockedWorkers, now, t, mp) {
     .relative()
     .w_full()
     .flex_none()
-    .h(20)
-    .px(6)
-    .gap(5)
+    .h(22)
+    .px(8)
+    .gap(6)
     .items_center()
     .overflow_hidden()
     .bg(withAlpha(t.blocked, "24"))
@@ -776,10 +783,10 @@ function renderLiveArmorKeycap({
     .id(`deck-worker-${key}`)
     .relative()
     .w_full()
-    .h(26)
-    .pl(6.5)
-    .pr(5)
-    .gap(4)
+    .h(30)
+    .pl(9)
+    .pr(8)
+    .gap(6)
     .items_center()
     .overflow_hidden()
     .bg(isBlocked ? withAlpha(t.blocked, "18") : isQueued ? "#0c0f15" : MONOLITH_SURFACE.keycapBg)
@@ -920,13 +927,13 @@ function renderPodGridRows({
 
   return v_flex()
     .w_full()
-    .gap(3)
+    .gap(6)
     .children(
       rows.map((rowItems) => {
         const missing = cols > 1 ? Math.max(0, cols - rowItems.length) : 0;
         const row = h_flex()
           .w_full()
-          .gap(3)
+          .gap(6)
           .children(
             rowItems.map((w) =>
               renderLiveArmorKeycap({
@@ -1115,9 +1122,9 @@ function renderBatchMetaStrip(deck, workers, t, pal) {
   return h_flex()
     .relative()
     .w_full()
-    .px(5)
-    .py(3)
-    .gap(4)
+    .px(6)
+    .py(5)
+    .gap(6)
     .items_center()
     .flex_wrap()
     .bg(hasAlert ? withAlpha(t.blocked, "14") : "#06080de8")
@@ -1197,9 +1204,9 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
   return v_flex()
     .relative()
     .w_full()
-    .px(5)
-    .py(4)
-    .gap(3.5)
+    .px(2)
+    .py(6)
+    .gap(6)
     .border_t(1)
     .border_color("#ffffff0e")
     .child(
@@ -1273,7 +1280,7 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
       v_flex()
         .relative()
         .w_full()
-        .gap(2.5)
+        .gap(4)
         .child(
           div()
             .id("deck-seq-grid")
@@ -1441,7 +1448,7 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
               .id(`deck-tl-${laneKey}`)
               .relative()
               .w_full()
-              .h(14)
+              .h(17)
               .items_center()
               .cursor_pointer()
               .when(isHovered, (el) => el.bg(withAlpha(barCol, "12")))
@@ -1476,7 +1483,7 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
                 div()
                   .relative()
                   .flex_1()
-                  .h(7)
+                  .h(8)
                   .bg("#05060ae6")
                   .border_1()
                   .border_color(isHovered ? withAlpha(barCol, "77") : "#ffffff16")
@@ -1537,12 +1544,13 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
 }
 
 /**
- * MONOLITH v2 — Embedded Swarm Dock (`renderHarnessOpticalBay`)
+ * MONOLITH v2 — Independent Bay 02 Mecha Module (`renderHarnessOpticalBay`)
  *
- * Compact idle dock inside recessed obsidian glass:
- *   Row 1: 48px Heavy Armored Ordnance Weapon Bays with vector emblems & ammo pips
- *   Live : Dynamic expansion into 26px raised live armor keycaps (DAG-aware + Verify Gate)
- *   Row 2: Tactile 18px Unit Magazine Strip (`▮▮▮▯▮▮▮▮✕▮`) + `[◫]` SEQ toggle + `[✕]` Purge
+ * Inside recessed obsidian glass with integrated 18px Bay 02 header:
+ *   Header: `[02]` + `HARNESS BAY` stencil + status badge | summary + `[◼][◫][✕]`
+ *   Row 1 : 56px Heavy Armored Ordnance Weapon Bays (52px narrow) with vector emblems & ammo pips
+ *   Live  : Dynamic expansion into 30px raised live armor keycaps (DAG-aware + Verify Gate)
+ *   Row 2 : Dedicated tactile Unit Magazine Strip (`▮▮▮▯▮▮▮▮✕▮`) when settled units exist
  */
 export function renderHarnessOpticalBay({
   deck,
@@ -1568,7 +1576,6 @@ export function renderHarnessOpticalBay({
       : resolvedWorkerCounts.settled > 0
         ? t.accent
         : pal.cool;
-  const cornerCol = withAlpha(chamberAccent, wingLive ? "aa" : "3a");
 
   const canShowSeq = workers.length >= 2;
   const viewMode = canShowSeq && deck.harnessViewMode === "seq" ? "seq" : "pods";
@@ -1599,15 +1606,43 @@ export function renderHarnessOpticalBay({
     liveCallsignMap.set(workerPodKey(w, idx), liveStripped[idx] || rawLiveNames[idx]);
   });
 
-  const chamberWidth = Math.max(180, (deck.cockpitWidth ?? deck.panelWidth ?? 280) - 24);
+  const chamberWidth = Math.max(160, (deck.cockpitWidth ?? deck.panelWidth ?? 280) - 26);
   const podCols = computeHarnessPodGridColumns(liveWorkers.length, chamberWidth);
   const dagStages = partitionHarnessDagStages(liveWorkers);
+
+  const roleCount = Array.isArray(tel?.configuredRoles)
+    ? tel.configuredRoles.filter((item) =>
+        Boolean(typeof item === "string" ? item : item?.roleId || item?.id),
+      ).length
+    : 0;
+  const bayStatusLabel = wingBlocked
+    ? `${resolvedWorkerCounts.blocked} BLOCKED`
+    : wingLive
+      ? `${resolvedWorkerCounts.live} LIVE`
+      : "STANDBY";
+  const bayStatusCol = wingBlocked
+    ? t.blocked
+    : wingLive
+      ? t.working
+      : "#6d7583";
+  const baySummaryLabel =
+    wingLive || wingBlocked
+      ? resolvedWorkerCounts.settled > 0
+        ? `${resolvedWorkerCounts.live}L · ${resolvedWorkerCounts.settled}D`
+        : roleCount > 0
+          ? `${roleCount} ${roleCount === 1 ? "ROLE" : "ROLES"}`
+          : ""
+      : resolvedWorkerCounts.settled > 0
+        ? `${resolvedWorkerCounts.settled} DONE`
+        : roleCount > 0
+          ? `${roleCount} ${roleCount === 1 ? "ROLE" : "ROLES"}`
+          : "";
 
   const maxSettledDurMs = settledWorkers.reduce(
     (mx, w) => Math.max(mx, typeof w.durationMs === "number" && w.durationMs > 0 ? w.durationMs : 0),
     0,
   );
-  const hasRow2 = settledWorkers.length > 0 || canShowSeq || cleanableAddrs.length > 0 || hasLiveInproc;
+  const hasRow2 = settledWorkers.length > 0;
 
   // Compact icon keycaps on right end of magazine row
   const seqToggleKey = canShowSeq
@@ -1616,7 +1651,7 @@ export function renderHarnessOpticalBay({
         anchor: "top_left",
         trigger: renderKeycap({
           id: "deck-harness-mode-seq",
-          height: 16,
+          height: 15,
           px: 4,
           engaged: viewMode === "seq",
           engagedBg: chamberAccent,
@@ -1660,7 +1695,7 @@ export function renderHarnessOpticalBay({
         anchor: "top_left",
         trigger: renderKeycap({
           id: "deck-harness-clean",
-          height: 16,
+          height: 15,
           px: 4,
           active: true,
           accentCol: t.ansi1,
@@ -1708,7 +1743,7 @@ export function renderHarnessOpticalBay({
         anchor: "top_left",
         trigger: renderKeycap({
           id: "deck-harness-abort-swarm",
-          height: 16,
+          height: 15,
           px: 4,
           active: true,
           accentCol: t.ansi1,
@@ -1750,44 +1785,60 @@ export function renderHarnessOpticalBay({
       })
     : null;
 
-  return renderRecessedGlass({
-    id: "deck-harness-visor",
-    bg: MONOLITH_SURFACE.glassBg,
-    borderCol: wingBlocked
-      ? withAlpha(t.blocked, "77")
-      : wingLive
-        ? withAlpha(chamberAccent, "55")
-        : MONOLITH_SURFACE.glassBorder,
-    child: v_flex()
-      .relative()
-      .w_full()
-      .px(4)
-      .py(3)
-      .gap(3)
-      // Subtle 6px corner registration ticks
-      .child(
-        div()
-          .absolute()
-          .top(0)
-          .left(0)
-          .size(5)
-          .border_t(1)
-          .border_l(1)
-          .border_color(cornerCol),
-      )
-      .child(
-        div()
-          .absolute()
-          .bottom(0)
-          .right(0)
-          .size(5)
-          .border_b(1)
-          .border_r(1)
-          .border_color(cornerCol),
-      )
+  const hasActionKeys = Boolean(abortSwarmKey || seqToggleKey || purgeKey);
+  const compactBayHeader = chamberWidth < 250 || (hasActionKeys && chamberWidth < 270);
+  const bay2Active = wingLive || wingBlocked;
+  const bay2ActiveCol = wingBlocked ? t.blocked : wingLive ? t.working : t.accent;
+  const bay2Pulse =
+    bay2Active && mp.ambient
+      ? {
+          from: 0.3,
+          to: 1.0,
+          period: wingBlocked ? 700 : 1200,
+          easing: "ease-in-out",
+        }
+      : null;
+
+  return v_flex()
+    .id("deck-harness-visor")
+    .relative()
+    .w_full()
+    .gap(10)
+    // Unified 18px Bay 02 Mecha Header Row
+    .child(
+      renderBayHeader({
+        id: "deck-bay02-header",
+        index: "02",
+        label: compactBayHeader ? "HARNESS" : "HARNESS BAY",
+        active: bay2Active,
+        activeCol: bay2ActiveCol,
+        right: [
+          !compactBayHeader && baySummaryLabel && !bay2Active
+            ? div()
+                .flex_none()
+                .font_family(monoFont())
+                .text_size(7)
+                .font_bold()
+                .line_height(1)
+                .text_color("#6d7583")
+                .child(baySummaryLabel)
+            : null,
+          abortSwarmKey,
+          seqToggleKey,
+          purgeKey,
+          renderBayStatusPill({
+            label: bayStatusLabel,
+            color: bay2Active ? bayStatusCol : "#6d7583",
+            dotColor: bay2Active ? bayStatusCol : "#525a68",
+            borderColor: bay2Active ? withAlpha(bayStatusCol, "55") : "#ffffff14",
+            pulse: bay2Pulse,
+          }),
+        ],
+      }),
+    )
       // Row 1: Tactile Raised Role Launch Keycaps
       .when(Boolean(tel?.configuredRoles?.length), (el) =>
-        el.child(renderRolesTriggerStrip(deck, tel.configuredRoles, workers, t, pal, mp)),
+        el.child(renderRolesTriggerStrip(deck, tel.configuredRoles, workers, t, pal, mp, chamberWidth)),
       )
       // Dark Cockpit Alert: ONLY visible when blockedWorkers.length > 0
       .when(blockedWorkers.length > 0, (el) =>
@@ -1798,19 +1849,19 @@ export function renderHarnessOpticalBay({
         grp.child(
           v_flex()
             .w_full()
-            .gap(3)
+            .gap(8)
             .when(Boolean(dagStages), (sub) =>
               sub.children(
                 dagStages.map((stg, stgIdx) =>
                   v_flex()
                     .w_full()
-                    .gap(2.5)
+                    .gap(5)
                     .child(
                       h_flex()
                         .w_full()
                         .items_center()
-                        .gap(4)
-                        .when(stgIdx > 0, (r) => r.pt(1))
+                        .gap(5)
+                        .when(stgIdx > 0, (r) => r.pt(2))
                         .child(
                           div()
                             .flex_none()
@@ -1865,9 +1916,9 @@ export function renderHarnessOpticalBay({
               sub.child(
                 h_flex()
                   .w_full()
-                  .px(5)
-                  .py(2.5)
-                  .gap(5)
+                  .px(8)
+                  .py(4)
+                  .gap(6)
                   .items_center()
                   .bg(withAlpha(t.ansi3 ?? t.working, "16"))
                   .border_1()
@@ -1898,51 +1949,35 @@ export function renderHarnessOpticalBay({
             ),
         ),
       )
-      // In-Chamber Chrono Sequencer (toggled by `[◫]`)
+      // In-Chamber Chrono Sequencer (toggled by `[◫]` in Bay 02 header)
       .when(viewMode === "seq", (el) => {
         const seq = renderInChamberSequencer(deck, workers, now, t, pal, mp);
         return seq ? el.child(seq) : el;
       })
-      // Row 2: Tactile 18px Unit Magazine Strip + `[◫]` / `[◼]` / `[✕]` icon keycaps
+      // Row 2: Dedicated tactile Unit Magazine Strip (controls moved cleanly into Bay 02 header)
       .when(hasRow2, (el) =>
         el.child(
           h_flex()
             .w_full()
             .min_h(18)
+            .pt(6)
+            .border_t(1)
+            .border_color("#ffffff0e")
             .items_center()
-            .justify_between()
             .gap(4)
-            .child(
-              h_flex()
-                .flex_1()
-                .min_w(0)
-                .items_center()
-                .gap(2.5)
-                .flex_wrap()
-                .children(
-                  settledWorkers.map((w) =>
-                    renderMagazineBlock({
-                      deck,
-                      w,
-                      maxDurMs: maxSettledDurMs,
-                      allWorkers: workers,
-                      mainTouched: tel?.touched ?? null,
-                      now,
-                      t,
-                      pal,
-                    }),
-                  ),
-                ),
-            )
-            .when(Boolean(abortSwarmKey || seqToggleKey || purgeKey), (ctrl) =>
-              ctrl.child(
-                h_flex()
-                  .flex_none()
-                  .items_center()
-                  .gap(2.5)
-                  .when(Boolean(abortSwarmKey), (c) => c.child(abortSwarmKey))
-                  .when(Boolean(seqToggleKey), (c) => c.child(seqToggleKey))
-                  .when(Boolean(purgeKey), (c) => c.child(purgeKey)),
+            .flex_wrap()
+            .children(
+              settledWorkers.map((w) =>
+                renderMagazineBlock({
+                  deck,
+                  w,
+                  maxDurMs: maxSettledDurMs,
+                  allWorkers: workers,
+                  mainTouched: tel?.touched ?? null,
+                  now,
+                  t,
+                  pal,
+                }),
               ),
             ),
         ),
@@ -1951,6 +1986,5 @@ export function renderHarnessOpticalBay({
       .when(workers.length > 0, (el) => {
         const metaStrip = renderBatchMetaStrip(deck, workers, t, pal);
         return metaStrip ? el.child(metaStrip) : el;
-      }),
-  });
+      });
 }

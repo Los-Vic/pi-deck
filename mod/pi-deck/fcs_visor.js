@@ -76,6 +76,12 @@ function formatCompactDuration(ms) {
   return `${hrs}h${String(mins % 60).padStart(2, "0")}m`;
 }
 
+function formatDutyDuration(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "0ms";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${formatCompactDuration(ms)} (${Math.round(ms)}ms)`;
+}
+
 function formatCompactTtft(ms) {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
   if (ms >= 10000) return `${Math.round(ms / 1000)}s`;
@@ -109,12 +115,12 @@ function buildMonumentalGyroGeometry({
     typeof visorWidth === "number" && Number.isFinite(visorWidth) && visorWidth > 80
       ? visorWidth
       : 260;
-  const safeH = Math.max(150, Math.round(Number(tier1H) || 186));
+  const safeH = Math.max(150, Math.round(Number(tier1H) || 212));
   const canvasW = Math.max(160, Math.round(safeW));
   const cx = canvasW * 0.5;
-  const cy = safeH * 0.48;
+  const cy = safeH * 0.46;
 
-  const maxVertOuter = Math.min(cy - 3, safeH - cy - 3);
+  const maxVertOuter = Math.min(cy - 7, safeH - cy - 22);
   const maxHorizOuter = Math.max(60, safeW * 0.5 - tapeClearPx);
   const maxAllowedR = Math.min(maxVertOuter, maxHorizOuter);
   // Ring ratios relative to bezel R: compassR = 1.075 * R, clawOuterR = 1.125 * R
@@ -608,9 +614,10 @@ function renderLensMetricRow(label, value, valueCol = "#e6e3dc", labelCol = "#76
 function renderFighterHudTape({
   side = "left",
   width = 28,
-  railH = 156,
+  railH = 160,
   fillPct = 0,
   peakPct = null,
+  topLabel = "",
   readout = "—",
   barColor,
   caretColor,
@@ -623,7 +630,7 @@ function renderFighterHudTape({
   vernierCol = "#94a3b8",
 }) {
   const isLeft = side === "left";
-  const safeRailH = Math.max(80, Math.round(Number(railH) || 156));
+  const safeRailH = Math.max(80, Math.round(Number(railH) || 160));
   const clamped = Math.max(0, Math.min(100, Number(fillPct) || 0));
   const clampedPeak =
     typeof peakPct === "number" && Number.isFinite(peakPct) && peakPct > 0
@@ -661,9 +668,25 @@ function renderFighterHudTape({
     .h_full()
     .items_center()
     .justify_between()
-    .py(9)
+    .pt(8)
+    .pb(14)
     .gap(4)
     .opacity(dim ? 0.54 : 0.96)
+    // Subtle micro top channel label (TX / HIT)
+    .when(Boolean(topLabel), (el) =>
+      el.child(
+        div()
+          .w_full()
+          .flex()
+          .justify_center()
+          .font_family(monoFont())
+          .text_size(7)
+          .font_bold()
+          .line_height(1)
+          .text_color("#707a8a")
+          .child(String(topLabel)),
+      ),
+    )
     // Vertical calibrated rail zone (exact px height for dead-center caret alignment)
     .child(
       div()
@@ -784,9 +807,8 @@ function renderFighterHudTape({
  * Tier 2 Left Channel: Full half-width TX Speed Mountain Oscilloscope.
  */
 function renderTxSpeedMountainChannel({
-  heightPx = 64,
+  heightPx = 46,
   series,
-  bareLabel = "—",
   isLive = false,
   isWorking = false,
   isAlert = false,
@@ -796,8 +818,8 @@ function renderTxSpeedMountainChannel({
 }) {
   const accentCol = isLive ? t.working : t.accent;
   const active = isWorking || isAlert;
-  const baselinePct = 90.0;
-  const ceilPct = 14.0;
+  const baselinePct = 82.0;
+  const ceilPct = 18.0;
   const rangePct = baselinePct - ceilPct;
   const q1Pct = baselinePct - rangePct * 0.25;
   const midPct = baselinePct - rangePct * 0.5;
@@ -840,7 +862,7 @@ function renderTxSpeedMountainChannel({
       ),
       buildStrokePath(
         [
-          ["25.0%", "8.0%"],
+          ["25.0%", `${ceilPct.toFixed(1)}%`],
           ["25.0%", `${baselinePct.toFixed(1)}%`],
         ],
         0.6,
@@ -848,7 +870,7 @@ function renderTxSpeedMountainChannel({
       ),
       buildStrokePath(
         [
-          ["50.0%", "8.0%"],
+          ["50.0%", `${ceilPct.toFixed(1)}%`],
           ["50.0%", `${baselinePct.toFixed(1)}%`],
         ],
         0.6,
@@ -856,7 +878,7 @@ function renderTxSpeedMountainChannel({
       ),
       buildStrokePath(
         [
-          ["75.0%", "8.0%"],
+          ["75.0%", `${ceilPct.toFixed(1)}%`],
           ["75.0%", `${baselinePct.toFixed(1)}%`],
         ],
         0.6,
@@ -1041,20 +1063,6 @@ function renderTxSpeedMountainChannel({
               .child(div().size(2).rounded_full().bg(withAlpha(accentCol, "cc"))),
           );
         }),
-    )
-    // Top-right micro bare number (NO words)
-    .child(
-      div()
-        .absolute()
-        .top(3)
-        .right(5)
-        .font_family(monoFont())
-        .text_size(8)
-        .font_bold()
-        .line_height(1)
-        .opacity(active ? 0.95 : 0.35)
-        .text_color(isLive ? t.working : series.hasSignal ? "#c4bfb5" : "#5e6573")
-        .child(bareLabel),
     );
 }
 
@@ -1062,7 +1070,7 @@ function renderTxSpeedMountainChannel({
  * Tier 2 Right Channel: Full half-width 3-Rail Cognitive Logic Analyzer.
  */
 function renderPhaseLogicAnalyzerChannel({
-  heightPx = 64,
+  heightPx = 46,
   trace,
   isWorking = false,
   isAlert = false,
@@ -1071,8 +1079,8 @@ function renderPhaseLogicAnalyzerChannel({
   t,
   pal,
 }) {
-  const floorPct = 88.0;
-  const ceilPct = 12.0;
+  const floorPct = 82.0;
+  const ceilPct = 18.0;
   const rangePct = floorPct - ceilPct;
   const yForLevel = (lvl) => floorPct - lvl * rangePct;
   const active = isWorking || isAlert;
@@ -1114,7 +1122,7 @@ function renderPhaseLogicAnalyzerChannel({
         .map((xp) =>
           buildStrokePath(
             [
-              [`${xp}.0%`, "8.0%"],
+              [`${xp}.0%`, `${ceilPct.toFixed(1)}%`],
               [`${xp}.0%`, `${floorPct.toFixed(1)}%`],
             ],
             0.6,
@@ -1416,9 +1424,10 @@ export function renderMonolithicFcsVisor({
       ? visorWidth
       : 260;
   const isNarrow = safeVisorW < 236;
-  const tier1H = isNarrow ? 180 : 186;
-  const tier2H = 64;
-  const tier3H = 28;
+  const tier1H = isNarrow ? 196 : 212;
+  const tier2H = 76;
+  const tier2WaveH = tier2H - 30;
+  const tier3H = isNarrow ? 44 : 46;
   const tapeW = isNarrow ? 25 : 29;
   const tapeClearPx = tapeW + 3;
   const bucketW = Math.round(safeVisorW / 8) * 8;
@@ -2354,8 +2363,8 @@ export function renderMonolithicFcsVisor({
             );
           })
           // Subtle 1px optical vernier scanline slowly sweeping the visor chamber (FULL mode)
-          .when(Boolean(standbySweepSpec(motion, "scanline", 10, tier1H - 14)), (el) => {
-            const scanSpec = standbySweepSpec(motion, "scanline", 10, tier1H - 14);
+          .when(Boolean(standbySweepSpec(motion, "scanline", 10, tier1H - 28)), (el) => {
+            const scanSpec = standbySweepSpec(motion, "scanline", 10, tier1H - 28);
             const scanEdge = "#00000000";
             const scanPeak = isWorking
               ? withAlpha(activeColor, "2c")
@@ -2860,7 +2869,7 @@ export function renderMonolithicFcsVisor({
                   ),
               ),
           )
-          // Bottom 84° Throat — Frameless Floating Telemetry Callsign + Micro Bus-Beat
+          // Bottom 84° Throat — Recessed Telemetry Status Micro-Capsule + Micro Bus-Beat
           .child(
             (() => {
               const rawPhase = String(
@@ -2897,71 +2906,86 @@ export function renderMonolithicFcsVisor({
                 fuelValText && fuelValText !== "—" ? String(fuelValText) : "READY";
               const showMicroBeat = motion.mode === "full" && motion.frames;
               return h_flex()
-                .id("deck-visor-chin-pod")
                 .absolute()
                 .left(0)
                 .right(0)
-                .bottom(5)
-                .h(14)
-                .gap(4)
+                .bottom(7)
                 .items_center()
                 .justify_center()
                 .child(
-                  div()
-                    .size(3.5)
-                    .flex_none()
-                    .rounded_full()
-                    .bg(chinCol)
-                    .when(Boolean(chinLedLoop), (d) => d.loop("opacity", chinLedLoop)),
-                )
-                .child(
-                  div()
-                    .flex_none()
-                    .font_family(monoFont())
-                    .text_size(7.5)
-                    .font_bold()
-                    .line_height(1)
-                    .text_color(isWorking || isAlertWave ? chinCol : "#9ca3b0")
-                    .child(chinPhaseText),
-                )
-                .child(
-                  div()
-                    .flex_none()
-                    .font_family(monoFont())
-                    .text_size(7)
-                    .line_height(1)
-                    .text_color("#ffffff28")
-                    .child("·"),
-                )
-                .child(
-                  div()
-                    .flex_none()
-                    .font_family(monoFont())
-                    .text_size(7.5)
-                    .font_bold()
-                    .line_height(1)
-                    .text_color(isWorking || isAlertWave ? fuelColor : "#7a8494")
-                    .child(chinBudgetText),
-                )
-                .when(showMicroBeat, (el) =>
-                  el.child(
-                    div()
-                      .flex_none()
-                      .font_family(monoFont())
-                      .text_size(7)
-                      .line_height(1)
-                      .text_color(withAlpha(chinCol, isWorking ? "cc" : "66"))
-                      .frames(["▁", "▂", "▃", "▂"], isWorking ? 180 : 440)
-                      .child("▁"),
-                  ),
+                  h_flex()
+                    .id("deck-visor-chin-pod")
+                    .h(16)
+                    .px(7)
+                    .gap(4)
+                    .items_center()
+                    .justify_center()
+                    .bg("#04060ae6")
+                    .border_1()
+                    .border_color(
+                      isAlertWave
+                        ? withAlpha(alertCol, "55")
+                        : isWorking
+                          ? withAlpha(chinCol, "44")
+                          : "#ffffff18",
+                    )
+                    .child(
+                      div()
+                        .size(3.5)
+                        .flex_none()
+                        .rounded_full()
+                        .bg(chinCol)
+                        .when(Boolean(chinLedLoop), (d) => d.loop("opacity", chinLedLoop)),
+                    )
+                    .child(
+                      div()
+                        .flex_none()
+                        .font_family(monoFont())
+                        .text_size(7.5)
+                        .font_bold()
+                        .line_height(1)
+                        .text_color(isWorking || isAlertWave ? chinCol : "#9ca3b0")
+                        .child(chinPhaseText),
+                    )
+                    .child(
+                      div()
+                        .flex_none()
+                        .font_family(monoFont())
+                        .text_size(7)
+                        .line_height(1)
+                        .text_color("#ffffff28")
+                        .child("·"),
+                    )
+                    .child(
+                      div()
+                        .flex_none()
+                        .font_family(monoFont())
+                        .text_size(7.5)
+                        .font_bold()
+                        .line_height(1)
+                        .text_color(isWorking || isAlertWave ? fuelColor : "#7a8494")
+                        .child(chinBudgetText),
+                    )
+                    .when(showMicroBeat, (el) =>
+                      el.child(
+                        div()
+                          .flex_none()
+                          .font_family(monoFont())
+                          .text_size(7)
+                          .line_height(1)
+                          .text_color(withAlpha(chinCol, isWorking ? "cc" : "66"))
+                          .frames(["▁", "▂", "▃", "▂"], isWorking ? 180 : 440)
+                          .child("▁"),
+                      ),
+                    ),
                 );
             })(),
           )
-          // Left Fighter-Jet Vertical Calibrated HUD Tape (Thrust tok/s — ZERO words)
+          // Left Fighter-Jet Vertical Calibrated HUD Tape (Thrust tok/s)
           .child(
             div()
               .absolute()
-              .left(2)
+              .left(0)
               .top(0)
               .bottom(0)
               .w(tapeW)
@@ -2978,7 +3002,8 @@ export function renderMonolithicFcsVisor({
                       renderFighterHudTape({
                         side: "left",
                         width: tapeW,
-                        railH: tier1H - 34,
+                        railH: tier1H - 48,
+                        topLabel: "TX",
                         fillPct: thrptBarPct,
                         peakPct: thrptPeakPinPct,
                         readout: leftTapeReadout,
@@ -2995,7 +3020,7 @@ export function renderMonolithicFcsVisor({
                         showFillBar: false,
                         canPaint,
                         dim: !isWorking && !isAlertWave,
-                        vernierSpec: standbySweepSpec(motion, "tapeLeft", 6, tier1H - 48),
+                        vernierSpec: standbySweepSpec(motion, "tapeLeft", 6, tier1H - 60),
                         vernierCol: pal.steel,
                       }),
                     ),
@@ -3003,11 +3028,11 @@ export function renderMonolithicFcsVisor({
                 }),
               ),
           )
-          // Right Fighter-Jet Vertical Calibrated HUD Tape (Cache % — ZERO words)
+          // Right Fighter-Jet Vertical Calibrated HUD Tape (Cache %)
           .child(
             div()
               .absolute()
-              .right(2)
+              .right(0)
               .top(0)
               .bottom(0)
               .w(tapeW)
@@ -3024,7 +3049,8 @@ export function renderMonolithicFcsVisor({
                       renderFighterHudTape({
                         side: "right",
                         width: tapeW,
-                        railH: tier1H - 34,
+                        railH: tier1H - 48,
+                        topLabel: "HIT",
                         fillPct: effectiveCacheFill,
                         readout: rightTapeReadout,
                         barColor: withAlpha(cacheBarCol || pal.cool, "cc"),
@@ -3033,7 +3059,7 @@ export function renderMonolithicFcsVisor({
                         showFillBar: true,
                         canPaint,
                         dim: !isWorking && !isAlertWave && cachePct === null,
-                        vernierSpec: standbySweepSpec(motion, "tapeRight", 6, tier1H - 48),
+                        vernierSpec: standbySweepSpec(motion, "tapeRight", 6, tier1H - 60),
                         vernierCol: pal.cool,
                       }),
                     ),
@@ -3042,324 +3068,654 @@ export function renderMonolithicFcsVisor({
               ),
           ),
       )
-      // ═══ TIER 2 · Full-Width Dual-Channel Flight Black-Box Oscilloscope (`h 64`) ═══
+      // ═══ Lower Telemetry Deck (Tier 2 + Duty-Cycle Ribbon + Tier 3) ═══════
       .child(
-        h_flex()
+        v_flex()
           .w_full()
-          .h(tier2H)
-          .bg("#030406")
+          .px(0)
+          .pt(8)
+          .pb(0)
           .border_t(1)
           .border_color("#ffffff10")
-          // Left Channel (50%): TX Speed Mountain → Throughput & TTFT Lens
+          // ═══ TIER 2 · Dual Recessed Telemetry Sub-Chambers (`h 76`) ═══════
           .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .h_full()
+            h_flex()
+              .w_full()
+              .h(tier2H)
+              .gap(8)
+              // Left Sub-Chamber: TX RATE Oscilloscope → Throughput & TTFT Lens
               .child(
-                wrapHoverLens({
-                  id: "deck-visor-lens-tx",
-                  anchor: "top_left",
-                  trigger: div()
-                    .id("deck-wing-tx-rate")
-                    .w_full()
-                    .h(tier2H)
-                    .cursor_pointer()
-                    .hover((h) => h.bg("#ffffff06"))
-                    .child(
-                      renderTxSpeedMountainChannel({
-                        heightPx: tier2H,
-                        series: txRateSeries,
-                        bareLabel: oscBareRate,
-                        isLive: speedLive,
-                        isWorking,
-                        isAlert: isAlertWave,
-                        canPaint,
-                        motion,
-                        t,
-                      }),
-                    ),
-                  content: buildThrptLens(),
-                }),
-              ),
-          )
-          // Right Channel (50%): 3-Rail Cognitive Logic Analyzer → Phase Spectrum Lens
-          .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .h_full()
-              .border_l(1)
-              .border_color("#ffffff12")
-              .child(
-                wrapHoverLens({
-                  id: "deck-visor-lens-phase",
-                  anchor: "top_left",
-                  trigger: div()
-                    .id("deck-wing-phase-logic")
-                    .w_full()
-                    .h(tier2H)
-                    .cursor_pointer()
-                    .hover((h) => h.bg("#ffffff06"))
-                    .child(
-                      renderPhaseLogicAnalyzerChannel({
-                        heightPx: tier2H,
-                        trace: phaseLogicTrace,
-                        isWorking,
-                        isAlert: isAlertWave,
-                        canPaint,
-                        motion,
-                        t,
-                        pal,
-                      }),
-                    ),
-                  content: phaseLens,
-                }),
-              ),
-          ),
-      )
-      // ═══ TIER 3 · Lower Quad Micro-Instrument Strip (`h 28`) ══════════════
-      .child(
-        h_flex()
-          .w_full()
-          .h(tier3H)
-          .bg("#07090e")
-          .border_t(1)
-          .border_color("#ffffff12")
-          // Cell 1 · Burn Micro-Cell ([$0.81 ◢])
-          .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .h_full()
-              .child(
-                wrapHoverLens({
-                  id: "deck-visor-lens-burn",
-                  anchor: "top_left",
-                  trigger: h_flex()
-                    .id("deck-burn-ledger")
-                    .relative()
-                    .w_full()
-                    .h_full()
-                    .px(isNarrow ? 3 : 5)
-                    .gap(isNarrow ? 2.5 : 3.5)
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover((h) => h.bg("#ffffff08"))
-                    .on_mouse_down("left", (_e, cx) => {
-                      if (cx && typeof cx.stop_propagation === "function") cx.stop_propagation();
-                    })
-                    .on_click(() => {
-                      if (openLedgerFn) openLedgerFn();
-                    })
-                    .child(
-                      div()
-                        .min_w(0)
-                        .font_family(monoFont())
-                        .text_size(isNarrow ? 8 : 8.5)
-                        .font_bold()
-                        .line_height(1)
-                        .text_color(resolvedCostNum > 0 ? pal.ink : "#68707d")
-                        .truncate()
-                        .child(costShortDisplay),
-                    )
-                    .child(
-                      renderMiniCostHistogram({
-                        hasSubCostBar,
-                        mainCostPct,
-                        subCostPct,
-                        totalCostNum: resolvedCostNum,
-                        mainCol: t.accent,
-                        subCol: pal.cool,
-                      }),
-                    )
-                    .child(
-                      div()
-                        .absolute()
-                        .bottom(0.5)
-                        .right(1.5)
-                        .font_family(monoFont())
-                        .text_size(5.5)
-                        .line_height(1)
-                        .text_color(withAlpha(t.accent, resolvedCostNum > 0 ? "bb" : "44"))
-                        .child("◢"),
-                    ),
-                  content: burnLens,
-                }),
-              ),
-          )
-          // Cell 2 · TTFT Health Matrix Cell (6 discrete micro-LED pips + bare <secs>s)
-          .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .h_full()
-              .border_l(1)
-              .border_color("#ffffff10")
-              .child(
-                wrapHoverLens({
-                  id: "deck-visor-lens-cache",
-                  anchor: "top_left",
-                  trigger: h_flex()
-                    .id("deck-ttft-matrix-cell")
-                    .w_full()
-                    .h_full()
-                    .px(isNarrow ? 3 : 4.5)
-                    .gap(isNarrow ? 2.5 : 3.5)
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover((h) => h.bg("#ffffff08"))
-                    .child(
-                      div()
-                        .w(isNarrow ? 20 : 25)
-                        .flex_none()
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .h_full()
+                  .child(
+                    wrapHoverLens({
+                      id: "deck-visor-lens-tx",
+                      anchor: "top_left",
+                      trigger: v_flex()
+                        .id("deck-wing-tx-rate")
+                        .w_full()
+                        .h(tier2H)
+                        .px(8)
+                        .py(6)
+                        .gap(4)
+                        .bg("#05070c")
+                        .border_1()
+                        .border_color("#ffffff12")
+                        .cursor_pointer()
+                        .hover((h) => h.bg("#0b0f17").border_color("#ffffff22"))
                         .child(
-                          renderDiscretePipBar({
-                            filled: ttftCells.litCount,
-                            total: ttftCells.count,
-                            activeCol: ttftCellColor,
-                            emptyCol: "#ffffff14",
-                            height: 7,
-                            gap: 1.5,
-                          }),
-                        ),
-                    )
-                    .child(
-                      div()
-                        .min_w(0)
-                        .font_family(monoFont())
-                        .text_size(isNarrow ? 8 : 8.5)
-                        .font_bold()
-                        .line_height(1)
-                        .text_color(ttftMs !== null ? ttftCellColor : "#5e6573")
-                        .truncate()
-                        .child(ttftBareText),
-                    ),
-                  content: buildCacheLens(),
-                }),
-              ),
-          )
-          // Cell 3 · Tool Firepower Cell (⚡ <calls> + crimson ✕<errors> ONLY if > 0)
-          .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .h_full()
-              .border_l(1)
-              .border_color("#ffffff10")
-              .child(
-                wrapHoverLens({
-                  id: "deck-visor-lens-tools",
-                  anchor: "top_left",
-                  trigger: h_flex()
-                    .id("deck-tool-firepower-cell")
-                    .w_full()
-                    .h_full()
-                    .px(isNarrow ? 2.5 : 4)
-                    .gap(isNarrow ? 2 : 3)
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover((h) => h.bg("#ffffff08"))
-                    .child(
-                      div()
-                        .flex_none()
-                        .font_family(monoFont())
-                        .text_size(8)
-                        .line_height(1)
-                        .text_color(
-                          activeToolsList.length > 0
-                            ? t.working
-                            : resolvedToolCalls > 0
-                              ? pal.cool
-                              : "#525965",
+                          h_flex()
+                            .w_full()
+                            .h(12)
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .gap(4)
+                            .child(
+                              div()
+                                .flex_none()
+                                .font_family(monoFont())
+                                .text_size(7)
+                                .font_bold()
+                                .line_height(1)
+                                .text_color("#6e7684")
+                                .child("TX RATE"),
+                            )
+                            .child(
+                              div()
+                                .min_w(0)
+                                .font_family(monoFont())
+                                .text_size(7.5)
+                                .font_bold()
+                                .line_height(1)
+                                .text_color(
+                                  speedLive
+                                    ? t.working
+                                    : txRateSeries.hasSignal
+                                      ? "#c4bfb5"
+                                      : "#5e6573",
+                                )
+                                .truncate()
+                                .child(oscBareRate),
+                            ),
                         )
-                        .child("⚡"),
-                    )
-                    .child(
-                      div()
-                        .min_w(0)
-                        .font_family(monoFont())
-                        .text_size(isNarrow ? 8 : 8.5)
-                        .font_bold()
-                        .line_height(1)
-                        .text_color(resolvedToolCalls > 0 ? pal.ink : "#5e6573")
-                        .truncate()
-                        .child(String(resolvedToolCalls)),
-                    )
-                    .when(resolvedToolErrors > 0, (el) =>
-                      el.child(
-                        div()
-                          .flex_none()
-                          .px(2.5)
-                          .py(0.5)
-                          .bg(withAlpha(alertCol, "2a"))
+                        .child(
+                          div()
+                            .flex_1()
+                            .min_h(0)
+                            .w_full()
+                            .overflow_hidden()
+                            .child(
+                              renderTxSpeedMountainChannel({
+                                heightPx: tier2WaveH,
+                                series: txRateSeries,
+                                isLive: speedLive,
+                                isWorking,
+                                isAlert: isAlertWave,
+                                canPaint,
+                                motion,
+                                t,
+                              }),
+                            ),
+                        ),
+                      content: buildThrptLens(),
+                    }),
+                  ),
+              )
+              // Right Sub-Chamber: PHASE Logic Analyzer → Phase Spectrum Lens
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .h_full()
+                  .child(
+                    (() => {
+                      const phaseHeaderTag =
+                        latestPhaseLabel === "STREAMING"
+                          ? "STREAM"
+                          : latestPhaseLabel === "THINKING"
+                            ? "THINK"
+                            : latestPhaseLabel === "COMPACTING"
+                              ? "COMPACT"
+                              : latestPhaseLabel === "IDLE"
+                                ? "STBY"
+                                : latestPhaseLabel;
+                      const phaseHeaderCol =
+                        latestPhaseLabel === "BLOCKED"
+                          ? alertCol
+                          : latestPhaseLabel === "STREAMING"
+                            ? t.working
+                            : latestPhaseLabel === "TOOL"
+                              ? pal.cool
+                              : latestPhaseLabel === "THINKING"
+                                ? t.accent
+                                : latestPhaseLabel === "COMPACTING"
+                                  ? t.warning || t.ansi3 || t.working
+                                  : "#5e6573";
+                      return wrapHoverLens({
+                        id: "deck-visor-lens-phase",
+                        anchor: "top_left",
+                        trigger: v_flex()
+                          .id("deck-wing-phase-logic")
+                          .w_full()
+                          .h(tier2H)
+                          .px(8)
+                          .py(6)
+                          .gap(4)
+                          .bg("#05070c")
                           .border_1()
-                          .border_color(withAlpha(alertCol, "77"))
-                          .font_family(monoFont())
-                          .text_size(7)
-                          .font_bold()
-                          .line_height(1)
-                          .text_color(alertCol)
-                          .child(`✕${resolvedToolErrors}`),
-                      ),
-                    ),
-                  content: toolLens,
-                }),
+                          .border_color("#ffffff12")
+                          .cursor_pointer()
+                          .hover((h) => h.bg("#0b0f17").border_color("#ffffff22"))
+                          .child(
+                            h_flex()
+                              .w_full()
+                              .h(12)
+                              .flex_none()
+                              .items_center()
+                              .justify_between()
+                              .gap(4)
+                              .child(
+                                div()
+                                  .flex_none()
+                                  .font_family(monoFont())
+                                  .text_size(7)
+                                  .font_bold()
+                                  .line_height(1)
+                                  .text_color("#6e7684")
+                                  .child("PHASE"),
+                              )
+                              .child(
+                                div()
+                                  .min_w(0)
+                                  .font_family(monoFont())
+                                  .text_size(7)
+                                  .font_bold()
+                                  .line_height(1)
+                                  .text_color(phaseHeaderCol)
+                                  .truncate()
+                                  .child(phaseHeaderTag),
+                              ),
+                          )
+                          .child(
+                            div()
+                              .flex_1()
+                              .min_h(0)
+                              .w_full()
+                              .overflow_hidden()
+                              .child(
+                                renderPhaseLogicAnalyzerChannel({
+                                  heightPx: tier2WaveH,
+                                  trace: phaseLogicTrace,
+                                  isWorking,
+                                  isAlert: isAlertWave,
+                                  canPaint,
+                                  motion,
+                                  t,
+                                  pal,
+                                }),
+                              ),
+                          ),
+                        content: phaseLens,
+                      });
+                    })(),
+                  ),
               ),
           )
-          // Cell 4 · Turn & Chronometer Cell (T<turns> + live vermilion elapsed ONLY when working)
+          // ═══ Integrated Phase Duty-Cycle Optical Ribbon (30 micro-segments) ═══
           .child(
-            div()
-              .flex_1()
-              .min_w(0)
-              .h_full()
-              .border_l(1)
-              .border_color("#ffffff10")
-              .child(
-                wrapHoverLens({
-                  id: "deck-visor-lens-turn",
-                  anchor: "top_left",
-                  trigger: h_flex()
-                    .id("deck-turn-chrono-cell")
+            (() => {
+              const safeSpectrum =
+                phaseSpectrum && typeof phaseSpectrum === "object" ? phaseSpectrum : null;
+              const segList =
+                safeSpectrum?.hasData && Array.isArray(safeSpectrum.segments)
+                  ? safeSpectrum.segments
+                  : [];
+              const segByKey = new Map();
+              for (const s of segList) {
+                if (s && s.key) segByKey.set(s.key, s);
+              }
+              const thinkSeg = segByKey.get("thinking") || { ms: 0, pct: 0, durLabel: "0ms" };
+              const toolSeg = segByKey.get("tool") || { ms: 0, pct: 0, durLabel: "0ms" };
+              const streamSeg = segByKey.get("streaming") || { ms: 0, pct: 0, durLabel: "0ms" };
+              const totalMs =
+                typeof safeSpectrum?.totalMs === "number" && safeSpectrum.totalMs > 0
+                  ? safeSpectrum.totalMs
+                  : thinkSeg.ms + toolSeg.ms + streamSeg.ms;
+              const hasDutyData = Boolean(safeSpectrum?.hasData && totalMs > 0);
+              const totalCells = 30;
+              const cellCols = new Array(totalCells).fill("#ffffff10");
+              if (hasDutyData) {
+                const defs = [
+                  { ms: thinkSeg.ms, col: t.accent },
+                  { ms: toolSeg.ms, col: pal.cool || t.ansi6 },
+                  { ms: streamSeg.ms, col: t.ansi3 || t.working },
+                ].filter((d) => d.ms > 0);
+                if (defs.length > 0) {
+                  const raw = defs.map((d) =>
+                    Math.max(1, Math.round((d.ms / totalMs) * totalCells)),
+                  );
+                  let sum = raw.reduce((a, b) => a + b, 0);
+                  while (sum > totalCells) {
+                    let maxIdx = 0;
+                    for (let i = 1; i < raw.length; i++) {
+                      if (raw[i] > raw[maxIdx]) maxIdx = i;
+                    }
+                    if (raw[maxIdx] <= 1) break;
+                    raw[maxIdx] -= 1;
+                    sum -= 1;
+                  }
+                  while (sum < totalCells) {
+                    let maxIdx = 0;
+                    for (let i = 1; i < defs.length; i++) {
+                      if (defs[i].ms > defs[maxIdx].ms) maxIdx = i;
+                    }
+                    raw[maxIdx] += 1;
+                    sum += 1;
+                  }
+                  let cursor = 0;
+                  for (let i = 0; i < defs.length; i++) {
+                    for (let j = 0; j < raw[i] && cursor < totalCells; j++) {
+                      cellCols[cursor++] = defs[i].col;
+                    }
+                  }
+                }
+              }
+
+              const fmtDutyPct = (ms) =>
+                totalMs > 0 ? `${Math.round((ms / totalMs) * 100)}%` : "0%";
+              const dutyLens = renderOpticalLensShell({
+                width: 264,
+                accentCol: isWorking ? t.working : pal.cool,
+                eyebrow: "TELEMETRY // DUTY CYCLE",
+                title: hasDutyData ? formatCompactDuration(totalMs) : "STANDBY",
+                badge: isWorking ? "LIVE" : "IDLE",
+                t,
+                pal,
+                body: [
+                  h_flex()
                     .w_full()
-                    .h_full()
-                    .px(isNarrow ? 2.5 : 4)
-                    .gap(isNarrow ? 2 : 3.5)
                     .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover((h) => h.bg("#ffffff08"))
+                    .justify_between()
+                    .text_size(9)
                     .child(
                       div()
-                        .flex_none()
-                        .font_family(monoFont())
-                        .text_size(isNarrow ? 8 : 8.5)
+                        .text_color(t.accent)
                         .font_bold()
-                        .line_height(1)
-                        .text_color(resolvedTurns !== null ? pal.ink : "#5e6573")
-                        .child(turnLabel),
+                        .child(`THINK ${fmtDutyPct(thinkSeg.ms)}`),
                     )
-                    .when(Boolean(isWorking && liveTurnElapsedText), (el) =>
-                      el.child(
-                        div()
-                          .min_w(0)
-                          .font_family(monoFont())
-                          .text_size(isNarrow ? 7.5 : 8)
-                          .font_bold()
-                          .line_height(1)
-                          .text_color(t.accent)
-                          .truncate()
-                          .child(liveTurnElapsedText),
+                    .child(div().text_color(pal.ink).child(formatDutyDuration(thinkSeg.ms))),
+                  h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .text_size(9)
+                    .child(
+                      div()
+                        .text_color(pal.cool || t.ansi6)
+                        .font_bold()
+                        .child(`TOOL ${fmtDutyPct(toolSeg.ms)}`),
+                    )
+                    .child(div().text_color(pal.ink).child(formatDutyDuration(toolSeg.ms))),
+                  h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .text_size(9)
+                    .child(
+                      div()
+                        .text_color(t.ansi3 || t.working)
+                        .font_bold()
+                        .child(`STREAM ${fmtDutyPct(streamSeg.ms)}`),
+                    )
+                    .child(div().text_color(pal.ink).child(formatDutyDuration(streamSeg.ms))),
+                ],
+              });
+
+              return div()
+                .w_full()
+                .mt(6)
+                .child(
+                  wrapHoverLens({
+                    id: "deck-duty-matrix-lens",
+                    anchor: "top_left",
+                    openDelay: 120,
+                    closeDelay: 200,
+                    trigger: h_flex()
+                      .id("deck-duty-cycle-matrix")
+                      .w_full()
+                      .h(8)
+                      .px(4)
+                      .items_center()
+                      .gap(1.5)
+                      .bg("#04060a")
+                      .border_1()
+                      .border_color("#ffffff12")
+                      .cursor_pointer()
+                      .hover((h) => h.border_color("#ffffff26"))
+                      .children(
+                        cellCols.map((col) => div().flex_1().h(4).bg(col)),
                       ),
-                    )
-                    .when(!isWorking && Boolean(freshness?.stale), (el) =>
-                      el.child(div().size(3.5).flex_none().rounded_full().bg(t.ansi3)),
-                    ),
-                  content: turnLens,
-                }),
+                    content: dutyLens,
+                  }),
+                );
+            })(),
+          )
+          // ═══ TIER 3 · Single-Row 4-Col Two-Line Tactical Strip (`h 44–46`) ═══
+          .child(
+            h_flex()
+              .w_full()
+              .h(tier3H)
+              .mt(8)
+              .bg("#06080d")
+              .border_1()
+              .border_color("#ffffff12")
+              // Cell 1 · COST
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .h_full()
+                  .child(
+                    wrapHoverLens({
+                      id: "deck-visor-lens-burn",
+                      anchor: "top_left",
+                      trigger: v_flex()
+                        .id("deck-burn-ledger")
+                        .relative()
+                        .w_full()
+                        .h_full()
+                        .py(5)
+                        .px(isNarrow ? 3 : 4)
+                        .gap(4)
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover((h) => h.bg("#ffffff08"))
+                        .on_mouse_down("left", (_e, cx) => {
+                          if (cx && typeof cx.stop_propagation === "function")
+                            cx.stop_propagation();
+                        })
+                        .on_click(() => {
+                          if (openLedgerFn) openLedgerFn();
+                        })
+                        .child(
+                          div()
+                            .font_family(monoFont())
+                            .text_size(7.5)
+                            .font_bold()
+                            .line_height(1)
+                            .text_color("#6e7684")
+                            .child("COST"),
+                        )
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .gap(isNarrow ? 2.5 : 3.5)
+                            .items_center()
+                            .justify_center()
+                            .child(
+                              div()
+                                .min_w(0)
+                                .font_family(monoFont())
+                                .text_size(isNarrow ? 9 : 10)
+                                .font_bold()
+                                .line_height(1)
+                                .text_color(resolvedCostNum > 0 ? pal.ink : "#68707d")
+                                .truncate()
+                                .child(costShortDisplay),
+                            )
+                            .child(
+                              renderMiniCostHistogram({
+                                hasSubCostBar,
+                                mainCostPct,
+                                subCostPct,
+                                totalCostNum: resolvedCostNum,
+                                mainCol: t.accent,
+                                subCol: pal.cool,
+                              }),
+                            ),
+                        )
+                        .child(
+                          div()
+                            .absolute()
+                            .bottom(1)
+                            .right(2)
+                            .font_family(monoFont())
+                            .text_size(5.5)
+                            .line_height(1)
+                            .text_color(withAlpha(t.accent, resolvedCostNum > 0 ? "bb" : "44"))
+                            .child("◢"),
+                        ),
+                      content: burnLens,
+                    }),
+                  ),
+              )
+              // Cell 2 · TTFT
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .h_full()
+                  .border_l(1)
+                  .border_color("#ffffff10")
+                  .child(
+                    wrapHoverLens({
+                      id: "deck-visor-lens-cache",
+                      anchor: "top_left",
+                      trigger: v_flex()
+                        .id("deck-ttft-matrix-cell")
+                        .w_full()
+                        .h_full()
+                        .py(5)
+                        .px(isNarrow ? 3 : 4)
+                        .gap(4)
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover((h) => h.bg("#ffffff08"))
+                        .child(
+                          div()
+                            .font_family(monoFont())
+                            .text_size(7.5)
+                            .font_bold()
+                            .line_height(1)
+                            .text_color("#6e7684")
+                            .child("TTFT"),
+                        )
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .gap(isNarrow ? 2.5 : 3.5)
+                            .items_center()
+                            .justify_center()
+                            .child(
+                              div()
+                                .w(isNarrow ? 16 : 20)
+                                .flex_none()
+                                .child(
+                                  renderDiscretePipBar({
+                                    filled: ttftCells.litCount,
+                                    total: ttftCells.count,
+                                    activeCol: ttftCellColor,
+                                    emptyCol: "#ffffff14",
+                                    height: 6,
+                                    gap: 1.5,
+                                  }),
+                                ),
+                            )
+                            .child(
+                              div()
+                                .min_w(0)
+                                .font_family(monoFont())
+                                .text_size(isNarrow ? 9 : 10)
+                                .font_bold()
+                                .line_height(1)
+                                .text_color(ttftMs !== null ? ttftCellColor : "#5e6573")
+                                .truncate()
+                                .child(ttftBareText),
+                            ),
+                        ),
+                      content: buildCacheLens(),
+                    }),
+                  ),
+              )
+              // Cell 3 · TOOLS
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .h_full()
+                  .border_l(1)
+                  .border_color("#ffffff10")
+                  .child(
+                    wrapHoverLens({
+                      id: "deck-visor-lens-tools",
+                      anchor: "top_left",
+                      trigger: v_flex()
+                        .id("deck-tool-firepower-cell")
+                        .w_full()
+                        .h_full()
+                        .py(5)
+                        .px(isNarrow ? 3 : 4)
+                        .gap(4)
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover((h) => h.bg("#ffffff08"))
+                        .child(
+                          div()
+                            .font_family(monoFont())
+                            .text_size(7.5)
+                            .font_bold()
+                            .line_height(1)
+                            .text_color("#6e7684")
+                            .child("TOOLS"),
+                        )
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .gap(isNarrow ? 2.5 : 3.5)
+                            .items_center()
+                            .justify_center()
+                            .child(
+                              div()
+                                .flex_none()
+                                .font_family(monoFont())
+                                .text_size(isNarrow ? 8.5 : 9)
+                                .line_height(1)
+                                .text_color(
+                                  activeToolsList.length > 0
+                                    ? t.working
+                                    : resolvedToolCalls > 0
+                                      ? pal.cool
+                                      : "#525965",
+                                )
+                                .child("⚡"),
+                            )
+                            .child(
+                              div()
+                                .min_w(0)
+                                .font_family(monoFont())
+                                .text_size(isNarrow ? 9 : 10)
+                                .font_bold()
+                                .line_height(1)
+                                .text_color(resolvedToolCalls > 0 ? pal.ink : "#5e6573")
+                                .truncate()
+                                .child(String(resolvedToolCalls)),
+                            )
+                            .when(resolvedToolErrors > 0, (el) =>
+                              el.child(
+                                div()
+                                  .flex_none()
+                                  .px(2.5)
+                                  .py(0.5)
+                                  .bg(withAlpha(alertCol, "2a"))
+                                  .border_1()
+                                  .border_color(withAlpha(alertCol, "77"))
+                                  .font_family(monoFont())
+                                  .text_size(7)
+                                  .font_bold()
+                                  .line_height(1)
+                                  .text_color(alertCol)
+                                  .child(`✕${resolvedToolErrors}`),
+                              ),
+                            ),
+                        ),
+                      content: toolLens,
+                    }),
+                  ),
+              )
+              // Cell 4 · TURN
+              .child(
+                div()
+                  .flex_1()
+                  .min_w(0)
+                  .h_full()
+                  .border_l(1)
+                  .border_color("#ffffff10")
+                  .child(
+                    wrapHoverLens({
+                      id: "deck-visor-lens-turn",
+                      anchor: "top_left",
+                      trigger: v_flex()
+                        .id("deck-turn-chrono-cell")
+                        .w_full()
+                        .h_full()
+                        .py(5)
+                        .px(isNarrow ? 3 : 4)
+                        .gap(4)
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover((h) => h.bg("#ffffff08"))
+                        .child(
+                          div()
+                            .font_family(monoFont())
+                            .text_size(7.5)
+                            .font_bold()
+                            .line_height(1)
+                            .text_color("#6e7684")
+                            .child("TURN"),
+                        )
+                        .child(
+                          h_flex()
+                            .w_full()
+                            .gap(isNarrow ? 2.5 : 3.5)
+                            .items_center()
+                            .justify_center()
+                            .child(
+                              div()
+                                .flex_none()
+                                .font_family(monoFont())
+                                .text_size(isNarrow ? 9 : 10)
+                                .font_bold()
+                                .line_height(1)
+                                .text_color(resolvedTurns !== null ? pal.ink : "#5e6573")
+                                .child(turnLabel),
+                            )
+                            .when(Boolean(isWorking && liveTurnElapsedText), (el) =>
+                              el.child(
+                                div()
+                                  .min_w(0)
+                                  .font_family(monoFont())
+                                  .text_size(isNarrow ? 7.5 : 8)
+                                  .font_bold()
+                                  .line_height(1)
+                                  .text_color(t.accent)
+                                  .truncate()
+                                  .child(liveTurnElapsedText),
+                              ),
+                            )
+                            .when(!isWorking && Boolean(freshness?.stale), (el) =>
+                              el.child(div().size(3.5).flex_none().rounded_full().bg(t.ansi3)),
+                            ),
+                        ),
+                      content: turnLens,
+                    }),
+                  ),
               ),
           ),
       )
