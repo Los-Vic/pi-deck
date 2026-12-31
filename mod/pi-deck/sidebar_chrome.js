@@ -9,6 +9,7 @@ import {
   machines,
   openOverlay,
   run,
+  setShared,
   shared,
   spaces,
   updates,
@@ -30,7 +31,14 @@ import {
   renderLensActionButton,
   wrapLazyHoverLens,
 } from "./lens_primitives.js";
-import { motionPolicy, standbyBreathSpec } from "./deck_model.js";
+import {
+  motionPolicy,
+  nextMotionMode,
+  nextSoundMode,
+  resolveMotionMode,
+  resolveSoundMode,
+  standbyBreathSpec,
+} from "./deck_model.js";
 
 const _chromeHoverState = { activeId: null };
 
@@ -76,10 +84,10 @@ function systemStatusInfo(t) {
     app?.ready || (app?.available && !(mode === "auto" && app?.downloading)),
   );
   const dotCol = anyBlocked
-    ? t.blocked || "#d6a363"
+    ? "#c95956"
     : anyWorking
-      ? t.working || t.accent || "#e35d3c"
-      : t.ansi2 || "#7fa882";
+      ? t.working || "#e08b58"
+      : "#84aca0";
 
   const machineRows = [
     {
@@ -111,6 +119,36 @@ function systemStatusInfo(t) {
     dotCol,
     machineRows,
   };
+}
+
+function buildMotionSoundRow(t, pal, idPrefix = "deck-sys-lens") {
+  return h_flex()
+    .w_full()
+    .gap(4)
+    .child(
+      renderLensActionButton({
+        id: `${idPrefix}-motion`,
+        label: "MOTION · " + resolveMotionMode(shared("pi-deck.motion")).toUpperCase(),
+        t,
+        pal,
+        onClick: (_e, cx) => {
+          setShared("pi-deck.motion", nextMotionMode(shared("pi-deck.motion")));
+          cx?.notify?.();
+        },
+      }),
+    )
+    .child(
+      renderLensActionButton({
+        id: `${idPrefix}-sound`,
+        label: "SOUND · " + resolveSoundMode(shared("pi-deck.sound")).toUpperCase(),
+        t,
+        pal,
+        onClick: (_e, cx) => {
+          setShared("pi-deck.sound", nextSoundMode(shared("pi-deck.sound")));
+          cx?.notify?.();
+        },
+      }),
+    );
 }
 
 function buildSystemLens(t, pal, info, titleText) {
@@ -154,7 +192,7 @@ function buildSystemLens(t, pal, info, titleText) {
                       .size(4.5)
                       .flex_none()
                       .rounded_full()
-                      .bg(m.connected ? t.ansi2 || "#7fa882" : t.dim),
+                      .bg(m.connected ? "#84aca0" : t.dim),
                   )
                   .child(
                     div()
@@ -190,6 +228,7 @@ function buildSystemLens(t, pal, info, titleText) {
             .text_color(t.accent)
             .child("UPDATE READY · OPEN SETTINGS")
         : null,
+      buildMotionSoundRow(t, pal, "deck-sys-lens"),
     ],
     footer: [
       renderLensActionButton({
@@ -247,7 +286,7 @@ function buildMachinesLens(t, pal, info) {
                       .size(4.5)
                       .flex_none()
                       .rounded_full()
-                      .bg(m.connected ? t.ansi2 || "#7fa882" : t.dim),
+                      .bg(m.connected ? "#84aca0" : t.dim),
                   )
                   .child(
                     div()
@@ -418,9 +457,9 @@ export function renderSidebarTop(t, narrow, mac, width) {
     .size_full()
     .min_h(26)
     .overflow_hidden()
-    .bg(MONOLITH_SURFACE.baseBg)
+    .bg("#040406")
     .border_b(1)
-    .border_color("#ffffff0e");
+    .border_color("#181a22");
 
   if (narrow) {
     return hasLights && window()?.titlebar === "none"
@@ -452,16 +491,15 @@ export function renderSidebarTop(t, narrow, mac, width) {
         const hasWorkingAgent =
           Array.isArray(agentList) &&
           agentList.some((a) => a?.status === "working" || a?.status === "running");
-        const dotCol = hasWorkingAgent
-          ? t.working || t.accent || "#e35d3c"
-          : withAlpha(t.accent || "#e35d3c", "55");
+        const barCol = hasWorkingAgent ? (t.working || "#e08b58") : (t.accent || "#e35d3c");
+        const mp = motionPolicy(shared("pi-deck.motion"));
         return div()
-          .size(4.5)
+          .w(2)
+          .h(10)
           .flex_none()
-          .rounded_full()
-          .bg(dotCol)
-          .when(hasWorkingAgent, (dot) =>
-            dot.loop("opacity", {
+          .bg(barCol)
+          .when(hasWorkingAgent && mp.ambient, (bar) =>
+            bar.loop("opacity", {
               from: 0.35,
               to: 1.0,
               period: 1100,
@@ -470,14 +508,6 @@ export function renderSidebarTop(t, narrow, mac, width) {
           );
       })(),
       div()
-        .flex_none()
-        .font_family(monoFont())
-        .text_size(9.5)
-        .font_bold()
-        .line_height(1)
-        .text_color(t.accent)
-        .child("◢"),
-      div()
         .min_w(0)
         .max_w(122)
         .truncate()
@@ -485,10 +515,14 @@ export function renderSidebarTop(t, narrow, mac, width) {
         .text_size(9.5)
         .font_bold()
         .line_height(1)
-        .text_color(pal.ink)
+        .text_color("#eae7e0")
         .child(titleText),
     ],
-  });
+  })
+    .bg("#040406")
+    .border_1()
+    .border_color("#1f2129")
+    .hover((h) => h.bg("#040406").border_color("#cbd5e1b0"));
 
   const brandWithLens = wrapLazyHoverLens({
     owner: _chromeHoverState,
@@ -561,13 +595,26 @@ export function renderSidebarFooter(t, narrow) {
     closeDelay: 200,
     trigger: settingsTrigger,
     buildContent: () =>
-      buildCompactActionLens(t, pal, {
-        id: "deck-settings-lens-open",
+      renderOpticalLensShell({
+        width: 248,
+        accentCol: t.accent,
         eyebrow: info.hasUpdate ? "SYSTEM // UPDATE" : "SYSTEM // PREFS",
         title: info.hasUpdate ? "Update ready · Settings" : "Deck & Herdr settings",
         badge: info.hasUpdate ? "NEW" : null,
-        actionLabel: "OPEN",
-        onAction: () => run("app.settings"),
+        t,
+        pal,
+        body: [buildMotionSoundRow(t, pal, "deck-settings-lens")],
+        footer: [
+          renderLensActionButton({
+            id: "deck-settings-lens-open",
+            label: "OPEN",
+            primary: true,
+            accentCol: t.accent,
+            t,
+            pal,
+            onClick: () => run("app.settings"),
+          }),
+        ],
       }),
   });
 
@@ -577,9 +624,9 @@ export function renderSidebarFooter(t, narrow) {
     .size_full()
     .min_h(20)
     .overflow_hidden()
-    .bg(MONOLITH_SURFACE.glassBg)
+    .bg("#040406")
     .border_t(1)
-    .border_color("#ffffff0c");
+    .border_color("#181a22");
 
   if (narrow) {
     const railHost = renderKeycap({
@@ -624,10 +671,10 @@ export function renderSidebarFooter(t, narrow) {
     onClick: openMachinesPopup,
     children: [
       div()
-        .size(4)
+        .w(2)
+        .h(8)
         .flex_none()
-        .rounded_full()
-        .bg(t.ansi2 || "#7fa882"),
+        .bg("#84aca0"),
       div()
         .min_w(0)
         .max_w(160)
@@ -639,7 +686,11 @@ export function renderSidebarFooter(t, narrow) {
         .text_color(isMulti || info.activeMachine ? pal.ink : t.muted)
         .child(hostLabel),
     ],
-  });
+  })
+    .bg("#040406")
+    .border_1()
+    .border_color("#1f2129")
+    .hover((h) => h.bg("#040406").border_color("#cbd5e1b0"));
 
   return shell
     .px(6)

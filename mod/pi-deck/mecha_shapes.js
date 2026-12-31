@@ -1,5 +1,5 @@
 import { div, PathBuilder, Background } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import {
   MONOLITH_SURFACE,
   withAlpha,
@@ -30,7 +30,7 @@ function paintPath(path, bg) {
 }
 
 function resolveLinearGrad(angle, fillFrom, fillTo) {
-  if (fillTo && Background?.linear_gradient) {
+  if (fillTo && fillTo !== fillFrom && Background?.linear_gradient) {
     return getCachedLinearGradient(angle, fillFrom, fillTo, "oklab");
   }
   return fillFrom;
@@ -65,9 +65,9 @@ function buildClosedPolyStroke(verts, width) {
 export function renderSectorCartridgeShell({
   cutX = 11,
   cutY = 30,
-  fillFrom = "#11151d",
-  fillTo = "#0a0d13",
-  borderCol = "#ffffff1c",
+  fillFrom = "#040406",
+  fillTo = "#040406",
+  borderCol = "#1f2129",
   spineCol = "#e35d3c",
   active = false,
   busBreath = null,
@@ -187,8 +187,8 @@ export function renderSectorCartridgeShell({
  */
 export function renderSlantedPodShell({
   skewPct = 7,
-  fillFrom = "#12161f",
-  fillTo = "#090c12",
+  fillFrom = "#0a0a0e",
+  fillTo = "#060608",
   borderCol = "#ffffff1a",
   accentCol = null,
   engaged = false,
@@ -274,8 +274,8 @@ export function renderSlantedPodShell({
 export function renderOrdnancePodShell({
   cutX = 12,
   cutY = 22,
-  fillFrom = "#141822",
-  fillTo = "#0a0d13",
+  fillFrom = "#0a0a0e",
+  fillTo = "#060608",
   borderCol = "#ffffff1c",
   accentCol = "#e35d3c",
   active = false,
@@ -933,7 +933,7 @@ export function computeDiffTreemapRects(files, opts = {}) {
  */
 export function renderSkillChipShell({
   status = "full",
-  accentCol = "#5fb399",
+  accentCol = "#84aca0",
   canPaint = true,
 } = {}) {
   const mode =
@@ -944,17 +944,9 @@ export function renderSkillChipShell({
         : "full";
   const isFull = mode === "full";
   const isPartial = mode === "partial";
-  const amberCol = "#e5a93c";
-  const fillFrom = isFull
-    ? "#0d131c"
-    : isPartial
-      ? "#15120c"
-      : "#0a0c11";
-  const fillTo = isFull
-    ? "#080c12"
-    : isPartial
-      ? "#0c0a07"
-      : "#07090d";
+  const amberCol = "#9499a3";
+  const fillFrom = "#040406";
+  const fillTo = "#040406";
   const borderCol = isFull
     ? withAlpha(accentCol, "78")
     : isPartial
@@ -1014,5 +1006,170 @@ export function renderSkillChipShell({
     .when(Boolean(notchCol), (el) =>
       el.child(div().absolute().top(2).right(4).w(2).h(2).bg(notchCol)),
     );
+}
+
+/**
+ * 10. BLACK-PANEL // RIM & BLADE 65°-Slanted Parallelogram Black Pylon Blade for Harness roles (SCT / IMP / REV).
+ */
+export function renderOrdnanceSwitchKey({
+  id,
+  code,
+  liveCount = 0,
+  blockedCount = 0,
+  settledCount = 0,
+  accentCol = "#e35d3c",
+  blockedCol = "#c95956",
+  hovered = false,
+  height = 36,
+  mp = null,
+  onClick,
+  onMouseDown,
+  onHover,
+} = {}) {
+  const live = Math.max(0, Number(liveCount) || 0);
+  const blocked = Math.max(0, Number(blockedCount) || 0);
+  const settled = Math.max(0, Number(settledCount) || 0);
+  const isBlocked = blocked > 0;
+  const hasLive = live > 0 || isBlocked;
+  const lampCol = isBlocked ? blockedCol : accentCol;
+  const canPaint = Boolean(globalThis.window?.paint_path);
+
+  const verts = [
+    pt(11, 2),
+    pt(99.5, 2),
+    pt(89, 98),
+    pt(0.5, 98),
+  ];
+  const polyFill = canPaint ? buildPolygonFill(verts) : null;
+  const polyStroke = canPaint ? buildClosedPolyStroke(verts, 1.0) : null;
+  const leadingPts = [pt(11, 2), pt(0.5, 98), pt(42, 98)];
+  const leadingBlade = canPaint ? buildStrokePath(leadingPts, hasLive ? 2.2 : 1.5, false) : null;
+  const leadingCore = canPaint && hasLive ? buildStrokePath(leadingPts, 1.0, false) : null;
+  const bladePulse =
+    hasLive && mp?.ambient
+      ? { from: 0.45, to: 1.0, period: isBlocked ? 720 : 1200, easing: "ease-in-out" }
+      : null;
+
+  const baseBg = "#040406";
+  const contourCol = hasLive
+    ? withAlpha(lampCol, hovered ? "e0" : "98")
+    : hovered
+      ? "#cbd5e1b0"
+      : "#1f2129";
+  const idleEdgeCol = hovered ? "#686e7c" : "#282b34";
+
+  let rightBadge;
+  if (isBlocked) {
+    rightBadge = div()
+      .flex_none()
+      .font_family(monoFont())
+      .text_size(9)
+      .font_bold()
+      .line_height(1)
+      .text_color(lampCol)
+      .child(`!${blocked}`);
+  } else if (live > 0) {
+    rightBadge = div()
+      .flex_none()
+      .font_family(monoFont())
+      .text_size(9)
+      .font_bold()
+      .line_height(1)
+      .text_color(lampCol)
+      .child(`${live}`);
+  } else if (settled > 0) {
+    rightBadge = div()
+      .flex_none()
+      .font_family(monoFont())
+      .text_size(8.5)
+      .font_bold()
+      .line_height(1)
+      .text_color("#5c606b")
+      .child(String(settled));
+  } else {
+    rightBadge = div()
+      .flex_none()
+      .font_family(monoFont())
+      .text_size(8.5)
+      .line_height(1)
+      .text_color("#2e2d2a")
+      .child("—");
+  }
+
+  let el = div()
+    .relative()
+    .w_full()
+    .h(height)
+    .overflow_hidden()
+    .cursor_pointer()
+    .bg(canPaint ? "#00000000" : baseBg)
+    .when(!canPaint, (d) =>
+      d
+        .border_1()
+        .border_color(contourCol)
+        .child(
+          div()
+            .absolute()
+            .top(0)
+            .bottom(0)
+            .left(0)
+            .w(hasLive ? 2.2 : 1.5)
+            .bg(hasLive ? lampCol : idleEdgeCol),
+        )
+        .when(hasLive, (x) =>
+          x.child(div().absolute().top(0).bottom(0).left(0).w(1).bg("#ffffff99")),
+        ),
+    )
+    .when(canPaint && Boolean(polyFill), (d) =>
+      d.child(paintPath(polyFill, baseBg)),
+    )
+    .when(canPaint && Boolean(polyStroke), (d) =>
+      d.child(paintPath(polyStroke, contourCol)),
+    )
+    .when(canPaint && Boolean(leadingBlade), (d) =>
+      d.child(
+        paintPath(leadingBlade, hasLive ? lampCol : idleEdgeCol).when(
+          Boolean(bladePulse),
+          (w) => w.loop("opacity", bladePulse),
+        ),
+      ),
+    )
+    .when(canPaint && Boolean(leadingCore), (d) =>
+      d.child(paintPath(leadingCore, "#ffffff99")),
+    )
+    .child(
+      h_flex()
+        .relative()
+        .size_full()
+        .px(12)
+        .items_center()
+        .justify_between()
+        .gap(4)
+        .child(
+          div()
+            .flex_none()
+            .font_family(monoFont())
+            .text_size(9.5)
+            .font_bold()
+            .line_height(1)
+            .text_color(hasLive || hovered ? "#f4f1ea" : "#8e939d")
+            .child(String(code ?? "")),
+        )
+        .child(rightBadge),
+    );
+
+  if (id !== undefined && id !== null && id !== "") {
+    el = el.id(id);
+  }
+  if (typeof onMouseDown === "function") {
+    el = el.on_mouse_down("left", onMouseDown);
+  }
+  if (typeof onClick === "function") {
+    el = el.on_click(onClick);
+  }
+  if (typeof onHover === "function") {
+    el = el.on_hover(onHover);
+  }
+  return el;
 }
 

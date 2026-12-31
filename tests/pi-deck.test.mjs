@@ -3160,15 +3160,19 @@ test("renderCrispText prevents shadow layer wrapping with right(-1) and whitespa
       export const image = () => mk("image");
       export const svg = () => mk("svg");
       export const PathBuilder = { fill: () => mk("path"), stroke: () => mk("path") };
-      export const Background = {};`,
+      export const Background = {
+        linear_gradient: (...args) => ({ type: "linear_gradient", args }),
+        pattern_slash: (...args) => ({ type: "pattern_slash", args }),
+        checkerboard: (...args) => ({ type: "checkerboard", args }),
+      };`,
     );
   const gpuiBaseStub =
     "data:text/javascript," +
-    encodeURIComponent("export const h_flex = () => ({});");
+    encodeURIComponent("export const h_flex = () => ({}); export const v_flex = () => ({});");
   const herdrStub =
     "data:text/javascript," +
     encodeURIComponent(
-      "export const layout = {}; export const layoutOptions = {}; export const run = () => {}; export const setShared = () => {}; export const settings = {}; export const shared = () => null; export const window = {};",
+      "export const layout = {}; export const layoutOptions = {}; export const run = () => {}; export const setShared = () => {}; export const settings = () => ({ font_family: 'Mono' }); export const shared = () => null; export const window = () => ({});",
     );
 
   const hooks = registerHooks({
@@ -3245,11 +3249,11 @@ test("renderBayArmorFrame renders distinct harness/neural/workspace armor layers
     );
   const gpuiBaseStub =
     "data:text/javascript," +
-    encodeURIComponent("export const h_flex = () => ({});");
+    encodeURIComponent("export const h_flex = () => ({}); export const v_flex = () => ({});");
   const herdrStub =
     "data:text/javascript," +
     encodeURIComponent(
-      "export const layout = {}; export const layoutOptions = {}; export const run = () => {}; export const setShared = () => {}; export const settings = {}; export const shared = () => null; export const window = {};",
+      "export const layout = {}; export const layoutOptions = {}; export const run = () => {}; export const setShared = () => {}; export const settings = () => ({ font_family: 'Mono' }); export const shared = () => null; export const window = () => ({});",
     );
 
   const hooks = registerHooks({
@@ -3284,7 +3288,7 @@ test("renderBayArmorFrame renders distinct harness/neural/workspace armor layers
       assert.equal(fb.children.length, 0, `${variant} fallback must not emit painted children`);
     }
 
-    // Painted mode
+    // Painted mode (purified MK-IV matte anodized plate)
     const mkPainter = () => {
       const painted = [];
       const paint_path = (path, paint) => {
@@ -3317,25 +3321,422 @@ test("renderBayArmorFrame renders distinct harness/neural/workspace armor layers
         leftRailPulse: variant === "harness",
         active: true,
       });
-      assert.ok(painted.length >= 12, `${variant} should emit full multi-layer stack`);
+      assert.ok(painted.length >= 6, `${variant} should emit clean matte armor stack`);
       const bgKeys = painted
         .filter((e) => e.paint && typeof e.paint === "object")
         .map((e) => JSON.stringify(e.paint));
       assert.ok(bgKeys.some((k) => k.includes("linear_gradient")), `${variant} must use linear_gradient base`);
-      assert.ok(bgKeys.some((k) => k.includes("checkerboard")), `${variant} must use checkerboard texture`);
-      assert.ok(bgKeys.some((k) => k.includes("pattern_slash")), `${variant} must use pattern_slash texture`);
+      assert.ok(!bgKeys.some((k) => k.includes("checkerboard")), `${variant} must not emit noisy checkerboard texture`);
+      assert.ok(!bgKeys.some((k) => k.includes("pattern_slash")), `${variant} must not emit noisy pattern_slash texture`);
       const fasteners = frame.children.filter((c) => c?.kind === "div");
-      assert.equal(
-        fasteners.length,
-        variant === "workspace" ? 4 : 2,
-        `${variant} expected CNC corner micro-fastener count`,
-      );
-      sigs[variant] = JSON.stringify({ bgKeys, pathCount: painted.length, fasteners: fasteners.length });
+      assert.equal(fasteners.length, 0, `${variant} must not emit corner micro-fastener rivet dots`);
+      const pathSig = painted.map((e) => JSON.stringify(e.path?.calls ?? []));
+      sigs[variant] = JSON.stringify({ bgKeys, pathCount: painted.length, pathSig });
     }
 
-    assert.notEqual(sigs.harness, sigs.neural, "harness and neural must have distinct layer stacks");
-    assert.notEqual(sigs.harness, sigs.workspace, "harness and workspace must have distinct layer stacks");
-    assert.notEqual(sigs.neural, sigs.workspace, "neural and workspace must have distinct layer stacks");
+    assert.notEqual(sigs.harness, sigs.neural, "harness and neural must have distinct seam geometries");
+    assert.notEqual(sigs.harness, sigs.workspace, "harness and workspace must have distinct seam geometries");
+    assert.notEqual(sigs.neural, sigs.workspace, "neural and workspace must have distinct seam geometries");
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
+test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock keys, guarded halt, ordnance switch", async () => {
+  const { registerHooks } = await import("node:module");
+  const gpuiKitStub =
+    "data:text/javascript," +
+    encodeURIComponent(
+      `const mk = (kind) => {
+        const node = {
+          kind,
+          calls: [],
+          kids: [],
+          when(cond, fn) { if (cond) fn(proxy); return proxy; },
+          hover(fn) { fn(mk("hover")); return proxy; },
+          child(c) { node.kids.push(c); return proxy; },
+          children(arr) { if (Array.isArray(arr)) node.kids.push(...arr); return proxy; },
+          build() { return { kind, calls: [...node.calls] }; },
+        };
+        const proxy = new Proxy(node, {
+          get(t, prop) {
+            if (prop in t) return t[prop];
+            return (...args) => { t.calls.push([String(prop), ...args]); return proxy; };
+          },
+        });
+        return proxy;
+      };
+      export const div = () => mk("div");
+      export const image = () => mk("image");
+      export const svg = () => mk("svg");
+      export const PathBuilder = { fill: () => mk("fill"), stroke: () => mk("stroke") };
+      export const Background = {
+        linear_gradient: (...args) => ({ type: "linear_gradient", args }),
+        pattern_slash: (...args) => ({ type: "pattern_slash", args }),
+        checkerboard: (...args) => ({ type: "checkerboard", args }),
+      };`,
+    );
+  const gpuiBaseStub =
+    "data:text/javascript," +
+    encodeURIComponent(
+      `const mk = (kind) => {
+        const node = {
+          kind,
+          calls: [],
+          kids: [],
+          when(cond, fn) { if (cond) fn(proxy); return proxy; },
+          hover(fn) { fn(mk("hover")); return proxy; },
+          child(c) { node.kids.push(c); return proxy; },
+          children(arr) { if (Array.isArray(arr)) node.kids.push(...arr); return proxy; },
+        };
+        const proxy = new Proxy(node, {
+          get(t, prop) {
+            if (prop in t) return t[prop];
+            return (...args) => { t.calls.push([String(prop), ...args]); return proxy; };
+          },
+        });
+        return proxy;
+      };
+      export const h_flex = () => mk("h_flex");
+      export const v_flex = () => mk("v_flex");
+      export const HoverCard = {};
+      export const Popover = {};`,
+    );
+  const herdrStub =
+    "data:text/javascript," +
+    encodeURIComponent(
+      "export const layout = {}; export const layoutOptions = {}; export const run = () => {}; export const setShared = () => {}; export const settings = () => ({ font_family: 'Mono' }); export const shared = () => null; export const window = () => ({});",
+    );
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "gpui-kit") return { url: gpuiKitStub, shortCircuit: true };
+      if (specifier === "gpui-base") return { url: gpuiBaseStub, shortCircuit: true };
+      if (specifier === "herdr") return { url: herdrStub, shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
+
+  const prevWindow = globalThis.window;
+  let chromeMod;
+  let lensMod;
+  let shapesMod;
+  try {
+    chromeMod = await import(new URL("../mod/pi-deck/chrome_primitives.js?mk4-test", import.meta.url).href);
+    lensMod = await import(new URL("../mod/pi-deck/lens_primitives.js?mk4-test", import.meta.url).href);
+    shapesMod = await import(new URL("../mod/pi-deck/mecha_shapes.js?mk4-test", import.meta.url).href);
+  } finally {
+    hooks.deregister();
+  }
+
+  const hasCall = (node, name, ...args) =>
+    node?.calls?.some(([n, ...a]) => n === name && a.length === args.length && a.every((v, i) => v === args[i]));
+
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== "object") return out;
+    if (pred(node)) out.push(node);
+    if (Array.isArray(node.kids)) {
+      for (const c of node.kids) findAll(c, pred, out);
+    }
+    return out;
+  };
+
+  const hasText = (root, text) =>
+    findAll(root, (n) => Array.isArray(n.kids) && n.kids.includes(text)).length > 0;
+
+  try {
+    const painted = [];
+    globalThis.window = {
+      paint_path: (path, paint) => {
+        painted.push({ path, paint });
+        const n = { kind: "painted", calls: [], kids: [], when(cond, fn) { if (cond) fn(p); return p; } };
+        const p = new Proxy(n, {
+          get(t, prop) {
+            if (prop in t) return t[prop];
+            return (...args) => { t.calls.push([String(prop), ...args]); return p; };
+          },
+        });
+        return p;
+      },
+    };
+
+    // MONOLITH_SURFACE BLACK-PANEL // RIM & BLADE pure obsidian tokens
+    assert.equal(chromeMod.MONOLITH_SURFACE.glassBg, "#040406");
+    assert.equal(chromeMod.MONOLITH_SURFACE.baseBg, "#040406");
+    assert.equal(chromeMod.MONOLITH_SURFACE.keycapBg, "#040406");
+    assert.equal(chromeMod.MONOLITH_SURFACE.keycapBgHover, "#040406");
+    assert.equal(chromeMod.MONOLITH_SURFACE.keycapTopEdge, "#ffffff1e");
+    assert.equal(chromeMod.MONOLITH_SURFACE.keycapTopEdgeHover, "#cbd5e1b0");
+    assert.equal(chromeMod.MONOLITH_SURFACE.keycapBorder, "#1e2028");
+    assert.equal(chromeMod.MONOLITH_SURFACE.chassisBg, "#040406");
+    assert.equal(chromeMod.MONOLITH_SURFACE.bulkheadBg, "#040406");
+    assert.equal(chromeMod.MONOLITH_SURFACE.blankingBg, "#040406");
+    assert.equal(chromeMod.MONOLITH_SURFACE.seamShadow, "#010102");
+    assert.equal(chromeMod.MONOLITH_SURFACE.deadFrontBg, "#040406");
+    assert.equal(chromeMod.MONOLITH_SURFACE.deadFrontBorder, "#1a1c23");
+    assert.equal(chromeMod.MONOLITH_SURFACE.switchWellBg, "#040406");
+    assert.equal(chromeMod.MONOLITH_SURFACE.switchCapBg, "#040406");
+    assert.equal(chromeMod.MONOLITH_SURFACE.switchCapHover, "#040406");
+
+    // renderBulkheadSection
+    const sec = chromeMod.renderBulkheadSection({
+      id: "sec-1",
+      topSeam: true,
+      bottomSeam: true,
+      leftRailCol: "#e35d3c",
+      active: true,
+      child: { kind: "marker" },
+    });
+    assert.ok(hasCall(sec, "id", "sec-1"));
+    assert.ok(hasCall(sec, "bg", "#040406"));
+    assert.ok(sec.kids.some((c) => hasCall(c, "bg", "#181a22") && hasCall(c, "h", 1)));
+    assert.ok(sec.kids.some((c) => hasCall(c, "bg", "#000000") && hasCall(c, "h", 1)));
+    assert.ok(sec.kids.some((c) => hasCall(c, "bg", "#e35d3c") && hasCall(c, "w", 2)));
+    assert.ok(sec.kids.some((c) => c?.kind === "marker"));
+
+    // renderDoglegSeam (painted)
+    painted.length = 0;
+    const dogleg = chromeMod.renderDoglegSeam({ height: 12, splitPct: 44, accentCol: "#e35d3c" });
+    assert.ok(hasCall(dogleg, "h", 12));
+    assert.ok(hasCall(dogleg, "bg", "#040406"));
+    assert.ok(painted.length >= 4, "dogleg seam should paint lower polygon, seam stroke, blade glow, and core");
+    assert.ok(painted.some((e) => e.paint === "#1d1f27"), "dogleg seam stroke must be #1d1f27");
+    assert.ok(painted.some((e) => e.paint === "#e35d3c"), "dogleg seam must ignite diagonal accent blade");
+    assert.ok(painted.some((e) => e.paint === "#ffffffaa"), "dogleg seam must include #ffffffaa filament core");
+
+    // renderDoglegSeam (fallback)
+    globalThis.window = {};
+    const doglegFb = chromeMod.renderDoglegSeam({ height: 10, lowerBg: "#040406" });
+    assert.ok(hasCall(doglegFb, "bg", "#040406"));
+    assert.equal(doglegFb.kids.length, 2);
+
+    // Restore painter
+    globalThis.window = {
+      paint_path: (path, paint) => {
+        painted.push({ path, paint });
+        const n = { kind: "painted", calls: [], kids: [], when(cond, fn) { if (cond) fn(p); return p; } };
+        const p = new Proxy(n, {
+          get(t, prop) {
+            if (prop in t) return t[prop];
+            return (...args) => { t.calls.push([String(prop), ...args]); return p; };
+          },
+        });
+        return p;
+      },
+    };
+
+    // renderObsidianLightKey (unlit, hovered, lit chamfered + eyebrow) — zero interior fill wash
+    painted.length = 0;
+    const lightKeyOff = lensMod.renderObsidianLightKey({
+      id: "lk-off",
+      label: "MODE",
+      lit: false,
+      bladeSide: "left",
+    });
+    assert.ok(hasCall(lightKeyOff, "bg", "#040406"));
+    assert.ok(hasCall(lightKeyOff, "border_color", "#1f2129"));
+    assert.ok(lightKeyOff.kids.some((c) => hasCall(c, "bg", "#282b34") && hasCall(c, "w", 1.5)));
+    assert.equal(painted.length, 0, "unlit non-chamfered light key must not paint wash");
+
+    const lightKeyHover = lensMod.renderObsidianLightKey({
+      id: "lk-hover",
+      label: "MODE",
+      lit: false,
+      hovered: true,
+      bladeSide: "left",
+    });
+    assert.ok(hasCall(lightKeyHover, "bg", "#040406"), "hovered light key must stay pure #040406 black");
+    assert.ok(hasCall(lightKeyHover, "border_color", "#cbd5e1b0"), "hovered light key must show #cbd5e1b0 bright rim");
+    assert.ok(lightKeyHover.kids.some((c) => hasCall(c, "bg", "#686e7c") && hasCall(c, "w", 1.5)));
+
+    const lightKeyLit = lensMod.renderObsidianLightKey({
+      id: "lk-on",
+      eyebrow: "MODEL",
+      value: "gemini-helium",
+      lit: true,
+      bladeCol: "#5cd6b3",
+      bladeSide: "left",
+      cutTL: 20,
+      cutBR: 20,
+      pulse: { from: 0.4, to: 1, period: 1000, easing: "ease-in-out" },
+    });
+    assert.ok(painted.some((e) => e.paint === "#040406"), "chamfered light key must stay pure #040406 black");
+    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "lit light key must NOT paint linear_gradient wash");
+    assert.ok(lightKeyLit.kids.some((c) => hasCall(c, "bg", "#5cd6b3") && hasCall(c, "w", 2)));
+    assert.ok(lightKeyLit.kids.some((c) => hasCall(c, "bg", "#ffffffa8") && hasCall(c, "w", 1)));
+
+    // renderAnnunciatorPlate dead-front vs lit pure-black light-blade (zero wash/slash)
+    painted.length = 0;
+    const plateOff = lensMod.renderAnnunciatorPlate({ label: "THINK", lit: false, color: "#e35d3c" });
+    assert.ok(hasCall(plateOff, "bg", "#040406"));
+    assert.ok(plateOff.kids.some((c) => hasCall(c, "bg", "#282b34") && hasCall(c, "h", 1.5)));
+    assert.equal(painted.length, 0, "dead-front plate must not paint phosphor gradient");
+
+    const plateLit = lensMod.renderAnnunciatorPlate({
+      label: "EXEC",
+      lit: true,
+      color: "#5cd6b3",
+      striped: true,
+      pulse: { from: 0.2, to: 0.8, period: 900, easing: "ease-in-out" },
+    });
+    assert.ok(hasCall(plateLit, "bg", "#040406"), "lit annunciator plate must stay pure #040406 black");
+    assert.ok(hasCall(plateLit, "border_color", "#5cd6b398"), "lit annunciator plate must show 1px colored bright rim");
+    assert.ok(
+      plateLit.kids.some((c) => hasCall(c, "bg", "#5cd6b3") && hasCall(c, "h", 2.5)),
+      "lit plate must ignite 2.5px top emissive light-blade",
+    );
+    assert.ok(
+      plateLit.kids.some((c) => hasCall(c, "bg", "#ffffffaa") && hasCall(c, "h", 1)),
+      "lit plate light-blade must include hot filament core",
+    );
+    assert.ok(
+      !painted.some((e) => e.paint?.type === "linear_gradient"),
+      "lit plate must NOT paint linear_gradient wash",
+    );
+    assert.ok(
+      !painted.some((e) => e.paint?.type === "pattern_slash"),
+      "lit plate must NOT paint pattern_slash",
+    );
+
+    // renderMasterAnnunciatorBank: asymmetric stepped laser light-hood + caution override + activeTool
+    painted.length = 0;
+    const bankStd = lensMod.renderMasterAnnunciatorBank({
+      phase: "thinking",
+      isWorking: true,
+      activeTool: { name: "read", target: "foo.js" },
+      activeToolElapsedText: "1.2s",
+    });
+    assert.ok(hasCall(bankStd, "bg", "#040406"));
+    assert.equal(bankStd.kids.length, 2, "standard bank should render stepped light-hood + active tool laser line");
+    assert.ok(hasText(bankStd, "THINKING"), "thinking hood should show THINKING callsign");
+    assert.ok(
+      hasText(bankStd, "THK") && hasText(bankStd, "EXE") && hasText(bankStd, "STR"),
+      "stepped hood should show inline THK / EXE / STR micro-index",
+    );
+    assert.ok(
+      !painted.some((e) => e.paint?.type === "linear_gradient"),
+      "active hood must NOT paint downward linear_gradient wash",
+    );
+    assert.ok(
+      painted.some((e) => e.paint === "#ffffff99"),
+      "active hood must include #ffffff99 filament core",
+    );
+
+    const bankOverride = lensMod.renderMasterAnnunciatorBank({
+      pendingAsk: { title: "Approve edit" },
+      tacticalAlert: "intercept",
+    });
+    assert.equal(bankOverride.kids.length, 1);
+    const overrideBar = bankOverride.kids[0];
+    assert.ok(hasCall(overrideBar, "id", "deck-master-annunciator-override"));
+    assert.ok(hasCall(overrideBar, "bg", "#040406"));
+    assert.ok(
+      overrideBar.kids.some((c) => hasCall(c, "top", 0) && hasCall(c, "h", 2)) &&
+        overrideBar.kids.some((c) => hasCall(c, "bottom", 0) && hasCall(c, "h", 2)),
+      "override hood must have dual top & bottom glowing light-blades",
+    );
+
+    // renderInterlockKeyBank: borderless pure black well + chamfered triggers (zero interior wash)
+    painted.length = 0;
+    const interlockH = lensMod.renderInterlockKeyBank({
+      items: [
+        { id: "k-off", label: "PLAN", latched: false },
+        { id: "k-hov", label: "REV", latched: false, hovered: true },
+        { id: "k-on", label: "EXEC", latched: true },
+      ],
+    });
+    assert.equal(interlockH.kind, "h_flex");
+    assert.ok(hasCall(interlockH, "bg", "#040406"));
+    assert.ok(!hasCall(interlockH, "border_1"), "interlock well must NOT have outer border_1");
+    assert.ok(
+      interlockH.kids[0].kids.some((c) => hasCall(c, "bg", "#282b34") && hasCall(c, "w", 1.5)),
+      "unlatched interlock trigger should show dormant #282b34 left slit",
+    );
+    assert.ok(
+      painted.some((e) => e.paint === "#cbd5e1b0"),
+      "hovered interlock trigger must stroke #cbd5e1b0 bright rim",
+    );
+    assert.ok(
+      painted.some((e) => e.paint === "#040406"),
+      "interlock triggers must fill with pure #040406 black",
+    );
+    assert.ok(
+      !painted.some((e) => e.paint?.type === "linear_gradient"),
+      "latched interlock trigger must NOT paint linear_gradient wash",
+    );
+
+    const interlockV = lensMod.renderInterlockKeyBank({
+      id: "stack-v",
+      orientation: "vertical",
+      items: [
+        { id: "v-1", label: "A", latched: false },
+        { id: "v-2", label: "B", latched: true },
+      ],
+    });
+    assert.equal(interlockV.kind, "v_flex");
+    assert.ok(hasCall(interlockV.kids[0], "w_full"));
+
+    // renderGuardedKillSwitch: safe vs armed dual crimson blades (zero hatch/wash)
+    painted.length = 0;
+    const haltSafe = lensMod.renderGuardedKillSwitch({ armed: false });
+    assert.ok(hasCall(haltSafe, "cursor_default"));
+    assert.ok(hasCall(haltSafe, "bg", "#040406"));
+    assert.ok(hasCall(haltSafe, "border_color", "#181a21"));
+    assert.ok(
+      !painted.some((e) => e.paint?.type === "pattern_slash"),
+      "safe guard must NOT draw pattern_slash hatch",
+    );
+    assert.ok(hasText(haltSafe, "HALT"), "safe guard must render dim HALT stencil");
+
+    let triggered = false;
+    painted.length = 0;
+    const haltArmed = lensMod.renderGuardedKillSwitch({
+      armed: true,
+      onTrigger: () => { triggered = true; },
+    });
+    assert.ok(hasCall(haltArmed, "cursor_pointer"));
+    assert.ok(hasCall(haltArmed, "bg", "#040406"), "armed halt switch must stay pure #040406 black");
+    assert.ok(hasCall(haltArmed, "border_color", "#c9595698"), "armed halt switch must show crimson bright rim");
+    assert.ok(
+      haltArmed.kids.some((c) => hasCall(c, "top", 0) && hasCall(c, "bg", "#c95956")) &&
+        haltArmed.kids.some((c) => hasCall(c, "bottom", 0) && hasCall(c, "bg", "#c95956")),
+      "armed halt switch must ignite dual #c95956 crimson light-blades",
+    );
+    assert.ok(
+      haltArmed.kids.some((c) => hasCall(c, "bg", "#ffccc888") && hasCall(c, "h", 1)),
+      "armed halt switch must include #ffccc888 filament core",
+    );
+    assert.ok(
+      !painted.some((e) => e.paint?.type === "linear_gradient"),
+      "armed halt switch must NOT paint linear_gradient wash",
+    );
+    const clickCall = haltArmed.calls.find(([n]) => n === "on_click");
+    assert.ok(clickCall, "armed halt switch must wire on_click");
+    clickCall[1]({}, { stop_propagation() {} });
+    assert.equal(triggered, true);
+
+    // renderOrdnanceSwitchKey: 65°-slanted parallelogram pure #040406 black pylon blades
+    painted.length = 0;
+    const swIdle = shapesMod.renderOrdnanceSwitchKey({ id: "sw-sct", code: "SCT", liveCount: 0, settledCount: 3 });
+    assert.ok(hasCall(swIdle, "id", "sw-sct"));
+    assert.ok(painted.some((e) => e.paint === "#040406"), "idle pylon must fill with pure #040406 black");
+    assert.ok(painted.some((e) => e.paint === "#282b34"), "idle pylon must stroke #282b34 dormant leading edge");
+    assert.ok(hasText(swIdle, "3"), "idle pylon must show settled count");
+
+    painted.length = 0;
+    const swHover = shapesMod.renderOrdnanceSwitchKey({ id: "sw-sct-h", code: "SCT", hovered: true });
+    assert.ok(painted.some((e) => e.paint === "#040406"), "hovered pylon must stay pure #040406 black");
+    assert.ok(painted.some((e) => e.paint === "#cbd5e1b0"), "hovered pylon must stroke #cbd5e1b0 bright rim");
+
+    painted.length = 0;
+    const swLive = shapesMod.renderOrdnanceSwitchKey({ id: "sw-imp", code: "IMP", liveCount: 2, accentCol: "#e35d3c" });
+    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "live pylon must NOT paint linear_gradient wash");
+    assert.ok(painted.some((e) => e.paint === "#e35d3c"), "live pylon must ignite leading-edge light-blade");
+    assert.ok(painted.some((e) => e.paint === "#ffffff99"), "live pylon must include #ffffff99 hot filament core");
+    assert.ok(hasText(swLive, "2"), "live pylon blade must show live count");
+
+    const swBlocked = shapesMod.renderOrdnanceSwitchKey({ id: "sw-rev", code: "REV", blockedCount: 1 });
+    assert.ok(hasText(swBlocked, "!1"), "blocked pylon blade must show '!1' badge");
   } finally {
     globalThis.window = prevWindow;
   }

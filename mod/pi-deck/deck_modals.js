@@ -157,7 +157,7 @@ function resolveWorkerModalTopColor(status, t) {
   const s = String(status ?? "").toLowerCase();
   if (s === "blocked") return t.working || "#d99b52";
   if (s === "error" || s === "failed" || s === "timeout") return t.ansi1 || "#e05252";
-  if (s === "done" || s === "completed") return t.ansi2 || "#7fa882";
+  if (s === "done" || s === "completed") return "#84aca0";
   if (s === "working" || s === "running") return t.ansi6 || t.accent || "#e35d3c";
   return t.accent || "#e35d3c";
 }

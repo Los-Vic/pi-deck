@@ -31,6 +31,7 @@ import {
 } from "herdr";
 import {
   MONOLITH_SURFACE,
+  GYRO_CHROMATIC,
   deckPalette,
   withAlpha,
   monoFont,
@@ -51,6 +52,9 @@ import {
   renderIndexTag,
   renderBayHeader,
   renderBayStatusPill,
+  renderBulkheadSection,
+  renderBulkheadLabelRow,
+  renderDoglegSeam,
   SIDEBAR,
   DEFAULT_SIDEBAR_WIDTH,
   expanded,
@@ -149,6 +153,7 @@ import {
   contextBarColor,
   renderHardwareRelayArray,
   renderMonolithicFcsVisor,
+  renderPhaseSpectrumOpticalLens,
   renderDiffStatBar,
   overlaySubTelemetryOntoWorker,
 } from "./avionics_viz.js";
@@ -171,6 +176,12 @@ import {
   wrapLazyHoverLens,
   wrapLazyPopoverLens,
   renderDiffBarcode,
+  renderAnnunciatorPlate,
+  renderMasterAnnunciatorBank,
+  renderInterlockKeyBank,
+  renderObsidianLightKey,
+  renderTactilePushKey,
+  renderGuardedKillSwitch,
 } from "./lens_primitives.js";
 import {
   renderSlantedPodShell,
@@ -207,6 +218,25 @@ function renderChassisBusConnector({ active = false, accentCol = "#e35d3c" } = {
 
 const rowHeight = (size) => Math.ceil(size * 1.8);
 const charWidth = (size) => size * 0.64;
+
+function resolveMineralRoleColor(roleId, t) {
+  const role = String(roleId || "").toLowerCase();
+  if (role === "scout") return GYRO_CHROMATIC.mineralIce;
+  if (role === "implementer" || role === "impl") return t?.accent || GYRO_CHROMATIC.vermilion;
+  if (role === "reviewer" || role === "review" || role === "rev") return GYRO_CHROMATIC.titaniumBright;
+  return t?.accent || GYRO_CHROMATIC.vermilion;
+}
+
+function resolveWorkspaceThermalColor(
+  file,
+  { isHot = false, isSelected = false, isLocked = false, t } = {},
+) {
+  if (isSelected || isHot) return t?.accent || GYRO_CHROMATIC.vermilion;
+  if (isLocked) return GYRO_CHROMATIC.titaniumBright;
+  if (file?.mark === "D") return "#8a4b49";
+  if (file?.mark === "N") return "#648078";
+  return GYRO_CHROMATIC.titaniumDim;
+}
 
 let _chassisCornerAccentPath = undefined;
 function getChassisCornerAccentPath(canPaint) {
@@ -686,6 +716,7 @@ export default class PiDeck extends View {
     this._touchedMergeCache = null;
     this._skillsBayExpanded = false;
     this._workspaceReticleKey = null;
+    this._hoveredSwitchId = null;
     this._skillsVmCache = null;
     this._workspaceVmCache = null;
     this.hoveredSettledKey = null;
@@ -2482,8 +2513,8 @@ export default class PiDeck extends View {
       .h(height)
       .flex_none()
       .gap(10)
-      .when(row.kind === "+", (e) => e.bg(withAlpha(t.ansi2, "1c")))
-      .when(row.kind === "-", (e) => e.bg(withAlpha(t.ansi1, "1c")))
+      .when(row.kind === "+", (e) => e.bg(withAlpha(GYRO_CHROMATIC.mineralIce, "16")))
+      .when(row.kind === "-", (e) => e.bg(withAlpha(GYRO_CHROMATIC.ember, "16")))
       .child(
         div()
           .w(gutterW)
@@ -2774,15 +2805,718 @@ export default class PiDeck extends View {
       ? Math.max(0, Math.min(100 - mainCostPct, (costRollup.subCost / costRollup.totalCost) * 100))
       : 0;
 
-    const unitDecalPath = "mods/pi-deck/icons/mecha-unit-02.svg";
-    const unitDecalColor =
-      darkState.mode === "alert"
-        ? t.blocked
-        : isWorking
-          ? t.working
-          : t.accent;
+    const stop = (_e, cx) => cx?.stop_propagation?.();
+    const isPinnedNow = Boolean(this.pinnedId && this.targetId === this.pinnedId);
+    const activeToolElapsedText =
+      activeToolElapsedMs !== null ? formatDuration(activeToolElapsedMs) : null;
+    const compactAction = (cx) => {
+      if (!this.targetId) return;
+      this.sendBridgeCommand(
+        this.targetId,
+        { type: "run_slash", command: "compact", mode: "send" },
+        cx,
+        "Compact failed",
+      );
+    };
+    const bladeIdleBreath = standbyBreathSpec(mp, "modelBlade");
+    const modelLedCol = pendingAsk
+      ? t.blocked
+      : isWorking
+        ? t.working
+        : bladeIdleBreath
+          ? withAlpha(t.accent, "cc")
+          : "#4f5766";
+    const modelBladeLoop =
+      (isWorking || Boolean(pendingAsk)) && mp.ambient
+        ? {
+            from: 0.3,
+            to: 1.0,
+            period: pendingAsk ? 720 : 950,
+            easing: "ease-in-out",
+          }
+        : bladeIdleBreath;
+    const thinkingBarsLit = (() => {
+      if (!thinkingLower || thinkingLower === "off" || thinkingLower === "none") return 0;
+      if (thinkingLower === "minimal" || thinkingLower === "low") return 1;
+      if (thinkingLower === "medium") return 2;
+      return 3;
+    })();
+    const thinkingBarCol = isWorking ? phaseLaserCol : t.accent || "#e35d3c";
 
-    return div()
+    const buildModelLensContent = () =>
+      renderOpticalLensShell({
+        width: 310,
+        accentCol: pendingAsk ? t.blocked : isWorking ? t.working : t.accent,
+        eyebrow: `${providerName ? String(providerName).toUpperCase() : "MODEL"}${
+          turns > 0 ? ` · T#${String(turns).padStart(2, "0")}` : ""
+        }`,
+        title: modelName,
+        badge: isCustomModel
+          ? "CUSTOM"
+          : pendingAsk
+            ? "ASK USER"
+            : isWorking
+              ? "LIVE"
+              : "IDLE",
+        t,
+        pal,
+        body: [
+          h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(6)
+            .text_size(9.5)
+            .child(
+              div()
+                .text_color(t.muted)
+                .child(`Thinking: ${thinking ? String(thinking).toUpperCase() : "OFF"}`),
+            )
+            .when(Boolean(this.targetId), (el) =>
+              el.child(
+                div()
+                  .text_color(isPinnedNow ? t.accent : pal.steel)
+                  .child(isPinnedNow ? `[${this.targetId} · PINNED]` : `[${this.targetId}]`),
+              ),
+            ),
+          Boolean(tel.cwd || pathTail.fullPath)
+            ? div()
+                .w_full()
+                .truncate()
+                .text_size(9)
+                .text_color("#9096a2")
+                .child(tel.cwd || pathTail.fullPath)
+            : null,
+          h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(6)
+            .text_size(9)
+            .child(
+              div()
+                .text_color(freshness?.stale ? t.blocked : t.dim)
+                .child(
+                  freshness?.stale
+                    ? `Telemetry stale (${freshness.label || "old"})`
+                    : `Sync: ${freshness?.label || "live"}`,
+                ),
+            )
+            .when(isCustomModel, (el) =>
+              el.child(
+                div()
+                  .px(3)
+                  .bg(withAlpha(t.ansi3, "22"))
+                  .font_bold()
+                  .text_color(t.ansi3)
+                  .child("OUTSIDE TIER"),
+              ),
+            ),
+        ],
+        footer: [
+          isWorking && this.targetId
+            ? renderLensActionButton({
+                id: "deck-main-abort",
+                label: "ABORT ◼",
+                danger: true,
+                onClick: (_e, cx) => this.abortMainTurn(cx),
+                t,
+                pal,
+              })
+            : null,
+          this.targetId
+            ? renderLensActionButton({
+                id: "deck-model-lens-compact",
+                label: "COMPACT",
+                onClick: (_e, cx) => compactAction(cx),
+                t,
+                pal,
+              })
+            : null,
+          renderLensActionButton({
+            id: "deck-model-lens-ledger",
+            label: "LEDGER",
+            primary: false,
+            onClick: () => this.openLedgerModal(),
+            t,
+            pal,
+          }),
+        ],
+      });
+
+    // Zone 1: Master Annunciator Light-Plate Bank
+    const annunciatorEl = renderMasterAnnunciatorBank({
+      id: "deck-master-annunciator",
+      phase: cockpit?.phase || (isWorking ? "thinking" : "idle"),
+      isWorking,
+      isCompacting,
+      pendingAsk,
+      tacticalAlert,
+      activeTool,
+      activeToolElapsedText,
+      mp,
+      t,
+      pal,
+    });
+    const askOpts = Array.isArray(pendingAsk?.options) ? pendingAsk.options.slice(0, 6) : [];
+    const showAskReadout = Boolean(
+      pendingAsk && (pendingAsk.prompt || askOpts.length > 0),
+    );
+    // Zone 1: Full-Bleed Stepped Laser Light-Hood
+    const annunciatorWithLens = wrapLazyHoverLens({
+      owner: this,
+      stateKey: "_activeHoverLensId",
+      id: "deck-master-annunciator-lens",
+      anchor: "top_left",
+      openDelay: 120,
+      closeDelay: 220,
+      trigger: annunciatorEl,
+      buildContent: () =>
+        renderPhaseSpectrumOpticalLens({
+          osc,
+          cockpit,
+          phaseSpectrum,
+          isWorking,
+          tacticalAlert,
+          mp,
+          t,
+          pal,
+        }),
+    });
+    const zone1El = v_flex()
+      .id("deck-fcs-annunciator-zone")
+      .w_full()
+      .flex_none()
+      .bg("#040406")
+      .border_t(1)
+      .border_color("#1a1a20")
+      .p(0)
+      .gap(0)
+      .child(annunciatorWithLens)
+      .when(showAskReadout, (wrap) =>
+        wrap.child(
+          v_flex()
+            .id("deck-pending-ask-card")
+            .relative()
+            .w_full()
+            .p(7)
+            .gap(5)
+            .bg("#040406")
+            .border_1()
+            .border_color(withAlpha(t.working || "#e08b58", "88"))
+            .child(
+              div()
+                .absolute()
+                .top(0)
+                .left(0)
+                .bottom(0)
+                .w(2)
+                .bg(t.working || "#e08b58"),
+            )
+            .when(Boolean(pendingAsk.prompt), (q) =>
+              q.child(
+                div()
+                  .w_full()
+                  .text_size(10)
+                  .text_color(t.foreground)
+                  .child(String(pendingAsk.prompt)),
+              ),
+            )
+            .when(askOpts.length > 0, (q) =>
+              q.child(
+                h_flex()
+                  .w_full()
+                  .flex_wrap()
+                  .gap(3.5)
+                  .children(
+                    askOpts.map((opt, idx) =>
+                      div()
+                        .id(`deck-ask-opt-${idx}`)
+                        .px(5)
+                        .py(1.5)
+                        .border_1()
+                        .border_color(withAlpha(t.working || "#e08b58", "55"))
+                        .bg("#040406")
+                        .font_family(monoFont())
+                        .text_size(8.5)
+                        .text_color(t.foreground)
+                        .child(String(opt)),
+                    ),
+                  ),
+              ),
+            )
+            .child(
+              h_flex()
+                .w_full()
+                .justify_end()
+                .child(
+                  renderObsidianLightKey({
+                    id: "deck-ask-focus-btn",
+                    label: "FOCUS TO ANSWER ▸",
+                    lit: true,
+                    hovered: this._hoveredSwitchId === "deck-ask-focus-btn",
+                    bladeCol: t.working || "#e59b42",
+                    bladeSide: "left",
+                    cutTL: 14,
+                    height: 22,
+                    px: 8,
+                    onMouseDown: stop,
+                    onHover: (over, cx) => setHoverSwitch("deck-ask-focus-btn", over, cx),
+                    onClick: (_e, cx) => {
+                      cx?.stop_propagation?.();
+                      if (this.targetId) run("agent.focus", { terminal: this.targetId });
+                    },
+                  }),
+                ),
+            ),
+        ),
+      );
+
+    const setHoverSwitch = (keyId, over, cx) => {
+      if (this.closed) return;
+      const next = over ? keyId : this._hoveredSwitchId === keyId ? null : this._hoveredSwitchId;
+      if (this._hoveredSwitchId !== next) {
+        this._hoveredSwitchId = next;
+        cx?.notify?.();
+      }
+    };
+
+    // Zone 2 + 3 + 4: Panoramic Split Sight + Stepped Model Strip + Asymmetric Instrument Shelf
+    const mapTierItem = (item) => {
+      const tierKeyId = `deck-tier-${item.cmdName}`;
+      return {
+        id: tierKeyId,
+        label: String(item.cmdName).toUpperCase(),
+        latched: Boolean(item.active) && !armedTierCmd,
+        queued: armedTierCmd === item.cmdName,
+        hovered: this._hoveredSwitchId === tierKeyId,
+        accentCol: t.accent,
+        onMouseDown: stop,
+        onHover: (over, cx) => setHoverSwitch(tierKeyId, over, cx),
+        onClick: (_e, cx) => {
+          cx?.stop_propagation?.();
+          this.selectTier(item.cmdName, cx);
+        },
+      };
+    };
+    const interlockItems =
+      tierItems.length > 0 && tierItems.length <= 4
+        ? tierItems.map(mapTierItem)
+        : tierItems.length > 4
+          ? tierItems.slice(0, 3).map(mapTierItem)
+          : [
+              {
+                id: "deck-tier-custom",
+                label: isCustomModel ? "CUSTOM" : "ONLINE",
+                latched: true,
+                accentCol: t.accent,
+              },
+            ];
+
+    const extraTiers = tierItems.length > 4 ? tierItems.slice(3) : [];
+    const buildExtraTiersPopover = () =>
+      renderOpticalLensShell({
+        width: 220,
+        accentCol: t.accent,
+        eyebrow: "FIRE CONTROL // TIERS",
+        title: "MORE MODES",
+        t,
+        pal,
+        body: [
+          h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(4)
+            .children(
+              extraTiers.map((item) => {
+                const active = Boolean(item.active);
+                const queued = armedTierCmd === item.cmdName;
+                return renderKeycap({
+                  id: `deck-tier-extra-${item.cmdName}`,
+                  height: 22,
+                  px: 7,
+                  gap: 3,
+                  engaged: (active && !queued) || queued,
+                  engagedBg: queued ? t.working : t.accent,
+                  engagedFg: "#f4f1ea",
+                  onMouseDown: stop,
+                  onClick: (_e, cx) => {
+                    cx?.stop_propagation?.();
+                    this.selectTier(item.cmdName, cx);
+                  },
+                  child: div()
+                    .font_family(monoFont())
+                    .text_size(9)
+                    .font_bold()
+                    .text_color(active || queued ? "#f4f1ea" : pal.ink)
+                    .child(`/${String(item.cmdName).toUpperCase()}`),
+                });
+              }),
+            ),
+        ],
+      });
+
+    const buildPromptsPopover = () =>
+      renderOpticalLensShell({
+        width: 248,
+        accentCol: pal.cool,
+        eyebrow: "SESSION // PROMPTS",
+        title: "COMMANDS",
+        t,
+        pal,
+        body: [
+          h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(4)
+            .children(
+              (tel.promptBar || []).map((item) => {
+                const isProject = item.scope === "project";
+                const hasHint = Boolean(item.argumentHint);
+                return renderKeycap({
+                  id: `deck-prompt-${item.name}`,
+                  height: 20,
+                  px: 6,
+                  gap: 3,
+                  active: isProject,
+                  accentCol: isProject ? t.accent : undefined,
+                  onMouseDown: (e, cx) => {
+                    cx?.stop_propagation?.();
+                    if (e?.button === "right") {
+                      this.openCommandModal(item, this.targetId);
+                    }
+                  },
+                  onClick: (_e, cx) => {
+                    cx?.stop_propagation?.();
+                    if (hasHint) {
+                      this.openCommandModal(item, this.targetId);
+                    } else {
+                      this.sendBridgeCommand(
+                        this.targetId,
+                        { type: "run_slash", command: item.name, mode: "send" },
+                        cx,
+                        `/${item.name} failed`,
+                      );
+                    }
+                  },
+                  child: div()
+                    .font_family(monoFont())
+                    .text_size(8.5)
+                    .font_semibold()
+                    .text_color(isProject ? pal.ink : t.muted)
+                    .child(`▸ /${String(item.name).toUpperCase()}${hasHint ? "…" : ""}`),
+                });
+              }),
+            ),
+        ],
+      });
+
+    const hasLiveWorkers = (_workerCounts?.live ?? liveWorkingSubs) > 0;
+    const fcStripCol =
+      fireState.state === "armed"
+        ? t.working
+        : fireState.state === "engaged"
+          ? t.done ?? t.ansi2
+          : t.ansi1;
+    const fcStripLabel =
+      fireState.state === "armed"
+        ? "ARMED"
+        : fireState.state === "engaged"
+          ? "ENGAGED"
+          : "REJECTED";
+    const fcStripDetail = fireState.message
+      ? ` · ${fireState.message}`
+      : fireState.cmdType
+        ? ` · ${String(fireState.cmdType).toUpperCase()}`
+        : "";
+
+    const rightRackWidth = (this.cockpitWidth ?? 288) < 252 ? 70 : 78;
+    const rightRackEl = v_flex()
+      .w_full()
+      .gap(4)
+      .child(
+        renderInterlockKeyBank({
+          id: "deck-tier-interlock-bank",
+          items: interlockItems,
+          height: 29,
+          orientation: "vertical",
+          flex1: false,
+        }),
+      )
+      .when(extraTiers.length > 0, (col) =>
+        col.child(
+          wrapLazyPopoverLens({
+            owner: this,
+            stateKey: "_activePopoverId",
+            id: "deck-tier-popover",
+            anchor: "bottom_right",
+            trigger: renderObsidianLightKey({
+              id: "deck-tier-more-key",
+              label: "MORE ▾",
+              lit: extraTiers.some((x) => Boolean(x.active)),
+              hovered: this._hoveredSwitchId === "deck-tier-more-key",
+              bladeCol: t.accent,
+              bladeSide: "left",
+              cutTL: 16,
+              height: 22,
+              px: 6,
+              fullWidth: true,
+              onHover: (over, cx) => setHoverSwitch("deck-tier-more-key", over, cx),
+            }),
+            buildContent: buildExtraTiersPopover,
+          }),
+        ),
+      )
+      .child(
+        renderGuardedKillSwitch({
+          id: "deck-guarded-halt",
+          armed: Boolean(isWorking || hasLiveWorkers),
+          hovered: this._hoveredSwitchId === "deck-guarded-halt",
+          label: "HALT",
+          height: 28,
+          width: "100%",
+          onTrigger: (_e, cx) => this.abortMainTurn(cx),
+          onHover: (over, cx) => setHoverSwitch("deck-guarded-halt", over, cx),
+          mp,
+          t,
+        }),
+      );
+
+    const modelRowHovered = this._hoveredSwitchId === "deck-model-identity-keycap";
+    const modelRowTrigger = h_flex()
+      .id("deck-model-identity-keycap")
+      .w_full()
+      .px(9)
+      .pt(2)
+      .pb(5)
+      .gap(6)
+      .items_center()
+      .bg("#040406")
+      .cursor_pointer()
+      .hover((s) => s.bg("#040406"))
+      .on_hover((over, cx) => setHoverSwitch("deck-model-identity-keycap", over, cx))
+      .child(
+        div()
+          .w(2)
+          .h(9)
+          .flex_none()
+          .bg(modelLedCol)
+          .when(Boolean(modelBladeLoop), (d) => d.loop("opacity", modelBladeLoop)),
+      )
+      .child(
+        div()
+          .flex_none()
+          .max_w(165)
+          .truncate()
+          .font_family(displayFont())
+          .text_size(10.5)
+          .font_weight(700)
+          .text_color(modelRowHovered ? "#ffffff" : "#e6e3dc")
+          .child(modelName),
+      )
+      .child(div().flex_1().min_w(6).h(1).bg(modelRowHovered ? "#2a2d37" : "#16161c"))
+      .when(isPinnedNow, (el) =>
+        el.child(
+          div()
+            .flex_none()
+            .px(3)
+            .py(0.5)
+            .bg(withAlpha(t.accent, "22"))
+            .border_1()
+            .border_color(withAlpha(t.accent, "66"))
+            .font_family(monoFont())
+            .text_size(7)
+            .font_bold()
+            .text_color(t.accent)
+            .child("PIN"),
+        ),
+      )
+      .child(
+        h_flex()
+          .items_end()
+          .gap(1.5)
+          .flex_none()
+          .h(10)
+          .child(
+            div()
+              .w(2.5)
+              .h(4)
+              .bg(thinkingBarsLit >= 1 ? thinkingBarCol : "#ffffff1a"),
+          )
+          .child(
+            div()
+              .w(2.5)
+              .h(7)
+              .bg(thinkingBarsLit >= 2 ? thinkingBarCol : "#ffffff1a"),
+          )
+          .child(
+            div()
+              .w(2.5)
+              .h(10)
+              .bg(thinkingBarsLit >= 3 ? thinkingBarCol : "#ffffff1a"),
+          ),
+      );
+
+    const modelStripEl = wrapLazyHoverLens({
+      owner: this,
+      stateKey: "_activeHoverLensId",
+      id: "deck-model-identity-lens",
+      anchor: "top_left",
+      openDelay: 120,
+      closeDelay: 220,
+      trigger: modelRowTrigger,
+      buildContent: buildModelLensContent,
+    });
+
+    const actionKeysEl = h_flex()
+      .items_center()
+      .gap(4)
+      .child(
+        renderObsidianLightKey({
+          id: "deck-key-compact",
+          label: "CMP",
+          lit: typeof pct === "number" && pct >= 70,
+          hovered: this._hoveredSwitchId === "deck-key-compact",
+          bladeCol:
+            typeof pct === "number" && pct >= 85
+              ? GYRO_CHROMATIC.ember
+              : t.working || GYRO_CHROMATIC.tungsten,
+          bladeSide: "bottom",
+          cutTL: 18,
+          height: 32,
+          px: 7,
+          onMouseDown: stop,
+          onHover: (over, cx) => setHoverSwitch("deck-key-compact", over, cx),
+          onClick: (_e, cx) => {
+            cx?.stop_propagation?.();
+            compactAction(cx);
+          },
+        }),
+      )
+      .child(
+        hasPromptBar
+          ? wrapLazyPopoverLens({
+              owner: this,
+              stateKey: "_activePopoverId",
+              id: "deck-prompts-popover",
+              anchor: "bottom_right",
+              trigger: renderObsidianLightKey({
+                id: "deck-key-prompts",
+                label: "CMD▾",
+                lit: true,
+                hovered: this._hoveredSwitchId === "deck-key-prompts",
+                bladeCol: GYRO_CHROMATIC.mineralIce,
+                bladeSide: "bottom",
+                cutBR: 18,
+                height: 32,
+                px: 7,
+                onHover: (over, cx) => setHoverSwitch("deck-key-prompts", over, cx),
+              }),
+              buildContent: buildPromptsPopover,
+            })
+          : renderObsidianLightKey({
+              id: "deck-key-hud",
+              label: "HUD",
+              lit: false,
+              hovered: this._hoveredSwitchId === "deck-key-hud",
+              bladeCol: t.accent,
+              bladeSide: "bottom",
+              cutBR: 18,
+              height: 32,
+              px: 7,
+              onMouseDown: stop,
+              onHover: (over, cx) => setHoverSwitch("deck-key-hud", over, cx),
+              onClick: (_e, cx) => {
+                cx?.stop_propagation?.();
+                if (this.targetId) {
+                  this.sendBridgeCommand(
+                    this.targetId,
+                    { type: "run_slash", command: "hud", mode: "send" },
+                    cx,
+                    "/hud failed",
+                  );
+                }
+              },
+            }),
+      );
+
+    const zone2El = div()
+      .w_full()
+      .bg("#040406")
+      .border_t(1)
+      .border_color("#141418")
+      .child(
+        renderMonolithicFcsVisor({
+          tel,
+          pct,
+          tokensText: `${tel.context?.estimated ? "~" : ""}${tokensText}`,
+          winText,
+          freeText: freeShortText,
+          contextTooltip: `Context ${tel.context?.estimated ? "~" : ""}${tokensText} / ${winText}${
+            remainingText ? ` (${remainingText})` : ""
+          }`,
+          statusLabel: contextStatusLabel,
+          color: barCol,
+          compaction: cockpit?.compaction,
+          compactionBudget,
+          budget: compactionBudget,
+          costRollup,
+          turns,
+          turnStartedAt: cockpit?.turnStartedAt ?? null,
+          sessionStartedAt: tel?.startedAt ?? null,
+          totalCostText,
+          costInt,
+          costDec,
+          subCostText,
+          ledger24hText,
+          costTooltip,
+          hasSubCostBar,
+          mainCostPct,
+          subCostPct,
+          totalCostNum: costRollup.totalCost ?? 0,
+          onOpenLedger: () => this.openLedgerModal(),
+          onOpenCostLedger: () => this.openLedgerModal(),
+          onCompact: (cx) => compactAction(cx),
+          deck: this,
+          cachePct,
+          cacheParts,
+          cacheSub,
+          cacheFill,
+          cacheBarCol,
+          cacheTooltip,
+          speedVal,
+          speedParts,
+          speedLive,
+          speedActive,
+          peakSpeedVal,
+          idlePeakParts,
+          ttftMs,
+          ttftParts,
+          toolCalls,
+          toolErrors,
+          osc,
+          cockpit,
+          freshness,
+          phaseSpectrum,
+          now,
+          isWorking,
+          tacticalAlert,
+          rightRackEl,
+          rightRackWidth,
+          modelStripEl,
+          actionKeysEl,
+          hoveredSwitchId: this._hoveredSwitchId,
+          onHoverSwitch: setHoverSwitch,
+          visorWidth: this.cockpitWidth
+            ? Math.max(180, this.cockpitWidth)
+            : Math.max(180, (this.panelWidth ?? 296) - 6),
+          t,
+          ts,
+          mp,
+        }),
+      );
+
+    return v_flex()
       .id("deck-cockpit-card")
       .on_size_change((sz, cx) => {
         if (this.closed) return;
@@ -2795,1074 +3529,50 @@ export default class PiDeck extends View {
       .relative()
       .w_full()
       .flex_none()
+      .bg("#040406")
+      .gap(0)
       .overflow_hidden()
-      .shadow_xl()
-      .child(
-        renderCarbonCockpitFrame({
-          cutX: 4.5,
-          cutY: cardCutY,
-          fillFrom: pal.carbonFrom,
-          fillTo: pal.carbonTo,
-          borderCol:
-            darkState.mode === "alert"
-              ? withAlpha(t.blocked, "99")
-              : isWorking
-                ? withAlpha(t.working, "88")
-                : withAlpha(t.accent, "5c"),
-          accentCol:
-            darkState.mode === "alert"
-              ? t.blocked
-              : isWorking
-                ? t.working
-                : t.accent,
-          leftRailCol:
-            darkState.mode === "alert"
-              ? t.blocked
-              : isWorking
-                ? t.working
-                : withAlpha(t.accent, "e8"),
-          leftRailPulse:
-            (isWorking || darkState.mode === "alert") && mp.ambient
-              ? {
-                  from: 0.4,
-                  to: 1.0,
-                  period: darkState.mode === "alert" ? 720 : 1200,
-                  easing: "ease-in-out",
-                }
-              : standbyBreathSpec(mp, "leftRail"),
-          slashCol:
-            ambientKind === "danger" || ambientKind === "blocked" || pendingAsk
-              ? withAlpha(t.ansi1, "14")
-              : null,
-          topWashCol: null,
-        }),
-      )
-      // Giant edge-bleed stenciled mecha unit decal (cropped cleanly by #deck-cockpit-card overflow_hidden)
-      .child(
-        svg(unitDecalPath)
-          .absolute()
-          .right(-14)
-          .top(138)
-          .w(196)
-          .h(134)
-          .text_color(unitDecalColor)
-          .opacity(0.24),
-      )
-      // Upper-right NERV armor-lock hazard strip (tucked cleanly inside pt(11) top margin)
-      .child(
-        div()
-          .absolute()
-          .top(2.5)
-          .right(22)
-          .child(
-            renderHazardChevronStrip({
-              width: 32,
-              height: 3,
-              col: withAlpha(
-                darkState.mode === "alert"
-                  ? t.blocked
-                  : isWorking
-                    ? t.working
-                    : t.accent,
-                "cc",
-              ),
-            }),
-          ),
-      )
-      // Main cockpit payload: Bay 01 · FCS OPTICS (Header + Master Switch + Monolithic Visor)
-      .child(
-        v_flex()
-          .relative()
-          .w_full()
-          .min_w(0)
-          .px(12)
-          .pt(10)
-          .pb(12)
-          .gap(0)
-          // Bay 01 Stencil Header (18px)
-          .child(
-            (() => {
-              const isAlert = darkState.mode === "alert" || Boolean(pendingAsk);
-              const bay1Active = isWorking || isAlert;
-              const bay1Status = isAlert ? "ALERT" : isWorking ? "ENGAGED" : "STANDBY";
-              const bay1Col = isAlert ? t.blocked : isWorking ? t.working : "#6d7583";
-              const bay1Accent = isAlert ? t.blocked : isWorking ? t.working : t.accent;
-              const bay1Pulse =
-                bay1Active && mp.ambient
-                  ? {
-                      from: 0.3,
-                      to: 1.0,
-                      period: isAlert ? 700 : 1100,
-                      easing: "ease-in-out",
-                    }
-                  : null;
-              return renderBayHeader({
-                id: "deck-bay01-header",
-                index: "01",
-                label: "FCS OPTICS",
-                active: bay1Active,
-                activeCol: bay1Accent,
-                right: renderBayStatusPill({
-                  label: bay1Status,
-                  color: bay1Col,
-                  dotColor: bay1Active ? bay1Col : "#525a68",
-                  borderColor: bay1Active ? withAlpha(bay1Col, "55") : "#ffffff14",
-                  pulse: bay1Pulse,
-                }),
-              });
-            })(),
-          )
-          .child(div().w_full().h(8).flex_none())
-          // Row 1: 32px FCS Master Switch Control Strip (Recessed Laser Model Plate + Chamfered Armed Toggle)
-          .child(
-            (() => {
-              const canPaint = typeof PathBuilder?.stroke === "function";
-              const stop = (_e, cx) => cx.stop_propagation();
-              const activeTier = tierItems.find((x) => Boolean(x.active)) ?? null;
-              const armedTier = armedTierCmd
-                ? tierItems.find((x) => x.cmdName === armedTierCmd) ?? null
-                : null;
-              const hasDetentPopover = tierItems.length > 0 || hasPromptBar || isWorking;
-              const bladeIdleBreath = standbyBreathSpec(mp, "modelBlade");
-              const modelLedCol = pendingAsk
-                ? t.blocked
-                : isWorking
-                  ? t.working
-                  : bladeIdleBreath
-                    ? withAlpha(t.accent, "cc")
-                    : "#4f5766";
-              const modelBladeLoop =
-                (isWorking || Boolean(pendingAsk)) && mp.ambient
-                  ? {
-                      from: 0.3,
-                      to: 1.0,
-                      period: pendingAsk ? 720 : 950,
-                      easing: "ease-in-out",
-                    }
-                  : bladeIdleBreath;
-              const isPinnedNow = Boolean(this.pinnedId && this.targetId === this.pinnedId);
-              const compactAction = (cx) => {
-                if (!this.targetId) return;
-                this.sendBridgeCommand(
-                  this.targetId,
-                  { type: "run_slash", command: "compact", mode: "send" },
-                  cx,
-                  "Compact failed",
-                );
-              };
-
-              const thinkingBarsLit = (() => {
-                if (!thinkingLower || thinkingLower === "off" || thinkingLower === "none") return 0;
-                if (thinkingLower === "minimal" || thinkingLower === "low") return 1;
-                if (thinkingLower === "medium") return 2;
-                return 3;
-              })();
-              const thinkingBarCol = isWorking
-                ? phaseLaserCol
-                : (t.accent || "#e35d3c");
-
-              const modelKeycap = h_flex()
-                .id("deck-model-identity-keycap")
-                .w_full()
-                .h(30)
-                .relative()
-                .bg("#05070b")
-                .border_1()
-                .border_color("#ffffff16")
-                .px(9)
-                .gap(6)
-                .items_center()
-                .overflow_hidden()
-                .cursor_pointer()
-                .hover((s) => s.bg("#0c0f17").border_color("#ffffff30"))
-                // Left 3px full-height pulsing status blade
-                .child(
-                  div()
-                    .absolute()
-                    .left(0)
-                    .top(0)
-                    .bottom(0)
-                    .w(3)
-                    .bg(modelLedCol)
-                    .when(Boolean(modelBladeLoop), (d) =>
-                      d.loop("opacity", modelBladeLoop),
-                    ),
-                )
-                .child(
-                  div()
-                    .flex_1()
-                    .min_w(0)
-                    .truncate()
-                    .font_family(displayFont())
-                    .text_size(11.5)
-                    .font_weight(700)
-                    .line_height(1.1)
-                    .text_color("#eceae4")
-                    .child(modelName),
-                )
-                // Right: 3-Bar Stepped Physical Thinking Indicator (4px, 8px, 12px)
-                .child(
-                  h_flex()
-                    .items_end()
-                    .gap(1.5)
-                    .flex_none()
-                    .h(12)
-                    .child(
-                      div()
-                        .w(2.5)
-                        .h(4)
-                        .bg(thinkingBarsLit >= 1 ? thinkingBarCol : "#ffffff1a")
-                        .when(thinkingBarsLit < 1, (b) => b.border_1().border_color("#ffffff12")),
-                    )
-                    .child(
-                      div()
-                        .w(2.5)
-                        .h(8)
-                        .bg(thinkingBarsLit >= 2 ? thinkingBarCol : "#ffffff1a")
-                        .when(thinkingBarsLit < 2, (b) => b.border_1().border_color("#ffffff12")),
-                    )
-                    .child(
-                      div()
-                        .w(2.5)
-                        .h(12)
-                        .bg(thinkingBarsLit >= 3 ? thinkingBarCol : "#ffffff1a")
-                        .when(thinkingBarsLit < 3, (b) => b.border_1().border_color("#ffffff12")),
-                    ),
-                );
-
-              const buildModelLensContent = () =>
-                renderOpticalLensShell({
-                width: 310,
-                accentCol: pendingAsk ? t.blocked : isWorking ? t.working : t.accent,
-                eyebrow: `${providerName ? String(providerName).toUpperCase() : "MODEL"}${
-                  turns > 0 ? ` · T#${String(turns).padStart(2, "0")}` : ""
-                }`,
-                title: modelName,
-                badge: isCustomModel
-                  ? "CUSTOM"
-                  : pendingAsk
-                    ? "ASK USER"
-                    : isWorking
-                      ? "LIVE"
-                      : "IDLE",
-                t,
-                pal,
-                body: [
-                  h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(6)
-                    .text_size(9.5)
-                    .child(
-                      div()
-                        .text_color(t.muted)
-                        .child(`Thinking: ${thinking ? String(thinking).toUpperCase() : "OFF"}`),
-                    )
-                    .when(Boolean(this.targetId), (el) =>
-                      el.child(
-                        div()
-                          .text_color(isPinnedNow ? t.accent : pal.steel)
-                          .child(isPinnedNow ? `[${this.targetId} · PINNED]` : `[${this.targetId}]`),
-                      ),
-                    ),
-                  Boolean(tel.cwd || pathTail.fullPath)
-                    ? div()
-                        .w_full()
-                        .truncate()
-                        .text_size(9)
-                        .text_color("#9096a2")
-                        .child(tel.cwd || pathTail.fullPath)
-                    : null,
-                  h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(6)
-                    .text_size(9)
-                    .child(
-                      div()
-                        .text_color(freshness?.stale ? t.blocked : t.dim)
-                        .child(
-                          freshness?.stale
-                            ? `Telemetry stale (${freshness.label || "old"})`
-                            : `Sync: ${freshness?.label || "live"}`,
-                        ),
-                    )
-                    .when(isCustomModel, (el) =>
-                      el.child(
-                        div()
-                          .px(3)
-                          .bg(withAlpha(t.ansi3, "22"))
-                          .font_bold()
-                          .text_color(t.ansi3)
-                          .child("OUTSIDE TIER"),
-                      ),
-                    ),
-                ],
-                footer: [
-                  isWorking && this.targetId
-                    ? renderLensActionButton({
-                        id: "deck-main-abort",
-                        label: "ABORT ◼",
-                        danger: true,
-                        onClick: (_e, cx) => this.abortMainTurn(cx),
-                        t,
-                        pal,
-                      })
-                    : null,
-                  this.targetId
-                    ? renderLensActionButton({
-                        id: "deck-model-lens-compact",
-                        label: "COMPACT",
-                        onClick: (_e, cx) => compactAction(cx),
-                        t,
-                        pal,
-                      })
-                    : null,
-                  renderLensActionButton({
-                    id: "deck-model-lens-ledger",
-                    label: "LEDGER",
-                    primary: false,
-                    onClick: () => this.openLedgerModal(),
-                    t,
-                    pal,
+      .child(zone1El)
+      .child(zone2El)
+      .when(fireState.state !== "idle", (wrap) =>
+        wrap.child(
+          h_flex()
+            .id("deck-fire-control-status")
+            .w_full()
+            .h(16)
+            .px(6)
+            .gap(4)
+            .items_center()
+            .border_l(2)
+            .border_color(fcStripCol)
+            .bg(withAlpha(fcStripCol, "18"))
+            .child(
+              div()
+                .size(4)
+                .rounded_full()
+                .flex_none()
+                .bg(fcStripCol)
+                .when(fireState.state === "armed" && mp.ambient, (d) =>
+                  d.loop("opacity", {
+                    from: 0.25,
+                    to: 1.0,
+                    period: 650,
+                    easing: "ease-in-out",
                   }),
-                ],
-              });
-
-              let tierDetentEl = null;
-              if (hasDetentPopover) {
-                const detentLabel = armedTierCmd
-                  ? `↻ ${String(armedTierCmd).toUpperCase()}`
-                  : activeTier
-                    ? String(activeTier.cmdName).toUpperCase()
-                    : tierItems.length > 0
-                      ? "TIER"
-                      : "CMD";
-                const detentBg = armedTierCmd
-                  ? t.working
-                  : activeTier
-                    ? t.accent
-                    : undefined;
-                const isDetentActive = Boolean(armedTierCmd || activeTier);
-                const detentTrigger = h_flex()
-                  .id("deck-tier-detent-switch")
-                  .relative()
-                  .flex_none()
-                  .h(30)
-                  .pl(10)
-                  .pr(8)
-                  .gap(4)
-                  .items_center()
-                  .cursor_pointer()
-                  .overflow_hidden()
-                  .hover((s) => s.opacity(0.9))
-                  .child(
-                    renderArmedToggleShell({
-                      fillCol: detentBg || "#1a1f2b",
-                      stripeCol: isDetentActive ? "#00000028" : "#ffffff08",
-                      borderCol: isDetentActive ? "#ffffff55" : "#ffffff24",
-                      active: isDetentActive,
-                      canPaint,
-                    }),
-                  )
-                  .child(div().absolute().top(0).left(0).right(0).h(1).bg("#ffffff3a"))
-                  .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#00000046"))
-                  .child(
-                    h_flex()
-                      .absolute()
-                      .left(3.5)
-                      .top("50%")
-                      .mt(-4)
-                      .gap(1)
-                      .child(div().w(1).h(8).bg("#00000038"))
-                      .child(div().w(1).h(8).bg("#ffffff24")),
-                  )
-                  .when(Boolean(armedTierCmd), (el) =>
-                    el.child(
-                      div()
-                        .relative()
-                        .size(4)
-                        .flex_none()
-                        .rounded_full()
-                        .bg(pal.inkOnPlate)
-                        .when(mp.ambient, (d) =>
-                          d.loop("opacity", {
-                            from: 0.25,
-                            to: 1.0,
-                            period: 650,
-                            easing: "ease-in-out",
-                          }),
-                        ),
-                    ),
-                  )
-                  .child(
-                    div()
-                      .relative()
-                      .font_family(monoFont())
-                      .text_size(9.5)
-                      .font_bold()
-                      .line_height(1.0)
-                      .text_color(isDetentActive ? pal.inkOnPlate : pal.ink)
-                      .child(detentLabel),
-                  )
-                  .child(
-                    div()
-                      .relative()
-                      .font_family(monoFont())
-                      .text_size(8.5)
-                      .line_height(1.0)
-                      .text_color(isDetentActive ? pal.inkOnPlate : "#9ea4b0")
-                      .child("▾"),
-                  );
-
-                const fcCol =
-                  fireState.state === "armed"
-                    ? t.working
-                    : fireState.state === "engaged"
-                      ? (t.done ?? t.ansi2)
-                      : t.ansi1;
-                const fcLabel =
-                  fireState.state === "armed"
-                    ? "ARMED"
-                    : fireState.state === "engaged"
-                      ? "ENGAGED"
-                      : "REJECTED";
-                const fcDetail = fireState.message
-                  ? ` · ${fireState.message}`
-                  : fireState.cmdType
-                    ? ` · ${String(fireState.cmdType).toUpperCase()}`
-                    : "";
-
-                const activeCaptionTier = armedTier || activeTier;
-                const buildTierPopoverContent = () =>
-                  renderOpticalLensShell({
-                  width: 256,
-                  accentCol: armedTierCmd ? t.working : t.accent,
-                  eyebrow: "FIRE CONTROL // MODE",
-                  title: activeTier
-                    ? `/${String(activeTier.cmdName).toUpperCase()}`
-                    : tierItems.length > 0
-                      ? "CUSTOM MODEL"
-                      : "SESSION COMMANDS",
-                  badge: fireState.state !== "idle" ? fcLabel : null,
-                  t,
-                  pal,
-                  body: [
-                    tierItems.length > 0
-                      ? v_flex()
-                          .w_full()
-                          .gap(4)
-                          .child(
-                            h_flex()
-                              .id("deck-tier-row")
-                              .w_full()
-                              .flex_wrap()
-                              .gap(4)
-                              .children(
-                                tierItems.map((item) => {
-                                  const active = Boolean(item.active);
-                                  const busy = this.tierBusyCmd === item.cmdName;
-                                  const queued = armedTierCmd === item.cmdName;
-                                  const labelText = `/${String(item.cmdName).toUpperCase()}`;
-                                  return renderKeycap({
-                                    id: `deck-tier-${item.cmdName}`,
-                                    height: 22,
-                                    px: 7,
-                                    gap: 3,
-                                    flex1: tierItems.length <= 4,
-                                    engaged: (active && !queued) || queued,
-                                    engagedBg: queued ? t.working : t.accent,
-                                    engagedFg: pal.inkOnPlate,
-                                    active: false,
-                                    onMouseDown: stop,
-                                    onClick: (_e, cx) => {
-                                      cx?.stop_propagation?.();
-                                      this.selectTier(item.cmdName, cx);
-                                    },
-                                    child: busy
-                                      ? svg("mods/pi-deck/icons/spinner.svg")
-                                          .size(10)
-                                          .text_color(active || queued ? pal.inkOnPlate : t.accent)
-                                          .when(mp.spin, (s) => s.spin(900))
-                                      : div()
-                                          .font_family(monoFont())
-                                          .text_size(9.5)
-                                          .font_bold()
-                                          .text_color(
-                                            active || queued ? pal.inkOnPlate : pal.ink,
-                                          )
-                                          .truncate()
-                                          .child(queued ? `↻ ${labelText}` : labelText),
-                                  });
-                                }),
-                              ),
-                          )
-                          .when(Boolean(activeCaptionTier), (el) =>
-                            el.child(
-                              div()
-                                .w_full()
-                                .text_size(8.5)
-                                .text_color(t.muted)
-                                .truncate()
-                                .child(
-                                  [
-                                    `${activeCaptionTier.provider}/${activeCaptionTier.model}`,
-                                    activeCaptionTier.thinking
-                                      ? `(${activeCaptionTier.thinking})`
-                                      : null,
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" "),
-                                ),
-                            ),
-                          )
-                      : null,
-                    fireState.state !== "idle"
-                      ? h_flex()
-                          .w_full()
-                          .px(6)
-                          .py(3)
-                          .gap(5)
-                          .items_center()
-                          .border_l(2)
-                          .border_color(fcCol)
-                          .bg(withAlpha(fcCol, "18"))
-                          .child(
-                            div()
-                              .size(4)
-                              .flex_none()
-                              .rounded_full()
-                              .bg(fcCol),
-                          )
-                          .child(
-                            div()
-                              .flex_1()
-                              .min_w(0)
-                              .text_size(8.5)
-                              .font_bold()
-                              .text_color(fcCol)
-                              .truncate()
-                              .child(`${fcLabel}${fcDetail}`),
-                          )
-                      : null,
-                    isWorking
-                      ? h_flex()
-                          .w_full()
-                          .pt(2)
-                          .border_t(1)
-                          .border_color("#ffffff12")
-                          .child(
-                            renderKeycap({
-                              id: "deck-popover-abort-turn",
-                              height: 22,
-                              px: 8,
-                              fullWidth: true,
-                              active: true,
-                              accentCol: t.ansi1 || t.blocked,
-                              onMouseDown: stop,
-                              onClick: (_e, cx) => {
-                                cx?.stop_propagation?.();
-                                this.abortMainTurn(cx);
-                              },
-                              child: h_flex()
-                                .w_full()
-                                .justify_center()
-                                .items_center()
-                                .font_family(monoFont())
-                                .text_size(9)
-                                .font_bold()
-                                .text_color(t.ansi1 || t.blocked)
-                                .child("ABORT TURN ◼"),
-                            }),
-                          )
-                      : null,
-                    hasPromptBar
-                      ? v_flex()
-                          .w_full()
-                          .pt(3)
-                          .gap(3)
-                          .border_t(1)
-                          .border_color("#ffffff12")
-                          .child(
-                            div()
-                              .text_size(8)
-                              .font_bold()
-                              .text_color(t.dim)
-                              .child("PROMPTS"),
-                          )
-                          .child(
-                            h_flex()
-                              .w_full()
-                              .flex_wrap()
-                              .gap(4)
-                              .children(
-                                tel.promptBar.map((item) => {
-                                  const isProject = item.scope === "project";
-                                  const hasHint = Boolean(item.argumentHint);
-                                  return renderKeycap({
-                                    id: `deck-prompt-${item.name}`,
-                                    height: 20,
-                                    px: 6,
-                                    gap: 3,
-                                    active: isProject,
-                                    accentCol: isProject ? t.accent : undefined,
-                                    onMouseDown: (e, cx) => {
-                                      cx?.stop_propagation?.();
-                                      if (e?.button === "right") {
-                                        this.openCommandModal(item, this.targetId);
-                                      }
-                                    },
-                                    onClick: (_e, cx) => {
-                                      cx?.stop_propagation?.();
-                                      if (hasHint) {
-                                        this.openCommandModal(item, this.targetId);
-                                      } else {
-                                        this.sendBridgeCommand(
-                                          this.targetId,
-                                          { type: "run_slash", command: item.name, mode: "send" },
-                                          cx,
-                                          `/${item.name} failed`,
-                                        );
-                                      }
-                                    },
-                                    child: div()
-                                      .font_family(monoFont())
-                                      .text_size(8.5)
-                                      .font_semibold()
-                                      .text_color(isProject ? pal.ink : t.muted)
-                                      .child(
-                                        `▸ /${String(item.name).toUpperCase()}${hasHint ? "…" : ""}`,
-                                      ),
-                                  });
-                                }),
-                              ),
-                          )
-                      : null,
-                  ],
-                });
-
-                tierDetentEl = wrapLazyPopoverLens({
-                  owner: this,
-                  stateKey: "_activePopoverId",
-                  id: "deck-tier-popover",
-                  anchor: "bottom_right",
-                  trigger: detentTrigger,
-                  buildContent: buildTierPopoverContent,
-                });
-              }
-
-              const fcStripCol =
-                fireState.state === "armed"
-                  ? t.working
-                  : fireState.state === "engaged"
-                    ? (t.done ?? t.ansi2)
-                    : t.ansi1;
-              const fcStripLabel =
-                fireState.state === "armed"
-                  ? "ARMED"
-                  : fireState.state === "engaged"
-                    ? "ENGAGED"
-                    : "REJECTED";
-              const fcStripDetail = fireState.message
-                ? ` · ${fireState.message}`
-                : fireState.cmdType
-                  ? ` · ${String(fireState.cmdType).toUpperCase()}`
-                  : "";
-
-              return v_flex()
-                .w_full()
+                ),
+            )
+            .child(
+              div()
+                .flex_1()
                 .min_w(0)
-                .gap(4)
-                .child(
-                  h_flex()
-                    .w_full()
-                    .h(32)
-                    .min_w(0)
-                    .gap(8)
-                    .items_center()
-                    .child(
-                      div()
-                        .flex_1()
-                        .min_w(0)
-                        .child(
-                          wrapLazyHoverLens({
-                            owner: this,
-                            stateKey: "_activeHoverLensId",
-                            id: "deck-model-identity-lens",
-                            anchor: "top_left",
-                            openDelay: 120,
-                            closeDelay: 220,
-                            trigger: modelKeycap,
-                            buildContent: buildModelLensContent,
-                          }),
-                        ),
-                    )
-                    .when(Boolean(tierDetentEl), (row) => row.child(tierDetentEl)),
-                )
-                .when(fireState.state !== "idle", (wrap) =>
-                  wrap.child(
-                    h_flex()
-                      .id("deck-fire-control-status")
-                      .w_full()
-                      .h(16)
-                      .px(5)
-                      .gap(4)
-                      .items_center()
-                      .border_l(2)
-                      .border_color(fcStripCol)
-                      .bg(withAlpha(fcStripCol, "18"))
-                      .child(
-                        div()
-                          .size(4)
-                          .rounded_full()
-                          .flex_none()
-                          .bg(fcStripCol)
-                          .when(fireState.state === "armed" && mp.ambient, (d) =>
-                            d.loop("opacity", {
-                              from: 0.25,
-                              to: 1.0,
-                              period: 650,
-                              easing: "ease-in-out",
-                            }),
-                          ),
-                      )
-                      .child(
-                        div()
-                          .flex_1()
-                          .min_w(0)
-                          .font_family(monoFont())
-                          .text_size(8.5)
-                          .font_bold()
-                          .text_color(fcStripCol)
-                          .truncate()
-                          .child(`${fcStripLabel}${fcStripDetail}`),
-                      ),
-                  ),
-                );
-            })(),
-          )
-          // Crisp 12px machined breathing zone between Master Switch and FCS Visor
-          .child(
-            v_flex()
-              .w_full()
-              .h(12)
-              .flex_none()
-              .justify_center()
-              .child(div().w_full().h(1).bg("#ffffff12"))
-              .child(div().w_full().h(1).bg("#00000066")),
-          )
-          // Row 2: Monolithic FCS Visor (Reactor Tachometer + Coaxial BURN×CACHE Bus + Fused Kinetic Scope)
-          .child(
-            renderMonolithicFcsVisor({
-              tel,
-              pct,
-              tokensText: `${tel.context?.estimated ? "~" : ""}${tokensText}`,
-              winText,
-              freeText: freeShortText,
-              contextTooltip: `Context ${tel.context?.estimated ? "~" : ""}${tokensText} / ${winText}${
-                remainingText ? ` (${remainingText})` : ""
-              }`,
-              statusLabel: contextStatusLabel,
-              color: barCol,
-              compaction: cockpit?.compaction,
-              compactionBudget,
-              budget: compactionBudget,
-              costRollup,
-              turns,
-              turnStartedAt: cockpit?.turnStartedAt ?? null,
-              sessionStartedAt: tel?.startedAt ?? null,
-              totalCostText,
-              costInt,
-              costDec,
-              subCostText,
-              ledger24hText,
-              costTooltip,
-              hasSubCostBar,
-              mainCostPct,
-              subCostPct,
-              totalCostNum: costRollup.totalCost ?? 0,
-              onOpenLedger: () => this.openLedgerModal(),
-              onOpenCostLedger: () => this.openLedgerModal(),
-              onCompact: (cx) => {
-                if (!this.targetId) return;
-                this.sendBridgeCommand(
-                  this.targetId,
-                  { type: "run_slash", command: "compact", mode: "send" },
-                  cx,
-                  "Compact failed",
-                );
-              },
-              deck: this,
-              cachePct,
-              cacheParts,
-              cacheSub,
-              cacheFill,
-              cacheBarCol,
-              cacheTooltip,
-              speedVal,
-              speedParts,
-              speedLive,
-              speedActive,
-              peakSpeedVal,
-              idlePeakParts,
-              ttftMs,
-              ttftParts,
-              toolCalls,
-              toolErrors,
-              osc,
-              cockpit,
-              freshness,
-              phaseSpectrum,
-              now,
-              isWorking,
-              tacticalAlert,
-              visorWidth: this.cockpitWidth ? Math.max(180, this.cockpitWidth - 26) : 220,
-              t,
-              ts,
-              mp,
-            }),
-          )
-          // Row 3 (conditional): Chamfered Tactical Tool Scanner Blade
-          .when(Boolean(activeTool), (el) =>
-            el.child(
-              v_flex()
-                .w_full()
-                .gap(0)
-                .child(div().w_full().h(10).flex_none())
-                .child(
-              h_flex()
-                .relative()
-                .w_full()
-                .h(24)
-                .overflow_hidden()
-                .child(
-                  renderChamferFrame({
-                    cutX: 2.6,
-                    cutY: 25,
-                    fillFrom: withAlpha(t.raised, "dd"),
-                    fillTo: withAlpha(t.surface, "ee"),
-                    fillAngle: 95,
-                    borderCol: withAlpha(t.working, "55"),
-                    accentCol: t.working,
-                    slashCol: "#ffffff06",
-                  }),
-                )
-                .when(isWorking && mp.ambient, (el) =>
-                  el.child(
-                    div()
-                      .absolute()
-                      .top(0)
-                      .left(1)
-                      .right("3%")
-                      .h(1.5)
-                      .bg(phaseLaserCol)
-                      .loop("opacity", {
-                        from: 0.3,
-                        to: 1.0,
-                        period: 1150,
-                        easing: "ease-in-out",
-                      }),
-                  ),
-                )
-                .child(
-                  h_flex()
-                    .relative()
-                    .flex_1()
-                    .min_w(0)
-                    .px(7)
-                    .gap(5)
-                    .items_center()
-                    .child(
-                      div()
-                        .size(4)
-                        .flex_none()
-                        .bg(t.working)
-                        .when(mp.ambient, (d) =>
-                          d.loop("opacity", { from: 0.35, to: 1.0, period: 950, easing: "ease-in-out" }),
-                        ),
-                    )
-                    .child(
-                      div()
-                        .flex_none()
-                        .px(4)
-                        .bg(withAlpha(t.working, "28"))
-                        .border_l(1.5)
-                        .border_color(t.working)
-                        .font_family(monoFont())
-                        .text_size(ts.micro)
-                        .font_bold()
-                        .text_color(t.working)
-                        .child(String(activeTool.name).toUpperCase()),
-                    )
-                    .when(Boolean(activeTool.target), (e) =>
-                      e.child(
-                        div()
-                          .flex_1()
-                          .min_w(0)
-                          .font_family(monoFont())
-                          .text_size(ts.label)
-                          .text_color(t.foreground)
-                          .truncate()
-                          .child(activeTool.target),
-                      ),
-                    )
-                    .when(!activeTool.target, (e) => e.child(div().flex_1()))
-                    .when(activeToolElapsedMs !== null, (e) =>
-                      e.child(
-                        div()
-                          .flex_none()
-                          .font_family(monoFont())
-                          .text_size(ts.label)
-                          .font_bold()
-                          .text_color(t.working)
-                          .child(formatDuration(activeToolElapsedMs)),
-                      ),
-                    ),
-                ),
-                ),
+                .font_family(monoFont())
+                .text_size(8.5)
+                .font_bold()
+                .text_color(fcStripCol)
+                .truncate()
+                .child(`${fcStripLabel}${fcStripDetail}`),
             ),
-          )
-          // Row 3.5 (conditional): ask_user Inline Decision Alert Card
-          .when(Boolean(pendingAsk), (el) => {
-            const askOpts = Array.isArray(pendingAsk?.options) ? pendingAsk.options.slice(0, 6) : [];
-            return el.child(
-              v_flex()
-                .w_full()
-                .gap(0)
-                .child(div().w_full().h(10).flex_none())
-                .child(
-              v_flex()
-                .id("deck-pending-ask-card")
-                .relative()
-                .w_full()
-                .overflow_hidden()
-                .p(8)
-                .gap(5)
-                .child(
-                  renderChamferFrame({
-                    cutX: 3.2,
-                    cutY: 10,
-                    fillFrom: withAlpha(t.blocked, "22"),
-                    fillTo: withAlpha(t.background, "f2"),
-                    borderCol: withAlpha(t.blocked, "aa"),
-                    accentCol: t.blocked,
-                    slashCol: withAlpha(t.blocked, "14"),
-                  }),
-                )
-                .child(
-                  h_flex()
-                    .relative()
-                    .w_full()
-                    .gap(5)
-                    .items_center()
-                    .child(
-                      div()
-                        .size(5)
-                        .rounded_full()
-                        .flex_none()
-                        .bg(t.blocked)
-                        .when(mp.ambient, (d) =>
-                          d.loop("opacity", { from: 0.3, to: 1.0, period: 750, easing: "ease-in-out" }),
-                        ),
-                    )
-                    .child(
-                      div()
-                        .flex_1()
-                        .min_w(0)
-                        .font_family(monoFont())
-                        .text_size(9.5)
-                        .font_bold()
-                        .text_color(t.blocked)
-                        .truncate()
-                        .child(pendingAsk.title || "DECISION REQUIRED // ASK_USER"),
-                    )
-                    .when((pendingAsk.questionCount ?? 1) > 1, (q) =>
-                      q.child(
-                        div()
-                          .flex_none()
-                          .font_family(monoFont())
-                          .text_size(9)
-                          .font_bold()
-                          .text_color(t.muted)
-                          .child(`${pendingAsk.questionCount}Q`),
-                      ),
-                    ),
-                )
-                .when(Boolean(pendingAsk.prompt), (q) =>
-                  q.child(
-                    div()
-                      .relative()
-                      .w_full()
-                      .text_size(10.5)
-                      .text_color(t.foreground)
-                      .child(String(pendingAsk.prompt)),
-                  ),
-                )
-                .when(askOpts.length > 0, (q) =>
-                  q.child(
-                    h_flex()
-                      .relative()
-                      .w_full()
-                      .flex_wrap()
-                      .gap(3.5)
-                      .children(
-                        askOpts.map((opt, idx) =>
-                          div()
-                            .id(`deck-ask-opt-${idx}`)
-                            .px(5)
-                            .py(1.5)
-                            .border_1()
-                            .border_color(withAlpha(t.blocked, "66"))
-                            .bg(withAlpha(t.background, "cc"))
-                            .font_family(monoFont())
-                            .text_size(9)
-                            .text_color(t.foreground)
-                            .child(String(opt)),
-                        ),
-                      ),
-                  ),
-                )
-                .child(
-                  h_flex()
-                    .relative()
-                    .w_full()
-                    .justify_end()
-                    .child(
-                      div()
-                        .id("deck-ask-focus-btn")
-                        .relative()
-                        .h(20)
-                        .px(8)
-                        .overflow_hidden()
-                        .font_family(monoFont())
-                        .text_size(9)
-                        .font_bold()
-                        .text_color(t.foreground)
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .hover((s) => s.bg(withAlpha(t.blocked, "33")))
-                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                        .on_click(() => {
-                          if (this.targetId) run("agent.focus", { terminal: this.targetId });
-                        })
-                        .child(
-                          renderChamferFrame({
-                            cutX: 12,
-                            cutY: 26,
-                            fillFrom: withAlpha(t.blocked, "38"),
-                            borderCol: t.blocked,
-                            accentCol: t.blocked,
-                          }),
-                        )
-                        .child(div().relative().child("FOCUS TO ANSWER ▸")),
-                    ),
-                ),
-                ),
-            );
-          }),
+        ),
       );
   }
 
@@ -5242,7 +4952,7 @@ export default class PiDeck extends View {
 
     return renderOpticalLensShell({
       width: 304,
-      accentCol: t.ansi3,
+      accentCol: GYRO_CHROMATIC.titaniumMid,
       eyebrow: "TOUCHED // OVERFLOW",
       title: `+${items.length} FILES`,
       badge: `+${totalAdd} -${totalDel}`,
@@ -5255,7 +4965,12 @@ export default class PiDeck extends View {
           .children(
             shown.map((f) => {
               const { name } = splitRelPath(f.displayLabel || f.relPath || f.basename);
-              const markColor = f.mark === "N" ? t.ansi2 : f.mark === "D" ? t.ansi1 : t.ansi3;
+              const markColor =
+                f.mark === "N"
+                  ? GYRO_CHROMATIC.mineralIce
+                  : f.mark === "D"
+                    ? GYRO_CHROMATIC.ember
+                    : GYRO_CHROMATIC.titaniumMid;
               const add = Math.max(0, Number(f.added) || 0);
               const del = Math.max(0, Number(f.removed) || 0);
               return h_flex()
@@ -5286,7 +5001,7 @@ export default class PiDeck extends View {
                     .flex_none()
                     .font_family(monoFont())
                     .text_size(7.5)
-                    .text_color(t.ansi2)
+                    .text_color(GYRO_CHROMATIC.mineralIce)
                     .child(add > 0 ? `+${add}` : ""),
                 )
                 .child(
@@ -5294,7 +5009,7 @@ export default class PiDeck extends View {
                     .flex_none()
                     .font_family(monoFont())
                     .text_size(7.5)
-                    .text_color(t.ansi1)
+                    .text_color(GYRO_CHROMATIC.ember)
                     .child(del > 0 ? `-${del}` : ""),
                 );
             }),
@@ -5334,8 +5049,13 @@ export default class PiDeck extends View {
   buildTouchedFileLoupe(file, t, opts = {}) {
     const pal = deckPalette(t);
     const { name } = splitRelPath(file.displayLabel || file.relPath || file.basename);
-    const markColor = file.mark === "N" ? t.ansi2 : file.mark === "D" ? t.ansi1 : t.ansi3;
-    const workerCol = file.workerRole ? (t[roleVisual(file.workerRole).colorKey] ?? t.accent) : t.accent;
+    const markColor =
+      file.mark === "N"
+        ? GYRO_CHROMATIC.mineralIce
+        : file.mark === "D"
+          ? GYRO_CHROMATIC.ember
+          : GYRO_CHROMATIC.titaniumMid;
+    const workerCol = resolveMineralRoleColor(file.workerRole, t);
     const actorLabel = file.byWorker
       ? String(file.workerRole || "SUB").toUpperCase()
       : "MAIN";
@@ -5391,11 +5111,13 @@ export default class PiDeck extends View {
               .flex_none()
               .px(3.5)
               .py(0.5)
-              .bg(markColor)
+              .bg("#040406")
+              .border_1()
+              .border_color(withAlpha(markColor, "98"))
               .font_family(monoFont())
               .text_size(8.5)
               .font_bold()
-              .text_color(pal.inkOnPlate)
+              .text_color("#f4f1ea")
               .child(file.mark || "M"),
           )
           .child(
@@ -5445,12 +5167,12 @@ export default class PiDeck extends View {
               .font_bold()
               .child(
                 div()
-                  .text_color(file.added > 0 ? t.ansi2 : t.dim)
+                  .text_color(file.added > 0 ? GYRO_CHROMATIC.mineralIce : t.dim)
                   .child(`+${file.added || 0}`),
               )
               .child(
                 div()
-                  .text_color(file.removed > 0 ? t.ansi1 : t.dim)
+                  .text_color(file.removed > 0 ? GYRO_CHROMATIC.ember : t.dim)
                   .child(`-${file.removed || 0}`),
               ),
           ),
@@ -5475,10 +5197,14 @@ export default class PiDeck extends View {
                         .line_height(1.33)
                         .truncate()
                         .when(isAdd, (el) =>
-                          el.bg(withAlpha(t.ansi2, "14")).text_color(t.ansi2),
+                          el
+                            .bg(withAlpha(GYRO_CHROMATIC.mineralIce, "16"))
+                            .text_color(GYRO_CHROMATIC.mineralIce),
                         )
                         .when(isDel, (el) =>
-                          el.bg(withAlpha(t.ansi1, "14")).text_color(t.ansi1),
+                          el
+                            .bg(withAlpha(GYRO_CHROMATIC.ember, "16"))
+                            .text_color(GYRO_CHROMATIC.ember),
                         )
                         .when(isHunk, (el) => el.text_color("#7a869a"))
                         .when(!isAdd && !isDel && !isHunk, (el) =>
@@ -5545,11 +5271,24 @@ export default class PiDeck extends View {
     if (dirTail.length > 20 && parentParts.length > 1) {
       dirTail = parentParts[parentParts.length - 1];
     }
-    const markColor = file.mark === "N" ? t.ansi2 : file.mark === "D" ? t.ansi1 : t.ansi3;
     const selected = this.selectedDiffKey === file.key;
-    const workerCol = file.workerRole ? (t[roleVisual(file.workerRole).colorKey] ?? t.accent) : t.accent;
+    const workerCol = resolveMineralRoleColor(file.workerRole, t);
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
     const isHovered = this._workspaceReticleKey === file.key;
+    const bladeCol =
+      selected || isHot
+        ? t.accent || GYRO_CHROMATIC.vermilion
+        : isHovered
+          ? GYRO_CHROMATIC.titaniumBright
+          : file.mark === "D"
+            ? "#7a4442"
+            : file.mark === "N"
+              ? GYRO_CHROMATIC.mineralSlate
+              : "#363944";
+    const rowWorkerCol =
+      file.byWorker && !isHot && !selected && !isHovered
+        ? withAlpha(workerCol, "80")
+        : workerCol;
     const bladeH = selected ? 18 : isHot || isHovered ? 15 : 10;
 
     return h_flex()
@@ -5564,12 +5303,19 @@ export default class PiDeck extends View {
       .items_center()
       .overflow_hidden()
       .cursor_pointer()
-      .bg("#05070b")
+      .bg("#040406")
       .border_1()
-      .border_color("#ffffff0c")
-      .when(selected, (e) => e.bg(MONOLITH_SURFACE.keycapBgHover).border_color("#ffffff24"))
+      .border_color(
+        selected
+          ? withAlpha(t.accent || "#e35d3c", "b8")
+          : isHot
+            ? withAlpha(t.accent || "#e35d3c", "58")
+            : "#181a22",
+      )
       .when(!selected, (e) =>
-        e.hover((s) => s.bg(MONOLITH_SURFACE.keycapBgHover).border_color("#ffffff1c")),
+        e.hover((s) =>
+          s.border_color(isHot ? t.accent || "#e35d3c" : "#cbd5e1b0"),
+        ),
       )
       .when(Boolean(file.absPath), (e) => e.drag_paths([file.absPath]))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -5590,14 +5336,14 @@ export default class PiDeck extends View {
               .flex_none()
               .overflow_hidden()
               .when(mp.spring, (el) => el.spring("height", { response: 200, damping: 0.82 }))
-              .child(div().w_full().flex_1().bg(markColor))
-              .child(div().w_full().flex_1().bg(workerCol))
+              .child(div().w_full().flex_1().bg(bladeCol))
+              .child(div().w_full().flex_1().bg(rowWorkerCol))
           : div()
               .id(`deck-touched-blade-${file.relPath || file.key}`)
               .w(2.5)
               .h(bladeH)
               .flex_none()
-              .bg(markColor)
+              .bg(bladeCol)
               .when(mp.spring, (el) => el.spring("height", { response: 200, damping: 0.82 })),
       )
       .child(
@@ -5612,7 +5358,7 @@ export default class PiDeck extends View {
               .flex_none()
               .text_size(11)
               .font_medium()
-              .text_color(pal.ink)
+              .text_color(selected || isHot ? "#f2efe9" : "#cccac4")
               .child(fileName),
           )
           .when(Boolean(dirTail), (el) =>
@@ -5620,7 +5366,7 @@ export default class PiDeck extends View {
               div()
                 .min_w(0)
                 .text_size(8.5)
-                .text_color("#64748b")
+                .text_color(GYRO_CHROMATIC.titaniumDim)
                 .truncate()
                 .child(dirTail),
             ),
@@ -5887,28 +5633,51 @@ export default class PiDeck extends View {
         .relative()
         .w_full()
         .h(36)
-        .px(10)
+        .px(8)
         .py(4)
         .justify_between()
         .overflow_hidden()
+        .bg("#040406")
+        .border_1()
+        .border_color(
+          isSelected
+            ? withAlpha(podAccentCol || t.accent, "c8")
+            : isAgentWorking || isAgentBlocked
+              ? withAlpha(podAccentCol || t.accent, "88")
+              : "#1c1e26",
+        )
         .cursor_pointer()
         .on_mouse_down("left", stop)
         .on_click(() => focusAgent(a))
-        .hover((s) => s.opacity(0.92))
-        .child(
-          renderSlantedPodShell({
-            skewPct: 8,
-            fillFrom: isSelected ? "#202534" : "#10131b",
-            fillTo: isSelected ? "#11141e" : "#080a0f",
-            borderCol: isSelected
-              ? isAgentWorking
-                ? withAlpha(t.working, "bb")
-                : "#ffffff48"
-              : "#ffffff18",
-            accentCol: podAccentCol,
-            engaged: isAgentBlocked,
-            canPaint,
-          }),
+        .hover((s) =>
+          s
+            .bg("#040406")
+            .border_color(
+              isSelected || isAgentWorking || isAgentBlocked
+                ? podAccentCol || t.accent
+                : "#cbd5e1b8",
+            ),
+        )
+        .when(Boolean(isSelected || isAgentWorking || isAgentBlocked), (el) =>
+          el
+            .child(
+              div()
+                .absolute()
+                .top(0)
+                .left(0)
+                .bottom(0)
+                .w(2)
+                .bg(podAccentCol || t.accent),
+            )
+            .child(
+              div()
+                .absolute()
+                .bottom(0)
+                .left(0)
+                .right(0)
+                .h(2)
+                .bg(podAccentCol || t.accent),
+            ),
         )
         // Top row: Mecha Unit Number Plate + live ECG heartbeat wave
         .child(
@@ -5927,12 +5696,14 @@ export default class PiDeck extends View {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(isAgentBlocked ? pal.inkOnPlate : "#eceae4")
+                    .bg("#040406")
+                    .border_1()
+                    .border_color(isAgentBlocked ? "#c95956" : "#cbd5e199")
                     .font_family(monoFont())
                     .text_size(9.5)
                     .font_bold()
                     .line_height(1.0)
-                    .text_color(isAgentBlocked ? t.blocked : "#0b0d13")
+                    .text_color(isAgentBlocked ? "#e27874" : "#f4f1ea")
                     .child(callsign)
                 : div()
                     .flex_none()
@@ -5950,7 +5721,7 @@ export default class PiDeck extends View {
               renderMiniHeartbeatWave({
                 series: agentTel?.cockpit?.speedHistory || [],
                 color: isAgentBlocked
-                  ? pal.inkOnPlate
+                  ? "#c95956"
                   : isAgentWorking
                     ? t.working
                     : t.accent,
@@ -5970,8 +5741,8 @@ export default class PiDeck extends View {
               renderDiscretePipBar({
                 filled: pipFilled,
                 total: 10,
-                activeCol: isAgentBlocked ? pal.inkOnPlate : agentCtxBarColor,
-                emptyCol: isAgentBlocked ? "#00000033" : "#ffffff14",
+                activeCol: isAgentBlocked ? "#c95956" : agentCtxBarColor,
+                emptyCol: "#1f2129",
                 height: 3,
                 gap: 1.5,
               }),
@@ -6226,193 +5997,59 @@ export default class PiDeck extends View {
 
   renderMechaChassisFooter(targetId, t, minHeight = 80, opts = {}) {
     const clean = Boolean(opts?.clean);
-    const compact = Boolean(opts?.compact);
-    const pal = deckPalette(t);
-    const canPaint = typeof PathBuilder?.stroke === "function";
     const rawTarget = String(targetId || "").trim();
     const unitMatch = /^t([a-z0-9]+)$/i.exec(rawTarget);
     const unitStamp = rawTarget
       ? (unitMatch ? unitMatch[1] : rawTarget).toUpperCase()
       : "02";
-    const cornerAccentPath = getChassisCornerAccentPath(canPaint);
-    const barcodeWidths = [6, 2, 4, 1.5, 5, 2, 8, 2, 4, 1.5];
-
     const compactWorkspaceHeader = (this.panelWidth ?? 296) < 250;
-    const regCorner = (top, left) =>
-      div()
-        .absolute()
-        .when(top, (e) => e.top(clean ? 38 : 5))
-        .when(!top, (e) => e.bottom(5))
-        .when(left, (e) => e.left(5))
-        .when(!left, (e) => e.right(5))
-        .size(6)
-        .child(
-          div()
-            .absolute()
-            .left(0)
-            .right(0)
-            .when(top, (e) => e.top(0))
-            .when(!top, (e) => e.bottom(0))
-            .h(1)
-            .bg("#ffffff24"),
-        )
-        .child(
-          div()
-            .absolute()
-            .top(0)
-            .bottom(0)
-            .when(left, (e) => e.left(0))
-            .when(!left, (e) => e.right(0))
-            .w(1)
-            .bg("#ffffff24"),
-        );
 
-    const chassis = renderRecessedGlass({
-      id: "deck-chassis-footer",
-      bg: clean ? "#00000000" : "#040507",
-      borderCol: clean ? "#00000000" : "#ffffff12",
-      children: [
-        clean
-          ? renderBayArmorFrame({
-              variant: "workspace",
-              fillFrom: "#111318",
-              fillTo: "#06080c",
-              borderCol: "#ffffff1c",
-              accentCol: pal.plateBg,
-              leftRailCol: "#ffffff28",
-              active: false,
-            })
-          : renderSlashOverlay("#ffffff04", 1.0, 10),
-        // Subtle top-left Bay 04 accent tick matching Bays 02 & 03
-        clean
-          ? div()
-              .absolute()
-              .top(0)
-              .left(0)
-              .w(2)
-              .h(12)
-              .bg("#ffffff24")
-          : null,
-        clean
-          ? div()
-              .relative()
-              .w_full()
-              .px(12)
-              .pt(10)
-              .child(
-                renderBayHeader({
-                  id: "deck-touched-clean-strip",
-                  index: "04",
-                  label: compactWorkspaceHeader ? "FILES" : "WORKSPACE",
-                  active: false,
-                  right: renderBayStatusPill({
-                    label: "CLEAN",
-                    color: "#6d7583",
-                    dotColor: "#525a68",
-                  }),
-                }),
-              )
-          : null,
-        regCorner(true, true),
-        regCorner(true, false),
-        regCorner(false, true),
-        regCorner(false, false),
-        // Subtle centered standby reticle when workspace is clean
-        clean
-          ? v_flex()
-              .absolute()
-              .top(34)
-              .bottom(30)
-              .left(0)
-              .right(0)
-              .items_center()
-              .justify_center()
-              .gap(5)
-              .child(
-                h_flex()
-                  .items_center()
-                  .gap(6)
-                  .child(div().w(12).h(1).bg("#ffffff12"))
-                  .child(
-                    div()
-                      .font_family(monoFont())
-                      .text_size(8)
-                      .font_bold()
-                      .line_height(1)
-                      .text_color("#4c5463")
-                      .child("+ 0 DIFFS // WORKSPACE CLEAN"),
-                  )
-                  .child(div().w(12).h(1).bg("#ffffff12")),
-              )
-          : null,
-        // Right-weighted low-opacity Mecha Unit stencil
-        div()
-          .absolute()
-          .right(12)
-          .bottom(compact ? 1 : 2)
-          .opacity(0.11)
-          .child(
-            svg("mods/pi-deck/icons/mecha-unit-02.svg")
-              .w(compact ? 72 : 104)
-              .h(compact ? 42 : 70)
-              .text_color(t.accent),
-          ),
-        // Left-bottom unit stamp + decorative precision barcode
-        v_flex()
-          .absolute()
-          .left(12)
-          .bottom(compact ? 8 : 9)
-          .gap(3)
-          .child(
-            div()
-              .font_family(monoFont())
-              .text_size(7.5)
-              .font_bold()
-              .line_height(1.0)
-              .text_color("#434a57")
-              .child(`UNIT // ${unitStamp}`),
-          )
-          .child(
-            h_flex()
-              .h(3)
-              .gap(1.5)
-              .items_center()
-              .children(
-                barcodeWidths.map((bw) =>
-                  div().w(bw).h(3).bg("#ffffff1c"),
-                ),
-              ),
-          ),
-        // Bold bottom-right 8px vermilion 45° corner accent
-        div()
-          .absolute()
-          .right(0)
-          .bottom(0)
-          .size(8)
-          .when(Boolean(cornerAccentPath), (el) =>
-            el.child(
-              globalThis.window
-                .paint_path(cornerAccentPath, t.accent)
-                .absolute()
-                .inset_0(),
+    return v_flex()
+      .id("deck-chassis-footer")
+      .relative()
+      .w_full()
+      .flex_1()
+      .min_h(minHeight)
+      .bg("#040406")
+      .overflow_hidden()
+      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#19191f"))
+      .when(clean, (el) =>
+        el.child(
+          div()
+            .w_full()
+            .px(8)
+            .pt(8)
+            .child(
+              renderBulkheadLabelRow({
+                id: "deck-touched-clean-strip",
+                label: compactWorkspaceHeader ? "FILES" : "WORKSPACE",
+                tag: "CLEAN",
+                active: false,
+              }),
             ),
-          )
-          .when(!cornerAccentPath, (el) => el.bg(t.accent)),
-      ],
-    }).w_full();
-
-    return compact
-      ? chassis.flex_none().h(minHeight)
-      : chassis.flex_1().min_h(minHeight);
+        ),
+      )
+      .child(
+        div()
+          .absolute()
+          .right(9)
+          .bottom(7)
+          .font_family(monoFont())
+          .text_size(7.5)
+          .font_bold()
+          .line_height(1.0)
+          .text_color("#363532")
+          .child(`UNIT // ${unitStamp}`),
+      );
   }
 
   renderSkillsCartridgeRack(tel, targetId, t, now = Date.now(), tacticalAlert = null) {
     const canPaint = typeof PathBuilder?.stroke === "function";
     const pal = deckPalette(t);
     const stop = (_e, cx) => cx.stop_propagation();
-    const cyanCol = "#5fb399";
-    const amberCol = "#e5a93c";
-    const dimSlateCol = "#525a68";
+    const cyanCol = GYRO_CHROMATIC.mineralIce;
+    const amberCol = GYRO_CHROMATIC.titaniumMid;
+    const dimSlateCol = GYRO_CHROMATIC.titaniumDim;
 
     const skills = tel?.skills && typeof tel.skills === "object" ? tel.skills : null;
     const rawLoaded = Array.isArray(skills?.loaded) ? skills.loaded : [];
@@ -6476,80 +6113,36 @@ export default class PiDeck extends View {
 
     const compactSkillsHeader = (this.panelWidth ?? 296) < 250;
     if (loadedCount === 0 && !this._skillsBayExpanded) {
-      return v_flex()
-        .id("deck-skills-rack")
-        .relative()
-        .w_full()
-        .h(24)
-        .flex_none()
-        .px(10)
-        .py(4)
-        .justify_center()
-        .overflow_hidden()
+      return renderBulkheadSection({
+        id: "deck-skills-rack",
+        topSeam: true,
+        bg: "#040406",
+        px: 8,
+        pt: 6,
+        pb: 6,
+        gap: 0,
+        child: renderBulkheadLabelRow({
+          id: "deck-skills-collapsed-header",
+          label: compactSkillsHeader ? "SKILLS" : "NEURAL // SKILLS",
+          tag: `0/${catalogCount} STANDBY`,
+          active: false,
+          right: [
+            div()
+              .font_family(monoFont())
+              .text_size(7.5)
+              .text_color("#4e5666")
+              .child("▾"),
+          ],
+        }),
+      })
         .cursor_pointer()
-        .hover((s) => s.opacity(0.92))
+        .hover((s) => s.bg("#040406"))
         .on_mouse_down("left", stop)
         .on_click((_ev, cx) => {
           cx?.stop_propagation?.();
           this._skillsBayExpanded = true;
           cx.notify();
-        })
-        .child(
-          renderBayArmorFrame({
-            variant: "neural",
-            bay: "neural",
-            fillFrom: "#10141a",
-            fillTo: "#07090e",
-            borderCol: "#ffffff1c",
-            accentCol: pal.cool,
-            leftRailCol: withAlpha(pal.cool, "48"),
-            active: false,
-            alertMode: tacticalAlert,
-          }),
-        )
-        .child(
-          h_flex()
-            .relative()
-            .w_full()
-            .items_center()
-            .gap(4)
-            // 3×3px mechanical lock indicator dot (cold cyan when loaded, dark steel when empty)
-            .child(
-              div()
-                .size(3)
-                .flex_none()
-                .bg(loadedCount > 0 ? pal.cool : "#ffffff2c"),
-            )
-            .child(
-              div()
-                .flex_1()
-                .min_w(0)
-                .child(
-                  renderBayHeader({
-                    id: "deck-skills-collapsed-header",
-                    index: "03",
-                    label: compactSkillsHeader ? "SKILLS" : "NEURAL SKILLS",
-                    active: false,
-                    activeCol: "#5c6472",
-                    right: renderBayStatusPill({
-                      showDot: false,
-                      borderColor: "#ffffff14",
-                      children: [
-                        div().w(1).h(9).flex_none().bg("#ffffff1c"),
-                        div()
-                          .flex_none()
-                          .font_family(monoFont())
-                          .text_size(7)
-                          .font_bold()
-                          .line_height(1)
-                          .text_color("#7d8592")
-                          .child(`0/${catalogCount} STANDBY ▾`),
-                      ],
-                    }),
-                  }),
-                ),
-            ),
-        );
+        });
     }
 
     const buildCatalogLens = () => {
@@ -6608,11 +6201,11 @@ export default class PiDeck extends View {
                   .px(4)
                   .py(3)
                   .items_start()
-                  .bg("#07090f")
+                  .bg("#060608")
                   .border_1()
                   .border_color("#ffffff0e")
                   .cursor_pointer()
-                  .hover((s) => s.bg("#101520").border_color(withAlpha(pillCol, "70")))
+                  .hover((s) => s.bg("#040406").border_color("#cbd5e1b8"))
                   .on_mouse_down("left", stop)
                   .on_click((_ev, cx) => {
                     cx?.stop_propagation?.();
@@ -6653,7 +6246,15 @@ export default class PiDeck extends View {
                           .text_size(9)
                           .font_bold()
                           .line_height(1.1)
-                          .text_color(st === "idle" ? pal.ink : pillCol === cyanCol ? "#eceae4" : st === "partial" ? "#e5c88a" : "#9aa3b2")
+                          .text_color(
+                            st === "idle"
+                              ? pal.ink
+                              : pillCol === cyanCol
+                                ? "#eceae4"
+                                : st === "partial"
+                                  ? GYRO_CHROMATIC.titaniumBright
+                                  : "#9aa3b2",
+                          )
                           .child(skName),
                       )
                       .when(Boolean(skDesc), (col) =>
@@ -6762,7 +6363,7 @@ export default class PiDeck extends View {
             .w_full()
             .px(5)
             .py(3)
-            .bg("#0e1118")
+            .bg("#09090c")
             .border_l(2)
             .border_color("#6c7484")
             .font_family(monoFont())
@@ -6783,7 +6384,7 @@ export default class PiDeck extends View {
             .font_family(monoFont())
             .text_size(8)
             .line_height(1.2)
-            .text_color("#e5c88a")
+            .text_color(GYRO_CHROMATIC.titaniumBright)
             .child("Partially read (truncated) · full SKILL.md not yet in context"),
         );
       }
@@ -6904,44 +6505,39 @@ export default class PiDeck extends View {
     }
 
     const glyphCol =
-      fullCount > 0 ? cyanCol : partialCount > 0 ? amberCol : "#5c6472";
+      fullCount > 0 ? cyanCol : partialCount > 0 ? amberCol : GYRO_CHROMATIC.titaniumDim;
     const countText = skills ? `${fullCount}/${availableCount}` : "—";
 
     const hasLoadedSkills = fullCount > 0 || partialCount > 0;
-    const rulerTrigger = renderBayHeader({
+    const rulerTrigger = renderBulkheadLabelRow({
       id: "deck-skills-ruler",
-      index: "03",
-      label: compactSkillsHeader ? "SKILLS" : "NEURAL SKILLS",
+      label: compactSkillsHeader ? "SKILLS" : "NEURAL // SKILLS",
+      tag: countText,
       active: hasLoadedSkills,
-      activeCol: glyphCol,
-      right: renderBayStatusPill({
-        showDot: false,
-        borderColor: hasLoadedSkills ? withAlpha(glyphCol, "44") : "#ffffff14",
-        children: [
-          div()
-            .flex_none()
-            .font_family(monoFont())
-            .text_size(7)
-            .font_bold()
-            .line_height(1)
-            .text_color(fullCount > 0 ? "#eceae4" : partialCount > 0 ? "#e5c88a" : "#7d8592")
-            .child(countText),
-          partialCount > 0
-            ? div()
-                .flex_none()
-                .font_family(monoFont())
-                .text_size(7)
-                .font_bold()
-                .line_height(1)
-                .text_color(amberCol)
-                .child(`+${partialCount}`)
-            : null,
-          h_flex()
-            .items_center()
-            .gap(1.5)
-            .children(slotCols.map((col) => div().size(3).bg(col))),
-        ],
-      }),
+      accentCol: glyphCol,
+      right: [
+        partialCount > 0
+          ? div()
+              .flex_none()
+              .font_family(monoFont())
+              .text_size(7.5)
+              .font_bold()
+              .line_height(1)
+              .text_color(amberCol)
+              .child(`+${partialCount}`)
+          : null,
+        h_flex()
+          .items_center()
+          .gap(1.5)
+          .children(slotCols.map((col) => div().size(3).bg(col))),
+        loadedCount === 0 && this._skillsBayExpanded
+          ? div()
+              .font_family(monoFont())
+              .text_size(7.5)
+              .text_color("#4e5666")
+              .child("▴")
+          : null,
+      ],
     })
       .cursor_pointer()
       .hover((s) => s.opacity(0.92))
@@ -7007,11 +6603,11 @@ export default class PiDeck extends View {
         .px(8)
         .items_center()
         .justify_center()
-        .bg("#04060a")
+        .bg("#060608")
         .border_1()
         .border_color("#ffffff0e")
         .cursor_pointer()
-        .hover((s) => s.bg("#080b12").border_color("#ffffff1c"))
+        .hover((s) => s.bg("#040406").border_color("#cbd5e1b8"))
         .child(reticleCorner(true, true))
         .child(reticleCorner(true, false))
         .child(reticleCorner(false, true))
@@ -7062,7 +6658,11 @@ export default class PiDeck extends View {
         const isPartial = st === "partial";
         const leadingGlyph = isFull ? "❖" : isPartial ? "◈" : "◇";
         const glyphColor = isFull ? cyanCol : isPartial ? amberCol : "#656e7e";
-        const labelColor = isFull ? "#eceae4" : isPartial ? "#e5c88a" : "#78808f";
+        const labelColor = isFull
+          ? "#eceae4"
+          : isPartial
+            ? GYRO_CHROMATIC.titaniumBright
+            : "#78808f";
         const refsCount = Array.isArray(sk?.refsRead) ? sk.refsRead.length : 0;
 
         const chipEl = h_flex()
@@ -7137,43 +6737,24 @@ export default class PiDeck extends View {
         .flex_wrap()
         .gap(6)
         .p(7)
-        .bg("#04060a")
+        .bg("#040406")
         .border_1()
         .border_color("#ffffff0e")
         .children(chips);
     }
 
-    return v_flex()
-      .id("deck-skills-rack")
-      .relative()
-      .w_full()
-      .flex_none()
-      .px(12)
-      .pt(10)
-      .pb(12)
-      .gap(10)
-      .overflow_hidden()
-      .child(
-        renderBayArmorFrame({
-          variant: "neural",
-          bay: "neural",
-          fillFrom: "#10141a",
-          fillTo: "#07090e",
-          borderCol: hasLoadedSkills ? withAlpha(glyphCol, "58") : "#ffffff1c",
-          accentCol: hasLoadedSkills ? glyphCol : pal.cool,
-          leftRailCol: hasLoadedSkills ? glyphCol : withAlpha(pal.cool, "48"),
-          active: hasLoadedSkills,
-          alertMode: tacticalAlert,
-        }),
-      )
-      .child(
-        v_flex()
-          .relative()
-          .w_full()
-          .gap(10)
-          .child(rulerEl)
-          .child(bodyEl),
-      );
+    return renderBulkheadSection({
+      id: "deck-skills-rack",
+      topSeam: true,
+      bg: "#040406",
+      leftRailCol: hasLoadedSkills ? glyphCol : null,
+      active: hasLoadedSkills,
+      px: 8,
+      pt: 8,
+      pb: 9,
+      gap: 7,
+      children: [rulerEl, bodyEl],
+    });
   }
 
   renderNeuralSkillsBay(tel, targetId, now, t, tacticalAlert = null) {
@@ -7545,9 +7126,9 @@ export default class PiDeck extends View {
                 .gap(4)
                 .py(5)
                 .px(3)
-                .bg("#0b0d13")
+                .bg("#08080b")
                 .border_1()
-                .border_color("#ffffff16")
+                .border_color("#1b1b21")
                 .tooltip(
                   [
                     phaseLabel,
@@ -8406,9 +7987,10 @@ export default class PiDeck extends View {
       .when(isSidebar || bare, (el) => el.bg(t.chrome))
       .when(!isSidebar && (isFloat || !bare), (el) => el.bg(t.background).border_1().border_color(t.border))
       .child(renderGrainOverlay(0.28))
-      // Ultra-minimal utility strip (18px right-aligned micro-instrument bar in sidebar mode)
-      .child(
-        (() => {
+      // Ultra-minimal utility strip (non-sidebar modes only; sidebar preferences live in PI-DECK hover lens)
+      .when(!isSidebar, (root) =>
+        root.child(
+          (() => {
           const makeUtilKey = ({
             id,
             label,
@@ -8479,7 +8061,7 @@ export default class PiDeck extends View {
             .px(6)
             .gap(3)
             .items_center()
-            .bg(isSidebar ? "#06070b" : MONOLITH_SURFACE.glassBg)
+            .bg(isSidebar ? "#060608" : MONOLITH_SURFACE.glassBg)
             .border_b(1)
             .border_color("#ffffff0c")
             .overflow_hidden()
@@ -8664,7 +8246,8 @@ export default class PiDeck extends View {
                 }),
               ),
             );
-        })(),
+          })(),
+        ),
       )
       // Main scrollable body
       .child(
@@ -8678,51 +8261,55 @@ export default class PiDeck extends View {
               .absolute()
               .inset_0()
               .overflow_y_scroll()
-              .p((this.panelWidth ?? 296) < 250 ? 9 : isSidebar ? 12 : 14)
-              .gap((this.panelWidth ?? 296) < 250 ? 10 : isSidebar ? 14 : 16)
-              // Layer 1A: Monolithic Spaces Switchboard (Focus Capsule + Micro-Pips)
-              .when(Boolean(inlineSpaces && this.spacesList), (body) =>
-                body.child(
-                  this.spacesList.renderSwitchboard(
-                    t,
-                    ctxData.spaces,
-                    Boolean(this.folds.spacesExpanded),
-                    (_e, cx) => this.toggleFold("spacesExpanded", cx),
-                  ),
-                ),
-              )
-              // Layer 1B: 22px Fused Signal Rail (auto-hides when single focused agent)
-              .when(Boolean(agentsEl), (body) => body.child(agentsEl))
-              // Layer 2: Unified Mecha Chassis Stack (Bay 01 → Bus → Bay 02 → Bus → Bay 03 → Bus → Bay 04)
+              .px(isSidebar ? 2 : 8)
+              .py(0)
+              .gap(0)
+              .bg("#040406")
+              // Layer 1 & 2: Monolithic MK-V Console Body (flush bulkheads separated by machined seams)
               .child(
                 (() => {
-                  const busBay1Active =
-                    darkState.mode === "alert" ||
-                    tel?.status === "working" ||
-                    Boolean(tel?.cockpit?.activeTool);
-                  const busBay1Col =
-                    darkState.mode === "alert"
-                      ? t.blocked
-                      : tel?.status === "working"
-                        ? t.working
-                        : t.accent;
-                  const busBay2Active =
-                    resolvedWorkerCounts.blocked > 0 || resolvedWorkerCounts.live > 0;
-                  const busBay2Col =
-                    resolvedWorkerCounts.blocked > 0
-                      ? t.blocked
-                      : resolvedWorkerCounts.live > 0
-                        ? t.working
-                        : t.accent;
-                  const busBay3Active =
-                    Array.isArray(tel?.skills?.loaded) && tel.skills.loaded.length > 0;
-                  const busBay3Col = busBay3Active ? (pal.cool || t.accent) : t.accent;
-
                   return v_flex()
                     .id("deck-chassis-stack")
                     .w_full()
                     .flex_none()
                     .gap(0)
+                    .bg("#040406")
+                    .border_l(1)
+                    .border_r(1)
+                    .border_color("#181a22")
+                    .when(Boolean(inlineSpaces && this.spacesList), (body) =>
+                      body.child(
+                        renderBulkheadSection({
+                          id: "deck-spaces-bulkhead",
+                          topSeam: false,
+                          bg: "#040406",
+                          px: 5,
+                          pt: 5,
+                          pb: 5,
+                          gap: 0,
+                          child: this.spacesList.renderSwitchboard(
+                            t,
+                            ctxData.spaces,
+                            Boolean(this.folds.spacesExpanded),
+                            (_e, cx) => this.toggleFold("spacesExpanded", cx),
+                          ),
+                        }),
+                      ),
+                    )
+                    .when(Boolean(agentsEl), (body) =>
+                      body.child(
+                        renderBulkheadSection({
+                          id: "deck-agents-bulkhead",
+                          topSeam: true,
+                          bg: "#040406",
+                          px: 6,
+                          pt: 6,
+                          pb: 6,
+                          gap: 0,
+                          child: agentsEl,
+                        }),
+                      ),
+                    )
                     .child(
                       v_flex()
                         .w_full()
@@ -8790,106 +8377,41 @@ export default class PiDeck extends View {
                         : wingLive
                           ? t.working
                           : t.accent;
-                      return el
-                        .child(
-                          renderChassisBusConnector({
-                            active: busBay1Active || busBay2Active,
-                            accentCol: wingBlocked ? t.blocked : wingLive ? t.working : busBay1Col,
+                      return el.child(
+                        renderBulkheadSection({
+                          id: "deck-harness-bay-shell",
+                          topSeam: true,
+                          bg: "#040406",
+                          leftRailCol: wingBlocked || wingLive ? bayAccent : null,
+                          leftRailPulse: (wingBlocked || wingLive) && mp.ambient,
+                          active: wingBlocked || wingLive,
+                          px: 8,
+                          pt: 9,
+                          pb: 10,
+                          gap: 0,
+                          child: renderHarnessOpticalBay({
+                            deck: this,
+                            tel,
+                            workers,
+                            liveWorkers,
+                            settledWorkers,
+                            resolvedWorkerCounts,
+                            harnessWingOpen,
+                            harnessAutoActive,
+                            now,
+                            t,
                           }),
-                        )
-                        .child(
-                          v_flex()
-                            .id("deck-harness-bay-shell")
-                            .relative()
-                            .w_full()
-                            .flex_none()
-                            .px(12)
-                            .pt(10)
-                            .pb(12)
-                            .overflow_hidden()
-                            .child(
-                              renderBayArmorFrame({
-                                variant: "harness",
-                                fillFrom: "#13151a",
-                                fillTo: "#07090e",
-                                borderCol: wingBlocked
-                                  ? withAlpha(t.blocked, "88")
-                                  : wingLive
-                                    ? withAlpha(t.working, "70")
-                                    : "#ffffff1c",
-                                accentCol: bayAccent,
-                                leftRailCol:
-                                  wingBlocked || wingLive ? bayAccent : withAlpha(bayAccent, "55"),
-                                leftRailPulse: (wingBlocked || wingLive) && mp.ambient,
-                                active: wingBlocked || wingLive,
-                                alertMode: tacticalAlert,
-                              }),
-                            )
-                            // NERV armor-lock hazard chevron strip aligned to right(12)
-                            .child(
-                              div()
-                                .absolute()
-                                .top(2.5)
-                                .right(12)
-                                .child(
-                                  renderHazardChevronStrip({
-                                    width: 28,
-                                    height: 3,
-                                    col: withAlpha(bayAccent, "b8"),
-                                  }),
-                                ),
-                            )
-                            .child(
-                              div()
-                                .relative()
-                                .w_full()
-                                .child(
-                                  renderHarnessOpticalBay({
-                                    deck: this,
-                                    tel,
-                                    workers,
-                                    liveWorkers,
-                                    settledWorkers,
-                                    resolvedWorkerCounts,
-                                    harnessWingOpen,
-                                    harnessAutoActive,
-                                    now,
-                                    t,
-                                  }),
-                                ),
-                            ),
-                        );
+                        }),
+                      );
                     })
                     .when(Boolean(nonPiTarget && nonPiTarget.children?.length > 0), (el) =>
-                      el
-                        .child(renderChassisBusConnector({ active: false, accentCol: t.accent }))
-                        .child(this.renderNonPiHarness(nonPiTarget.children, t)),
+                      el.child(this.renderNonPiHarness(nonPiTarget.children, t)),
                     )
                     .when(!nonPiTarget && Boolean(targetId), (el) =>
                       el
-                        .child(
-                          renderChassisBusConnector({
-                            active: hasHarnessWing
-                              ? busBay2Active || busBay3Active
-                              : busBay1Active || busBay3Active,
-                            accentCol: hasHarnessWing
-                              ? busBay2Active
-                                ? busBay2Col
-                                : busBay3Col
-                              : busBay1Active
-                                ? busBay1Col
-                                : busBay3Col,
-                          }),
-                        )
                         // Bay 03: NEURAL SKILLS Cartridge Rack
                         .child(this.renderNeuralSkillsBay(tel, targetId, now, t, tacticalAlert))
-                        .child(
-                          renderChassisBusConnector({
-                            active: busBay3Active || touchedFiles.length > 0,
-                            accentCol: busBay3Active ? busBay3Col : t.ansi3 || t.accent,
-                          }),
-                        )
-                        // Bay 04: WORKSPACE (unified clean obsidian bay when empty, armored list + 48px footer when populated)
+                        // Bay 04: WORKSPACE (blanking plate when empty, flush bulkhead when populated)
                         .child(
                     (() => {
                       const touchedAutoActive = touchedFiles.length > 0;
@@ -8991,15 +8513,15 @@ export default class PiDeck extends View {
                         signifier: "caret",
                         engaged: isFiltered,
                         engagedBg: t.accent,
-                        engagedFg: pal.inkOnPlate,
-                        signifierCol: isFiltered ? pal.inkOnPlate : "#7a8290",
+                        engagedFg: "#f4f1ea",
+                        signifierCol: isFiltered ? "#f4f1ea" : "#7a8290",
                         child: div()
                           .font_family(monoFont())
                           .text_size(9)
                           .font_bold()
                           .line_height(1.0)
-                          .text_color(isFiltered ? pal.inkOnPlate : pal.ink)
-                          .child(String(filteredTouched.length)),
+                          .text_color(isFiltered ? "#f4f1ea" : pal.ink)
+                          .child(isFiltered ? String(activeActor).toUpperCase().slice(0, 8) : "ALL"),
                       });
 
                       const buildFilterPopover = () =>
@@ -9027,7 +8549,7 @@ export default class PiDeck extends View {
                                   gap: 3,
                                   engaged: on,
                                   engagedBg: t.accent,
-                                  engagedFg: pal.inkOnPlate,
+                                  engagedFg: "#f4f1ea",
                                   onMouseDown: stop,
                                   onClick: (_ev, cx) => {
                                     cx?.stop_propagation?.();
@@ -9038,7 +8560,7 @@ export default class PiDeck extends View {
                                     .font_family(monoFont())
                                     .text_size(8.5)
                                     .font_bold()
-                                    .text_color(on ? pal.inkOnPlate : pal.ink)
+                                    .text_color(on ? "#f4f1ea" : pal.ink)
                                     .child(`${actor.label} ${actor.count}`),
                                 });
                               }),
@@ -9065,129 +8587,89 @@ export default class PiDeck extends View {
                       });
 
                       const compactWorkspaceHeader = (this.panelWidth ?? 296) < 250;
-                      return v_flex()
-                        .id("deck-workspace-bay")
-                        .relative()
-                        .w_full()
-                        .flex_none()
-                        .px(12)
-                        .pt(10)
-                        .pb(12)
-                        .gap(10)
-                        .overflow_hidden()
-                        .child(
-                          renderBayArmorFrame({
-                            variant: "workspace",
-                            fillFrom: "#121318",
-                            fillTo: "#06070b",
-                            borderCol: withAlpha(t.accent, "48"),
-                            accentCol: t.accent,
-                            leftRailCol: withAlpha(t.accent, "b0"),
-                            active: filteredTouched.length > 0,
-                            alertMode: tacticalAlert,
-                          }),
-                        )
-                        // Unified 18px Bay 04 Header Bar: `04 // WORKSPACE` · actor filter + `<N> FILES +A -R`
-                        .child(
-                          renderBayHeader({
-                            id: "deck-touched-header",
-                            index: "04",
-                            label: compactWorkspaceHeader ? "FILES" : "WORKSPACE",
-                            active: true,
-                            activeCol: t.accent,
-                            right: [
-                              wrapLazyPopoverLens({
-                                owner: this,
-                                stateKey: "_activePopoverId",
-                                id: "deck-touched-filter-popover",
-                                anchor: "bottom_right",
-                                trigger: filterTrigger,
-                                buildContent: buildFilterPopover,
-                              }),
-                              renderBayStatusPill({
-                                showDot: false,
-                                borderColor: "#ffffff12",
-                                children: [
-                                  div()
-                                    .flex_none()
-                                    .font_family(monoFont())
-                                    .text_size(7)
-                                    .font_bold()
-                                    .line_height(1)
-                                    .text_color("#9ea4b0")
-                                    .child(
-                                      compactWorkspaceHeader
-                                        ? `${filteredTouched.length}`
-                                        : `${filteredTouched.length} ${
-                                            filteredTouched.length === 1 ? "FILE" : "FILES"
-                                          }`,
-                                    ),
-                                  ...(filteredAdded > 0
-                                    ? [
-                                        div()
-                                          .flex_none()
-                                          .font_family(monoFont())
-                                          .text_size(7)
-                                          .font_bold()
-                                          .line_height(1)
-                                          .text_color(t.ansi2)
-                                          .child(`+${formatCompactNum(filteredAdded)}`),
-                                      ]
-                                    : []),
-                                  ...(filteredRemoved > 0
-                                    ? [
-                                        div()
-                                          .flex_none()
-                                          .font_family(monoFont())
-                                          .text_size(7)
-                                          .font_bold()
-                                          .line_height(1)
-                                          .text_color(t.ansi1)
-                                          .child(`-${formatCompactNum(filteredRemoved)}`),
-                                      ]
-                                    : []),
-                                ],
-                              })
-                                .cursor_pointer()
-                                .hover((s) => s.border_color("#ffffff2c"))
-                                .on_mouse_down("left", stop)
-                                .on_click((_e, cx) =>
-                                  this.toggleBreathingDrawer("touchedOverride", touchedAutoActive, cx),
-                                ),
-                            ],
-                          }),
-                        )
-                        // Overview diff churn bar row aligned flush to Bay 04 12px inner edges
-                        .child(
-                          h_flex()
-                            .id("deck-touched-overview-bar")
-                            .w_full()
-                            .h(18)
-                            .px(8)
-                            .items_center()
-                            .justify_center()
-                            .bg("#05070b")
-                            .border_1()
-                            .border_color("#ffffff10")
-                            .cursor_pointer()
-                            .hover((s) => s.bg("#0a0e16"))
-                            .on_mouse_down("left", stop)
-                            .on_click((_e, cx) => {
-                              cx.stop_propagation();
-                              this.selectCombinedDiff(filteredTouched, cx);
+                      const hasHotWorkspaceFiles =
+                        currentTurn > 0 && filteredTouched.some((f) => f.lastTurn >= currentTurn);
+                      const workspaceDiffParts = [];
+                      if (filteredAdded > 0) {
+                        workspaceDiffParts.push(
+                          div()
+                            .flex_none()
+                            .font_family(monoFont())
+                            .text_size(7.5)
+                            .font_bold()
+                            .line_height(1)
+                            .text_color(GYRO_CHROMATIC.mineralIce)
+                            .child(`+${formatCompactNum(filteredAdded)}`),
+                        );
+                      }
+                      if (filteredRemoved > 0) {
+                        workspaceDiffParts.push(
+                          div()
+                            .flex_none()
+                            .font_family(monoFont())
+                            .text_size(7.5)
+                            .font_bold()
+                            .line_height(1)
+                            .text_color(GYRO_CHROMATIC.ember)
+                            .child(`-${formatCompactNum(filteredRemoved)}`),
+                        );
+                      }
+                      const workspaceChildren = [
+                        renderBulkheadLabelRow({
+                          id: "deck-touched-header",
+                          label: compactWorkspaceHeader ? "FILES" : "WORKSPACE",
+                          tag: `${filteredTouched.length} ${filteredTouched.length === 1 ? "FILE" : "FILES"}`,
+                          active: true,
+                          accentCol: hasHotWorkspaceFiles
+                            ? t.accent || GYRO_CHROMATIC.vermilion
+                            : GYRO_CHROMATIC.mineralIce,
+                          right: [
+                            wrapLazyPopoverLens({
+                              owner: this,
+                              stateKey: "_activePopoverId",
+                              id: "deck-touched-filter-popover",
+                              anchor: "bottom_right",
+                              trigger: filterTrigger,
+                              buildContent: buildFilterPopover,
+                            }),
+                            renderBayStatusPill({
+                              showDot: false,
+                              bg: "#040406",
+                              borderColor: "#1f2129",
+                              children:
+                                workspaceDiffParts.length > 0
+                                  ? workspaceDiffParts
+                                  : [
+                                      div()
+                                        .flex_none()
+                                        .font_family(monoFont())
+                                        .text_size(7.5)
+                                        .font_bold()
+                                        .line_height(1)
+                                        .text_color("#7d8592")
+                                        .child("0"),
+                                    ],
                             })
-                            .child(
-                              renderDiffBarcode({
-                                added: filteredAdded,
-                                removed: filteredRemoved,
-                                maxChurn: totalFilteredChurn,
-                                width: Math.max(80, Math.min(320, Math.round((this.panelWidth ?? 296) - 66))),
-                                height: 5,
-                                t,
-                              }),
-                            ),
-                        )
-                        .when(touchedOpen, (e) => {
+                              .cursor_pointer()
+                              .hover((s) => s.border_color("#cbd5e1b0"))
+                              .on_mouse_down("left", stop)
+                              .on_click((_e, cx) =>
+                                this.toggleBreathingDrawer("touchedOverride", touchedAutoActive, cx),
+                              ),
+                          ],
+                        }),
+                      ];
+
+                      return renderBulkheadSection({
+                        id: "deck-workspace-bay",
+                        topSeam: true,
+                        bg: "#040406",
+                        px: 8,
+                        pt: 9,
+                        pb: 10,
+                        gap: 8,
+                        children: workspaceChildren,
+                      }).when(touchedOpen, (e) => {
                           const treemapH = 78;
                           const treemapInnerH = treemapH - 2;
                           return e.child(
@@ -9207,9 +8689,9 @@ export default class PiDeck extends View {
                                 .relative()
                                 .w_full()
                                 .h(treemapH)
-                                .bg("#040507")
+                                .bg("#040406")
                                 .border_1()
-                                .border_color("#ffffff12")
+                                .border_color("#1a1c24")
                                 .overflow_hidden()
                                 .children(
                                   treemapRects.map((r, rIdx) => {
@@ -9241,20 +8723,18 @@ export default class PiDeck extends View {
                                         .relative()
                                         .w_full()
                                         .h(tileH)
-                                        .bg("#080a0f")
+                                        .bg("#040406")
                                         .border_1()
-                                        .border_color("#ffffff22")
+                                        .border_color("#1f2129")
                                         .overflow_hidden()
                                         .cursor_pointer()
-                                        .hover((s) => s.bg("#121620").border_color("#ffffff55"))
+                                        .hover((s) => s.bg("#040406").border_color("#cbd5e1b8"))
                                         .on_mouse_down("left", stop)
                                         .on_click((_ev, cx) => {
                                           cx?.stop_propagation?.();
                                           this.touchedShowAll = true;
                                           cx.notify();
                                         })
-                                        // Subtle hatched cargo bay backing
-                                        .child(renderSlashOverlay("#ffffff0c", 1.0, 5))
                                         // Real-data colored sub-mosaic of hidden files
                                         .child(
                                           h_flex()
@@ -9266,12 +8746,15 @@ export default class PiDeck extends View {
                                             .overflow_hidden()
                                             .children(
                                               ovCells.map((ov) => {
-                                                const ovMarkCol =
-                                                  ov.mark === "N"
-                                                    ? t.ansi2
+                                                const ovIsHot =
+                                                  currentTurn > 0 && ov.lastTurn >= currentTurn;
+                                                const ovMarkCol = ovIsHot
+                                                  ? t.accent || GYRO_CHROMATIC.vermilion
+                                                  : ov.mark === "N"
+                                                    ? "#648078"
                                                     : ov.mark === "D"
-                                                      ? t.ansi1
-                                                      : t.ansi3;
+                                                      ? "#8a4b49"
+                                                      : "#444854";
                                                 const ovChurn =
                                                   Math.max(0, Number(ov?.added) || 0) +
                                                   Math.max(0, Number(ov?.removed) || 0);
@@ -9282,10 +8765,12 @@ export default class PiDeck extends View {
                                                       ? "80"
                                                       : "52";
                                                 return div()
-                                                  .w(5)
+                                                  .w(6)
                                                   .h(5)
                                                   .flex_none()
-                                                  .bg(withAlpha(ovMarkCol, alpha));
+                                                  .bg("#040406")
+                                                  .border_b(1.5)
+                                                  .border_color(withAlpha(ovMarkCol, alpha));
                                               }),
                                             ),
                                         )
@@ -9300,10 +8785,9 @@ export default class PiDeck extends View {
                                             .h(12)
                                             .gap(2)
                                             .items_center()
-                                            .bg("#040507e0")
-                                            .border_t(1)
-                                            .border_l(1)
-                                            .border_color("#ffffff2c")
+                                            .bg("#040406")
+                                            .border_1()
+                                            .border_color("#84aca088")
                                             .child(
                                               div()
                                                 .font_family(monoFont())
@@ -9318,7 +8802,7 @@ export default class PiDeck extends View {
                                                 .font_family(monoFont())
                                                 .text_size(6)
                                                 .line_height(1.0)
-                                                .text_color(t.ansi3)
+                                                .text_color(GYRO_CHROMATIC.mineralIce)
                                                 .child("◢"),
                                             ),
                                         );
@@ -9327,21 +8811,21 @@ export default class PiDeck extends View {
                                     }
 
                                     const f = r.item;
-                                    const markColor =
-                                      f.mark === "N"
-                                        ? t.ansi2
-                                        : f.mark === "D"
-                                          ? t.ansi1
-                                          : t.ansi3;
                                     const isHot = currentTurn > 0 && f.lastTurn >= currentTurn;
                                     const isSelected = this.selectedDiffKey === f.key;
                                     const isReticleLocked = this._workspaceReticleKey === f.key;
+                                    const thermalCol = resolveWorkspaceThermalColor(f, {
+                                      isHot,
+                                      isSelected,
+                                      isLocked: isReticleLocked,
+                                      t,
+                                    });
                                     const totalChurn = Math.max(1, (f.added || 0) + (f.removed || 0));
                                     const addPct = Math.round(((f.added || 0) / totalChurn) * 100);
                                     const remPct = 100 - addPct;
-                                    const workerCol = f.workerRole
-                                      ? (t[roleVisual(f.workerRole).colorKey] ?? t.accent)
-                                      : t.accent;
+                                    const workerCol = resolveMineralRoleColor(f.workerRole, t);
+                                    const stripAlpha =
+                                      isHot || isSelected || isReticleLocked ? "ff" : "c4";
                                     const { name } = splitRelPath(
                                       f.displayLabel || f.relPath || f.basename,
                                     );
@@ -9364,43 +8848,27 @@ export default class PiDeck extends View {
                                       .justify_between()
                                       .overflow_hidden()
                                       .cursor_pointer()
-                                      .bg(withAlpha(markColor, isSelected ? "3c" : isHot ? "28" : "18"))
+                                      .bg("#040406")
                                       .border_1()
                                       .border_color(
                                         isSelected
-                                          ? "#eceae4aa"
+                                          ? withAlpha(t.accent || "#e35d3c", "e8")
                                           : isReticleLocked
-                                            ? (markColor || "#f4f2ecaa")
+                                            ? "#cbd5e1d8"
                                             : isHot
-                                              ? withAlpha(markColor, "cc")
-                                              : withAlpha(markColor, "52"),
+                                              ? withAlpha(t.accent || "#e35d3c", "a8")
+                                              : "#1f2129",
                                       )
                                       .hover((s) =>
-                                        s
-                                          .bg(withAlpha(markColor, "38"))
-                                          .border_color(withAlpha(markColor, "ee")),
+                                        s.border_color(
+                                          isHot || isSelected
+                                            ? t.accent || "#e35d3c"
+                                            : "#cbd5e1c8",
+                                        ),
                                       )
                                       .on_mouse_down("left", stop)
                                       .on_click((_ev, cx) => this.selectFileDiff(f, cx))
-                                      .when(isReticleLocked, (el) =>
-                                        el
-                                          .child(
-                                            div()
-                                              .absolute()
-                                              .inset_0()
-                                              .bg("#ffffff10"),
-                                          )
-                                          .child(
-                                            div()
-                                              .absolute()
-                                              .top(0)
-                                              .left(0)
-                                              .right(0)
-                                              .h(1.5)
-                                              .bg(markColor || "#f4f2ec"),
-                                          ),
-                                      )
-                                      .when(!isReticleLocked && isHot && mp.ambient, (el) =>
+                                      .when(isSelected || isHot || isReticleLocked, (el) =>
                                         el.child(
                                           div()
                                             .absolute()
@@ -9408,13 +8876,19 @@ export default class PiDeck extends View {
                                             .left(0)
                                             .right(0)
                                             .h(1.5)
-                                            .bg(markColor)
-                                            .loop("opacity", {
-                                              from: 0.35,
-                                              to: 1.0,
-                                              period: 900,
-                                              easing: "ease-in-out",
-                                            }),
+                                            .bg(
+                                              isSelected || isHot
+                                                ? t.accent || "#e35d3c"
+                                                : "#cbd5e1",
+                                            )
+                                            .when(!isReticleLocked && !isSelected && isHot && mp.ambient, (b) =>
+                                              b.loop("opacity", {
+                                                from: 0.35,
+                                                to: 1.0,
+                                                period: 900,
+                                                easing: "ease-in-out",
+                                              }),
+                                            ),
                                         ),
                                       )
                                       .child(
@@ -9428,13 +8902,13 @@ export default class PiDeck extends View {
                                             div()
                                               .w(`${addPct}%`)
                                               .h_full()
-                                              .bg(t.ansi2 || "#7fa882"),
+                                              .bg(withAlpha("#84aca0", stripAlpha)),
                                           )
                                           .child(
                                             div()
                                               .w(`${remPct}%`)
                                               .h_full()
-                                              .bg(t.ansi1 || "#d65d5a"),
+                                              .bg(withAlpha("#c95956", stripAlpha)),
                                           ),
                                       )
                                       .when(Boolean(f.byWorker), (el) =>
@@ -9457,7 +8931,11 @@ export default class PiDeck extends View {
                                             .text_size(8)
                                             .font_bold()
                                             .line_height(1.2)
-                                            .text_color("#eceae4")
+                                            .text_color(
+                                              isSelected || isHot || isReticleLocked
+                                                ? "#eceae4"
+                                                : "#c2c0ba",
+                                            )
                                             .child(name),
                                         ),
                                       )
@@ -9469,7 +8947,11 @@ export default class PiDeck extends View {
                                             .text_size(7.5)
                                             .font_bold()
                                             .line_height(1.1)
-                                            .text_color(withAlpha(markColor, "ee"))
+                                            .text_color(
+                                              isSelected || isHot
+                                                ? t.accent || GYRO_CHROMATIC.vermilion
+                                                : "#7c818d",
+                                            )
                                             .child(`${Math.round(r.sharePct)}%`),
                                         ),
                                       )
@@ -9488,7 +8970,9 @@ export default class PiDeck extends View {
                                                   .text_size(7.5)
                                                   .font_semibold()
                                                   .line_height(1)
-                                                  .text_color(withAlpha(t.ansi2 || "#7fa882", "b8"))
+                                                  .text_color(
+                                                    withAlpha(GYRO_CHROMATIC.mineralIce, "d8"),
+                                                  )
                                                   .child(`+${f.added}`),
                                               ),
                                             )
@@ -9499,7 +8983,7 @@ export default class PiDeck extends View {
                                                   .text_size(7.5)
                                                   .font_semibold()
                                                   .line_height(1)
-                                                  .text_color(withAlpha(t.ansi1 || "#d65d5a", "b8"))
+                                                  .text_color(withAlpha(GYRO_CHROMATIC.ember, "d8"))
                                                   .child(`-${f.removed}`),
                                               ),
                                             ),
@@ -9524,13 +9008,13 @@ export default class PiDeck extends View {
                                   ? filteredTouched.find((f) => f.key === this._workspaceReticleKey) || null
                                   : null;
                                 const rfMark = rf ? rf.mark || "M" : null;
+                                const rfIsHot =
+                                  Boolean(rf) && currentTurn > 0 && rf.lastTurn >= currentTurn;
                                 const rfColor = rf
-                                  ? rfMark === "N"
-                                    ? t.ansi2
-                                    : rfMark === "D"
-                                      ? t.ansi1
-                                      : t.ansi3
-                                  : "#ffffff22";
+                                  ? rfIsHot
+                                    ? t.accent || GYRO_CHROMATIC.vermilion
+                                    : GYRO_CHROMATIC.titaniumBright
+                                  : "#2d303a";
                                 const rfPath = rf
                                   ? rf.relPath || rf.displayLabel || rf.basename || ""
                                   : "";
@@ -9544,21 +9028,21 @@ export default class PiDeck extends View {
                                   .pr(6)
                                   .gap(5)
                                   .items_center()
-                                  .bg(rf ? withAlpha(rfColor, "10") : "#07090d")
+                                  .bg("#040406")
                                   .border_1()
-                                  .border_color(rf ? withAlpha(rfColor, "44") : "#ffffff12")
+                                  .border_color(rf ? withAlpha(rfColor, "44") : "#1b1c23")
                                   .overflow_hidden()
                                   .child(
                                     div()
                                       .w(2)
                                       .h_full()
                                       .flex_none()
-                                      .bg(rf ? rfColor : "#ffffff22"),
+                                      .bg(rf ? rfColor : "#2d303a"),
                                   )
                                   .when(Boolean(rf), (bar) =>
                                     bar
                                       .cursor_pointer()
-                                      .hover((s) => s.bg("#0c1018"))
+                                      .hover((s) => s.bg("#040406").border_color("#cbd5e1b0"))
                                       .on_mouse_down("left", stop)
                                       .on_click((_ev, cx) => this.selectFileDiff(rf, cx))
                                       .child(
@@ -9603,7 +9087,7 @@ export default class PiDeck extends View {
                                           .font_family(monoFont())
                                           .text_size(8)
                                           .font_bold()
-                                          .text_color(t.ansi2)
+                                          .text_color(GYRO_CHROMATIC.mineralIce)
                                           .child(`+${rfAdded}`),
                                       )
                                       .child(
@@ -9612,7 +9096,7 @@ export default class PiDeck extends View {
                                           .font_family(monoFont())
                                           .text_size(8)
                                           .font_bold()
-                                          .text_color(t.ansi1)
+                                          .text_color(GYRO_CHROMATIC.ember)
                                           .child(`-${rfRemoved}`),
                                       )
                                       .child(
@@ -9621,7 +9105,7 @@ export default class PiDeck extends View {
                                           .font_family(monoFont())
                                           .text_size(7.5)
                                           .font_bold()
-                                          .text_color(t.accent)
+                                          .text_color(t.accent || GYRO_CHROMATIC.vermilion)
                                           .child("[DIFF]"),
                                       ),
                                   )
@@ -9632,7 +9116,7 @@ export default class PiDeck extends View {
                                         .truncate()
                                         .font_family(monoFont())
                                         .text_size(8)
-                                        .text_color("#6c7484")
+                                        .text_color("#646874")
                                         .child(
                                           `⊹ RETICLE READY // ${filteredTouched.length} FILES · CLICK FOR DIFF`,
                                         ),
@@ -9660,9 +9144,9 @@ export default class PiDeck extends View {
                                     .gap(4)
                                     .items_center()
                                     .justify_between()
-                                    .bg("#05070b")
+                                    .bg("#040406")
                                     .border_1()
-                                    .border_color("#ffffff0e")
+                                    .border_color("#181a22")
                                     .child(
                                       h_flex()
                                         .flex_1()
@@ -9672,35 +9156,47 @@ export default class PiDeck extends View {
                                         .overflow_hidden()
                                         .children(
                                           overflowFiles.slice(0, 14).map((f) => {
-                                            const markColor =
-                                              f.mark === "N"
-                                                ? t.ansi2
+                                            const fHot =
+                                              currentTurn > 0 && f.lastTurn >= currentTurn;
+                                            const cellCol = fHot
+                                              ? t.accent || GYRO_CHROMATIC.vermilion
+                                              : f.mark === "N"
+                                                ? GYRO_CHROMATIC.mineralSlate
                                                 : f.mark === "D"
-                                                  ? t.ansi1
-                                                  : t.ansi3;
-                                            const workerCol = f.workerRole
-                                              ? (t[roleVisual(f.workerRole).colorKey] ?? t.accent)
-                                              : t.accent;
-                                            const barEl = (
-                                              f.byWorker
-                                                ? v_flex()
-                                                    .id(`deck-touched-fp-${f.key}`)
-                                                    .w(8)
-                                                    .h(10)
-                                                    .flex_none()
-                                                    .overflow_hidden()
-                                                    .cursor_pointer()
-                                                    .child(div().w_full().flex_1().bg(markColor))
-                                                    .child(div().w_full().h(3).bg(workerCol))
-                                                : div()
-                                                    .id(`deck-touched-fp-${f.key}`)
-                                                    .w(8)
-                                                    .h(10)
-                                                    .flex_none()
-                                                    .bg(markColor)
-                                                    .cursor_pointer()
-                                            )
-                                              .hover((s) => s.opacity(0.85))
+                                                  ? GYRO_CHROMATIC.emberRust
+                                                  : GYRO_CHROMATIC.titaniumRule;
+                                            const slitCol = fHot
+                                              ? cellCol
+                                              : f.mark === "N"
+                                                ? "#586965"
+                                                : f.mark === "D"
+                                                  ? "#6e3b3a"
+                                                  : "#434754";
+                                            const barEl = div()
+                                              .id(`deck-touched-fp-${f.key}`)
+                                              .relative()
+                                              .w(10)
+                                              .h(8)
+                                              .flex_none()
+                                              .bg("#040406")
+                                              .border_1()
+                                              .border_color(
+                                                fHot ? withAlpha(cellCol, "98") : "#1e2028",
+                                              )
+                                              .overflow_hidden()
+                                              .cursor_pointer()
+                                              .hover((s) =>
+                                                s.border_color(fHot ? cellCol : "#cbd5e1b8"),
+                                              )
+                                              .child(
+                                                div()
+                                                  .absolute()
+                                                  .left(0)
+                                                  .right(0)
+                                                  .bottom(0)
+                                                  .h(2)
+                                                  .bg(slitCol),
+                                              )
                                               .on_mouse_down("left", stop)
                                               .on_hover((over, cx) => {
                                                 if (this.closed || !over) return;
@@ -9716,22 +9212,18 @@ export default class PiDeck extends View {
                                         ),
                                     )
                                     .child(
-                                      renderKeycap({
+                                      renderObsidianLightKey({
                                         id: "deck-touched-show-all",
+                                        label: `+${overflowFiles.length}`,
                                         height: 15,
                                         px: 5,
+                                        lit: false,
                                         onMouseDown: stop,
                                         onClick: (_ev, cx) => {
                                           cx?.stop_propagation?.();
                                           this.touchedShowAll = true;
                                           cx.notify();
                                         },
-                                        child: div()
-                                          .font_family(monoFont())
-                                          .text_size(8)
-                                          .font_bold()
-                                          .text_color(pal.ink)
-                                          .child(`+${overflowFiles.length}`),
                                       }),
                                     ),
                                 ),
@@ -9772,14 +9264,6 @@ export default class PiDeck extends View {
                           );
                         });
                     })(),
-                  )
-                  // Sleek compact 48px Mecha Chassis Footer when Workspace Bay is populated
-                  .when(touchedFiles.length > 0, (el) =>
-                    el.child(
-                      this.renderMechaChassisFooter(targetId, t, 48, {
-                        compact: true,
-                      }),
-                    ),
                   ),
                   );
                 })(),

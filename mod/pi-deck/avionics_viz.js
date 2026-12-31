@@ -2006,4 +2006,4 @@ export function renderTurnPhaseSpectrum({ spectrum, isWorking, t }) {
     );
 }
 
-export { renderMonolithicFcsVisor } from "./fcs_visor.js";
+export { renderMonolithicFcsVisor, renderPhaseSpectrumOpticalLens } from "./fcs_visor.js";

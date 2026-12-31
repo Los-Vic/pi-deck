@@ -499,6 +499,13 @@ export class DeckTitlebarTabs {
         (onSheet.length === 1 ? onSheet[0] : null))?.program_background ?? null;
     const sheetInk = sheetColor && inkOn(sheetColor);
     const closeInk = sheetColor && mixHex(sheetColor, sheetInk, 0.72);
+    const rect = PathBuilder.fill()
+      .move_to("0%", "0%")
+      .line_to("100%", "0%")
+      .line_to("100%", "100%")
+      .line_to("0%", "100%")
+      .close()
+      .build();
 
     const item = (c, i) => {
       const lead =
@@ -599,16 +606,19 @@ export class DeckTitlebarTabs {
                 props: { tab: "tab", target: { id: c.id, space: space.id } },
               });
             })
-            .when(c.active, (el) =>
-              el
+            .when(c.active, (el) => {
+              const bladeCol = tabTopAccent || t.accent || "#e35d3c";
+              return el
                 .child(
                   renderTopChamferTab({
                     cutX: squeeze ? 6 : 8,
                     cutY: 26,
-                    fillFrom: sheetColor ?? t.background,
-                    borderCol: pal.hairline,
-                    topAccentCol: tabTopAccent,
-                    bevelCol: tabTopAccent,
+                    fillFrom: sheetColor ?? "#040406",
+                    borderCol: "#282b35",
+                    topAccentCol: bladeCol,
+                    bevelCol: bladeCol,
+                    checkerCol: null,
+                    carbonWeave: false,
                     openBottom: true,
                   }),
                 )
@@ -618,19 +628,10 @@ export class DeckTitlebarTabs {
                     .bottom(0)
                     .left(0)
                     .right(0)
-                    .h(1.5)
-                    .bg(withAlpha(t.accent || "#e35d3c", "99")),
-                )
-                .child(
-                  div()
-                    .absolute()
-                    .bottom(0)
-                    .left("28%")
-                    .right("28%")
-                    .h(1.5)
-                    .bg(t.accent || "#e35d3c"),
-                ),
-            )
+                    .h(2)
+                    .bg(bladeCol),
+                );
+            })
             .when(Boolean(program?.icon), (el) =>
               el.child(
                 div()
@@ -772,13 +773,6 @@ export class DeckTitlebarTabs {
             .child(side === "left" ? `‹ ${hidden.length}` : `${hidden.length} ›`),
         );
 
-    const rect = PathBuilder.fill()
-      .move_to("0%", "0%")
-      .line_to("100%", "0%")
-      .line_to("100%", "100%")
-      .line_to("0%", "100%")
-      .close()
-      .build();
     const fade = (side) =>
       div()
         .absolute()

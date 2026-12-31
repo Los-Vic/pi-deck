@@ -20,31 +20,29 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
   - Zero-jitter 20px **HUD Reticle Readout Bars** for high-frequency zones (`⊹ MAGAZINE READY` in Harness, `⊹ RETICLE READY` in Workspace) — hovering tiles switches the readout without jitter, and leaving the zone automatically clears the selection.
   - Deep caching: `buildMonumentalGyroGeometry`, sapphire glass glint arcs, batched phase logic analyzer and Ring 2/3 `PathBuilder` paths via `getCachedGyroEntry`; agent/worker/touched aggregation signature caches and per-bay ViewModel caches; single-slot treemap rect cache; 1s git polling (`1s`) with idle tick timer stop.
   - Dark Cockpit idle policy: persistent `.loop()` animations are gated to working/alert states; standby keeps only a slow outer orbit and core glow, lighting up scanlines, probes and rail pulses on activity.
-- **4-Bay Modular Mecha Chassis & Unified Chrome (`chrome_primitives.js` + `mecha_shapes.js` + `lens_primitives.js`)**:
-  - 3-layer progressive disclosure (*Dark Cockpit* silent baseline → interactive GPUI `HoverCard` optical lenses → `Popover`/Modal tactical lock) with sharp `0px` hard corners (only tiny circular status dots use `.rounded_full()`).
-  - Spacious outer rhythm (`p(12) gap(14)`, responsive down to `p(9) gap(10)` on narrow panes) separating four self-contained armored bays, each aligned to the exact same `px(12) pt(10) pb(12)` padding, `w(2) h(12)` top-left corner tick, and shared **`renderBayHeader` / `renderBayStatusPill`** primitives (fixed `w(20) h(15)` index badge `01`–`04`, `// LABEL`, connecting rule, and right-aligned `15px` status capsules) — connected by a **4-bay mechanical chassis interconnect bus** with vertical trunk line and micro ticks.
-  - **`SPACES` Top-Chamfered Sector Cartridges (`spaces_panel.js`)**: 30px industrial cartridges with 4px solid left color spine, top-right 45° chamfer, `S01`/`S02` sector micro-tags, active bottom bus-bar glow with `10px` upward light bloom, Git delta teeth, Worktree nesting, and lazy Space/Worktree Hover Lenses.
-  - **`AGENTS` Slanted Unit Sync Pods (`main.js`)**: 36px parallelogram pods featuring bold unit callsign plates, live `speedHistory` ECG/heartbeat waves, 10-pip bilinear context fuel strips, and lazy Mini-Cockpit Lenses (`[FOCUS]`, `[PIN]`, `[ABORT ◼]`).
-- **Bay `01 // FCS OPTICS` · Master Switch & Monolithic Gyro Visor (`fcs_visor.js`)**:
-  - **FCS Master Switch Strip**: `h(32)` recessed laser model plate (3px pulsing left blade + 3-bar stepped physical thinking indicator with enhanced off-slot contrast) paired with a solid CNC **Fire-Control Safety Toggle** (`PLAN ▾` / `EXEC ▾` / `DEEP ▾` Popover with top bevel catchlight, bottom shadow lip and knurled left grip).
-  - **Tier 1 · Upper 4-Ring Isotropic Gyro Core (`196/212px`)**: 60-tooth aviation compass ring + 4 mechanical lock-claws, `reticle-watermark.svg` backdrop, 32 radial trapezoid armor power plates, 12 concentric curved `TO CMP` fuel plates, radial `CMP` locking claw, laser needle + sapphire glass glint arcs, aviation split-decimal percentage readout, and left (`TX`) & right (`HIT`) vertical HUD tapes.
-  - **Tier 2 · Dual Recessed Telemetry Sub-Chambers (`76px`)**: **`TX RATE`** gradient polyline and **`PHASE`** 3-rail cognitive logic analyzer with cached 4-division oscilloscope gridlines and dual-layer phosphor live dots.
-  - **Cognitive Phase Chromatic Lock**: in active/blocked states, the needle, core glow, reticles, scanlines and status capsule shift color in real time (`THINK` vermilion / `TOOL` cool cyan / `STREAM` amber / `BLOCKED` alert red), while Context segments keep capacity semantics.
-  - **Integrated 30-Cell Phase Duty-Cycle Ribbon** with lazy HoverCard breakdown.
-  - **Tier 3 · 4-Column Two-Line Instrument Strip**: **`COST`** (split integer/decimal aviation typography, clicks into Cost Ledger), **`TTFT`**, **`TOOLS`**, and **`TURN`**, each with a centered `1px` semantic micro-cap line.
-- **Bay `02 // HARNESS BAY` · Standalone Swarm Dock (`harness_bay.js`)**:
-  - Unified `02 // HARNESS BAY` header with `[◼]` abort / `[◫]` Chrono Sequencer toggle / `[✕]` purge keys + status capsule.
-  - **56px Dual-Chamfered Heavy Weapon Pods (`gap(8)`)**: Custom `PathBuilder` emblems (`SCT` / `IMP` / `REV`), `+┐` sighting mark with thermal pilot dots, 6-pip **optical crystal ammo rails** (1px highlight ridges on lit cells), and GPU charge sweep line on active roles.
-  - **Unit Magazine Strip, Live Worker Armor & Dossier Modal**: magazine blocks with reticle cap highlight, 20px **HUD Reticle Readout Bar** (auto-clears when leaving zone), live worker expansion, and `watchFolder` + 1s Worker Dossier Modal.
-- **Bay `03 // NEURAL SKILLS` · Loaded Skills Cartridge Rack (`main.js` + `skill-tracker.ts`)**:
-  - **Adaptive Pneumatic Hatch**: collapses to a `24px` standby bar (`03 // NEURAL SKILLS ··· 0/N STANDBY ▾`) when zero skills are loaded (click to expand/collapse); automatically expands into the full rack when `SKILL.md` is loaded.
-  - Dual-chamfered `23px` semiconductor micro-chips (`full` / `partial` / `compacted`), `refsRead` `+N` badges and lazy Catalog / Chip Hover Lenses.
-- **Bay `04 // WORKSPACE` · Unified Diff Hull & Chassis Standby Bay (`main.js`)**:
-  - **Clean state**: calm obsidian bay with `04 // WORKSPACE` header, `CLEAN` pill, centered `+ 0 DIFFS // WORKSPACE CLEAN` reticle, `UNIT // XX` barcode and `02` watermark.
-  - **Populated state**: `04 // WORKSPACE` header (actor filter + conditional `N FILES +A -R`), overview diff barcode, **Diff Hull Treemap** with `2px` diff ratio bars and large-tile `+A -R` readouts, 20px **RETICLE Readout Bar**, two-tier file rows (bright filename + dim parent directory) and `48px` chassis nameplate footer.
-- **Full-Window Tactical Alert & Avionics Cohesion**:
-  - Global **Tactical Alert modes** propagate across all 4 bays + visor: `intercept` (amber, for `ask_user` / blocked workers) and `overdrive` (deep red, for Context ≥ 80% or worker errors).
-  - Active tab fire-control underline, focused pane-header accent bar, top-bar `PI-DECK` link breathing lamp, unified top rails + split-dollar typography across Worker / Diff / Cost Ledger modals, and a compact avionics capsule (phase lamp + vertical Context gauge + `W#` badge) in collapsed rail mode.
+- **MONOLITH // MK-IV & OBSIDIAN // BLADE Pure-Black Cockpit Architecture (`lens_primitives.js` + `chrome_primitives.js` + `mecha_shapes.js`)**:
+  - **`BLACK-PANEL // RIM & BLADE`**: flush interlocking matte pure-black (`#040406`) bulkhead plates (`renderBulkheadSection`, `renderDoglegSeam`) mounted on `3px` dark rack rails — zero floating card stream (`p(12) gap(14)` / `renderBayHeader` removed) and zero decorative vinyl, checkerboard, rivet, barcode, or watermark clutter.
+  - **0% interior fill tint policy**: every button, tab, switch, pylon, treemap tile, magazine capsule, and file row preserves a 100% pure `#040406` black interior across idle, hover, active, and selected states; state is expressed strictly via `1px` optical bright rims (`#1e2028` → `#cbd5e1b0` hover / `withAlpha(accent, "98")` active) and `2px–2.5px` emissive light-blades (`renderObsidianLightKey`, `renderAnnunciatorPlate`, `renderInterlockKeyBank`, `renderGuardedKillSwitch`, `renderOrdnanceSwitchKey`).
+  - **`GYRO-LOCKED CHROMATIC SYSTEM` (`GYRO_CHROMATIC`)**: locks the entire sidebar to the Context gyro's mineral spectrum — Obsidian black (`#040406`), Brushed Titanium & Bone ink (`#343741` → `#5c606b` → `#9499a3` → `#eceae4`), Warm Vermilion (`#e35d3c`) / Tungsten (`#e08b58`), Mineral Ice (`#84aca0`), and Ember (`#c95956`). **Thermal Recency Law**: only current-turn hot or selected items light up Vermilion; settled history and completed magazine capsules recede to muted Mineral Slate (`#586965`), Ember Rust (`#6e3b3a`), or Titanium.
+- **SPACES & AGENTS (`spaces_panel.js` + `main.js`)**:
+  - **`SPACES`**: pure-black chamfered sector blades with a single `2px` bottom Light-Blade on the active space (no orange wash or heavy left spine), Git delta teeth, Worktree nesting, and lazy Space/Worktree Hover Lenses.
+  - **`AGENTS`**: pure-black rectangular unit keys with Bright Rim + `2px` Light-Blades, live `speedHistory` waveforms, 10-pip bilinear context fuel strips, and lazy Mini-Cockpit Lenses (`[FOCUS]`, `[PIN]`, `[ABORT ◼]`).
+- **Upper Flight & Fire-Control Console (`fcs_visor.js`)**:
+  - **Stepped 45° Kinked Laser Light-Hood (`renderMasterAnnunciatorBank`)**: replaces the 4-box annunciator grid with a continuous kinked 45° laser light-guide spanning the hood, borderless inline `THK · EXE · STR` micro-index, integrated tool laser line, and full-width dual-blade caution override (`INTERCEPT` / `BLOCKED` / `OVERDRIVE`) with lazy `renderPhaseSpectrumOpticalLens` hover lens.
+  - **Asymmetric Panoramic Split Sight (`renderMonolithicFcsVisor`)**: Left pure-obsidian (`#040406`) 4-ring isotropic gyro sight (`160px` diameter with compact bottom-corner `TX`/`HIT` readouts and lazy thrust / duty-cycle / phase-spectrum optical hover lenses) paired side-by-side with a Right vertical stepped 45°-chamfered pure-black mode trigger column (`PLAN` / `DEEP` / `EXEC`) + dual-crimson-blade guarded `◼ HALT` kill switch (`renderGuardedKillSwitch`).
+  - **45° Stepped Dogleg Seam + Laser Model Strip**: `renderDoglegSeam` with a glowing diagonal blade transitioning into an **Asymmetric Lower Instrument Shelf** — Left hero `BURN` pure-black chamfered light-key (`renderObsidianLightKey`, clicks into Cost Ledger), center borderless staggered `TTFT` / `TURN` / `TOOLS` engraving, and right compact chamfered `CMP` / `CMD▾|HUD` keys.
+  - **Cognitive Phase Chromatic Lock**: in active/blocked states, the laser needle, core glow, reticles, scanlines, and status indicators shift across the gyro mineral spectrum (`THINK` vermilion / `TOOL` mineral ice / `STREAM` tungsten / `BLOCKED` ember), while Context segments keep capacity semantics.
+- **HARNESS Bay (`harness_bay.js`)**:
+  - **`65°`-slanted parallelogram black pylon blades** (`renderOrdnanceSwitchKey`: `SCT` `#84aca0` / `IMP` `#e35d3c` / `REV` `#cbd5e1`) with Bright Rim + bottom Light-Blades and live active charge lines.
+  - Sleek icon-free `10px` pure-black laser-slit magazine capsules (settled capsules recede to Mineral Slate / Ember Rust), borderless pure-black `VFY` / `OVL` / `APPLY▸` bar, `20px` **HUD Reticle Readout Bar** (`⊹ MAGAZINE READY`, auto-clears on leave), live worker expansion, and `watchFolder` + 1s Worker Dossier Modal.
+- **NEURAL SKILLS Bay (`main.js` + `skill-tracker.ts`)**:
+  - Flush bulkhead hatch that collapses to a silent standby bar when zero skills are loaded (click to expand/collapse) and expands automatically into the pure-black skill chip rack (`renderSkillChipShell`) when `SKILL.md` is loaded (`full` / `partial` / `compacted`, `refsRead` `+N` badges, and lazy Catalog / Chip Hover Lenses).
+- **WORKSPACE Bay (`main.js`)**:
+  - **Populated state**: pure-black **Diff Hull Treemap** with zero interior washes, **Thermal Recency** (hot/selected `#e35d3c` rim/top blade vs settled `#5c606b` titanium), Gyro Mineral diff blades (`#84aca0` added / `#c95956` removed), `20px` **RETICLE Readout Bar**, pure-black two-tier file rows, and sleek `10×8px` laser-slit fingerprint capsules.
+  - **Clean state**: silent matte pure-black `#040406` blanking plate with tone-on-tone `UNIT // XX` stamp.
+- **Unified Pure-Black Chrome & Tactical Alert Cohesion**:
+  - Pure-black `#040406` sidebar top/bottom bezels (`sidebar_chrome.js` + `titlebar_tabs.js`), active tabs with a single `2px` bottom Light-Blade (no gradient wash), and compact `MOTION` / `SOUND` controls in both `PI-DECK` and settings lenses.
+  - Global **Tactical Alert modes** propagate across bulkhead plates + visor: `intercept` (`ask_user` / blocked workers) and `overdrive` (Context ≥ 80% or worker errors); unified modals (`deck_modals.js`) and compact collapsed rail avionics capsule.
 - **Pi Agent TUI v3, Skill Tracking & `/hud` Overlay (`extension/pi-deck-bridge/` + `themes/`)**:
   - Matching `grays-vermilion` matte-carbon & vermilion theme across Pi 1.12 and Herdr.
   - Single-line dark-cockpit Header with `◢▍` mecha emblem, stepped thinking bars (`▂▄▆`), and live cyan **`❖ <skill>`** chip badge (silent when 0 loaded; `◈` partial / `◇` compacted).
@@ -63,31 +61,29 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
   - 高频区 `20px` **HUD 光学瞄准读数条**（Harness `⊹ MAGAZINE READY`、Workspace `⊹ RETICLE READY`）：方块间切换零抖动，鼠标移出区域自动取消锁定。
   - 深度缓存：`buildMonumentalGyroGeometry`、蓝宝石玻璃反光弧、合批 PHASE 逻辑分析仪与 Ring 2/3 路径均走 `getCachedGyroEntry`；Agent/Worker/Touched 聚合签名缓存与按 Bay 独立 ViewModel 缓存；Treemap 单槽缓存；`gitTimer` 降频 `1000ms` 与空闲停表。
   - Dark Cockpit 待机策略：常驻 `.loop()` 动画仅在运行/警戒态点亮，待机仅保留慢速外轨与核心微光。
-- **4 舱模块化机甲骨架与统一原语（`chrome_primitives.js` + `mecha_shapes.js` + `lens_primitives.js`）**：
-  - 三层渐进披露（*Dark Cockpit* 静默基态 → 可交互 GPUI `HoverCard` 光学镜片 → `Popover`/弹窗战术锁定），全界面 `0px` 硬朗直角（仅正圆指示灯保留 `.rounded_full()`）。
-  - 舒展外容器节奏（`p(12) gap(14)`，窄屏回落 `p(9) gap(10)`），4 舱由 **机械总线骨架**（左侧竖向母线 + 横向微刻度）连成一体；共享 **`renderBayHeader` / `renderBayStatusPill`** 驱动定宽编号方块 `01`–`04`、`// LABEL` 与状态胶囊。
-  - **`SPACES` 顶切角扇区卡带（`spaces_panel.js`）**：30px 工业卡带（4px 左侧实心色脊 + 右上 45° 切角 + `S01`/`S02` 序号微标 + 激活底母线中心高光与 `10px` 向上导光微晕 + Git 同步齿 + Worktree 归组 + 懒加载 Hover Lenses）。
-  - **`AGENTS` 斜切联队同步荚舱（`main.js`）**：36px 平行四边形荚舱，大字机号牌、实时 `speedHistory` 心电波形、10 格 Context 油量点阵与懒加载迷你座舱镜片（`[FOCUS]` / `[PIN]` / `[ABORT ◼]`）。
-- **Bay `01 // FCS OPTICS` · 总控条与三层全景主球仪（`fcs_visor.js`）**：
-  - **FCS 总控条**：`h(32)` 凹槽激光模型铭牌（3px 脉冲左刀片 + 高低对比 3 格阶梯思维光柱）搭配实体 CNC 金属 **火控安全拨片**（顶部金属倒角高光、底部暗影收口、左侧防滑压花齿，点击 `PLAN ▾` / `EXEC ▾` / `DEEP ▾` Popover）。
-  - **Tier 1 · 上层 4 轨正圆陀螺仪**：60 齿航空罗盘圈 + 4 枚机械锁止卡爪、32 片梯形动力装甲扇、12 格同心弯弧 `TO CMP` 燃料块、`CMP` 径向锁止爪、激光指针 + 蓝宝石弧面玻璃反光弧、航空仪表分层百分比读数，左右贴齐的 `TX`（`tok/s`）与 `HIT`（`cache %`）垂直刻度标尺。
-  - **Tier 2 · 双独立凹槽波形通道**：左半 **`TX RATE`** 推力折线，右半 **`PHASE`** 3 轨认知相位逻辑分析仪（缓存 4 等分示波器刻线 + 双层荧光活点）。
-  - **认知相位实时色温联动**：运行/阻塞态下激光指针、核心微光、准星、扫描线与状态胶囊实时随相位变色（`THINK` 朱红 / `TOOL` 冷青 / `STREAM` 熔琥珀 / `BLOCKED` 警戒红），Context 扇区保持容量告警语义。
-  - **内置 30 格 Duty-Cycle 光学带**（懒加载 HoverCard 详情）。
-  - **Tier 3 · 单排 4 列双行微缩副仪**：**`COST`**（整数亮白 + 小数微缩分层排版，点击直达账本）、**`TTFT`**、**`TOOLS`**、**`TURN`**，每列顶部配居中语义微标线。
-- **Bay `02 // HARNESS BAY` · 独立蜂群武器舱（`harness_bay.js`）**：
-  - 统一 `02 // HARNESS BAY` 舱头与 `[◼]` 中断 / `[◫]` 时序切换 / `[✕]` 清理按键 + 状态胶囊。
-  - **56px 双切角重装武器舱**：矢量纹章（`SCT` / `IMP` / `REV`）、`+┐` 击发准星与热机微光点、6 格**光学晶体弹药轨**（亮起格顶部 `1px` 高光脊）与活跃角色 GPU 充能扫描线。
-  - **弹匣轨、实时装甲与二级窗口**：弹匣块准星盖帽高亮、`20px` **HUD 弹匣瞄准读数条**（移出区域自动解锁）、实时 Worker 装甲卡与 `watchFolder` + 1s 详情弹窗。
-- **Bay `03 // NEURAL SKILLS` · 神经芯片插槽舱（`main.js` + `skill-tracker.ts`）**：
-  - **气动伸缩舱门**：无加载 Skill 时自动收束为 `24px` 待机微条（`03 // NEURAL SKILLS ··· 0/N STANDBY ▾`，点击可展开/收起）；一旦加载 `SKILL.md` 即自动气动展开完整插槽舱。
-  - 双切角 `23px` 半导体微芯片（`full` / `partial` / `compacted`）、`refsRead` `+N` 徽标与懒加载 Catalog / 单芯片 Hover Lenses。
-- **Bay `04 // WORKSPACE` · 融合底舱与 Diff Hull Treemap（`main.js`）**：
-  - **Clean 状态**：冷静暗舱，含 `04 // WORKSPACE` 舱头、`CLEAN` 胶囊、居中 `+ 0 DIFFS // WORKSPACE CLEAN` 准星、`UNIT // XX` 条码与 `02` 暗纹水印。
-  - **Populated 状态**：`04 // WORKSPACE` 舱头（Actor 筛选 + 按需 `N FILES +A -R`）、概览条码、**Diff Hull Treemap**（底部 `2px` 增删比例光条 + 大块内嵌 `+A -R` 读数）、`20px` **实时瞄准读数条**、双层路径文件行（文件名亮白 / 父目录尾段暗灰）与 `48px` 底铭牌。
-- **全窗口战术警戒与航电视觉统一**：
-  - 全局 **战术警戒模式** 联动全 4 舱与球仪：`intercept`（琥珀拦截，`ask_user` / 阻塞子 Agent）与 `overdrive`（深红过载，Context ≥ 80% 或 worker 报错）。
-  - 激活标签页底部火控底线、聚焦窗格头机甲竖标、顶栏 `PI-DECK` 联机呼吸灯、Worker / Diff / Cost Ledger 三大弹窗统一火控顶线与分层金额排版、折叠窄边轨迷你航电状态胶囊（相位灯 + 垂直 Context 能量槽 + `W#` 徽标）。
+- **MONOLITH // MK-IV 与 OBSIDIAN // BLADE 纯黑驾驶舱架构（`lens_primitives.js` + `chrome_primitives.js` + `mecha_shapes.js`）**：
+  - **`BLACK-PANEL // RIM & BLADE`**：纯黑哑光（`#040406`）齐平咬合舱壁板（`renderBulkheadSection`、`renderDoglegSeam`）嵌入 `3px` 深色机架导轨，彻底移除浮动卡片流（`p(12) gap(14)` / `renderBayHeader`）、装饰贴纸、棋盘格、铆钉、条码与暗纹水印。
+  - **0% 内部填充染色策略**：所有按键、标签页、拨片、挂架、Treemap 方块、弹匣胶囊与文件行在待机 / 悬停 / 激活 / 选中全态下均保持 100% 纯黑 `#040406` 内腔，状态完全通过 `1px` 光学亮边（`#1e2028` → 悬停 `#cbd5e1b0` / 激活 `withAlpha(accent, "98")`）与 `2px–2.5px` 发光光刃（`renderObsidianLightKey`、`renderAnnunciatorPlate`、`renderInterlockKeyBank`、`renderGuardedKillSwitch`、`renderOrdnanceSwitchKey`）表达。
+  - **`GYRO-LOCKED CHROMATIC SYSTEM`（`GYRO_CHROMATIC`）**：全侧栏锁定 Context 陀螺仪矿物色谱——黑曜石黑（`#040406`）、拉丝钛与骨白字阶（`#343741` → `#5c606b` → `#9499a3` → `#eceae4`）、暖朱红（`#e35d3c`）/ 钨丝琥珀（`#e08b58`）、矿物冰青（`#84aca0`）与余烬红（`#c95956`）。**热衰退律（Thermal Recency Law）**：仅当前回合热点或选中项点亮朱红；已落定历史与完成弹匣自动退暗至矿物板岩（`#586965`）、余烬铁锈（`#6e3b3a`）或钛灰。
+- **SPACES 与 AGENTS（`spaces_panel.js` + `main.js`）**：
+  - **`SPACES`**：纯黑切角扇区刃片，激活态仅亮底部一条 `2px` 光刃（无橙底晕染或粗左脊），保留 Git 同步齿、Worktree 归组与懒加载 Hover Lenses。
+  - **`AGENTS`**：纯黑矩形单元键（亮边 + `2px` 光刃），实时 `speedHistory` 波形、10 格 Context 油量点阵与懒加载迷你座舱镜片（`[FOCUS]` / `[PIN]` / `[ABORT ◼]`）。
+- **上层飞行与火控控制台（`fcs_visor.js`）**：
+  - **阶梯式 45° 折角激光灯罩（`renderMasterAnnunciatorBank`）**：以贯穿灯罩的连续 45° 折角激光导光带取代 4 格信号灯矩阵，配无边框行内 `THK · EXE · STR` 微索引、一体化工具激光线与全宽双光刃警戒覆盖栏（`INTERCEPT` / `BLOCKED` / `OVERDRIVE`，支持懒加载 `renderPhaseSpectrumOpticalLens` 悬停镜片）。
+  - **非对称全景分体瞄准具（`renderMonolithicFcsVisor`）**：左侧纯黑曜石 `#040406` 4 轨正圆陀螺仪（`160px` 直径，底角紧凑 `TX`/`HIT` 读数与推力/占空比/相位谱懒加载光学悬停镜片），右侧并排垂直阶梯 45° 切角纯黑模式扳机列（`PLAN` / `DEEP` / `EXEC`）与双绯红光刃防误触 `◼ HALT` 急停开关（`renderGuardedKillSwitch`）。
+  - **45° 阶梯折线接缝 + 激光模型铭牌条**：发光斜刃 `renderDoglegSeam` 过渡至**非对称下层仪表架**——左侧主角 `BURN` 纯黑切角光键（`renderObsidianLightKey`，点击直达账本），中间无边框错落铭刻 `TTFT` / `TURN` / `TOOLS`，右侧紧凑切角 `CMP` / `CMD▾|HUD` 按键。
+  - **认知相位色温锁定**：运行/阻塞态下激光指针、核心微光、准星、扫描线与状态指示随陀螺仪矿物色谱实时切换（`THINK` 朱红 / `TOOL` 矿物冰青 / `STREAM` 钨丝琥珀 / `BLOCKED` 余烬红），Context 扇区保持容量语义。
+- **HARNESS 挂架舱（`harness_bay.js`）**：
+  - **`65°` 倾角平行四边形纯黑挂架刃片**（`renderOrdnanceSwitchKey`：`SCT` `#84aca0` / `IMP` `#e35d3c` / `REV` `#cbd5e1`），亮边 + 底部光刃与活跃充能扫描线。
+  - 简洁无图标 `10px` 纯黑激光狭缝弹匣胶囊（已落定胶囊退暗至矿物板岩 / 余烬铁锈）、无边框纯黑 `VFY` / `OVL` / `APPLY▸` 条、`20px` **HUD 弹匣瞄准读数条**（移出区域自动解锁）、实时 Worker 装甲展开与 `watchFolder` + 1s 详情弹窗。
+- **NEURAL SKILLS 舱（`main.js` + `skill-tracker.ts`）**：
+  - 齐平舱壁舱门：零加载时收束为静默待机微条（点击可展开/收起），加载 `SKILL.md` 后自动展开纯黑芯片架（`renderSkillChipShell`，支持 `full` / `partial` / `compacted`、`refsRead` `+N` 徽标与懒加载 Catalog / 单芯片 Hover Lenses）。
+- **WORKSPACE 舱（`main.js`）**：
+  - **Populated 状态**：零内染纯黑 **Diff Hull Treemap**，**热衰退律**（热点/选中 `#e35d3c` 亮边/顶刃 vs 落定 `#5c606b` 钛灰）、陀螺矿物增删光刃（`#84aca0` 新增 / `#c95956` 删除）、`20px` **实时瞄准读数条**、纯黑双层路径文件行与简洁 `10×8px` 激光狭缝指纹胶囊。
+  - **Clean 状态**：静默纯黑哑光 `#040406` 盲板（同色微浮雕 `UNIT // XX` 钢印）。
+- **统一纯黑 Chrome 与战术警戒联动**：
+  - 纯黑 `#040406` 侧栏顶/底边框（`sidebar_chrome.js` + `titlebar_tabs.js`），激活标签页仅保留 `2px` 底部光刃（无渐变底晕），`PI-DECK` 与设置镜片内均集成紧凑 `MOTION` / `SOUND` 控制。
+  - 全局 **战术警戒模式** 联动各舱壁与主球仪：`intercept`（`ask_user` / 阻塞子 Agent）与 `overdrive`（Context ≥ 80% 或 worker 报错）；统一弹窗（`deck_modals.js`）与折叠窄边轨迷你航电状态胶囊。
 - **Pi Agent TUI v3、Skill 追踪与 `/hud` 浮窗（`extension/pi-deck-bridge/` + `themes/`）**：
   - 双端统一的 `grays-vermilion` 干碳与朱红暗舱主题。
   - 单行 Header 融入 `◢▍` 机甲纹章、`▂▄▆` 阶梯思维光柱与冷青色 **`❖ <skill>`** 完全加载微标（0 加载静默，部分 `◈` / 压缩 `◇`）。

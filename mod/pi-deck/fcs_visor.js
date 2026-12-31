@@ -1,7 +1,6 @@
 import { div, svg, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
-  MONOLITH_SURFACE,
   withAlpha,
   monoFont,
   displayFont,
@@ -13,13 +12,14 @@ import {
   renderOpticalGlow,
   renderCrispText,
   renderRegistrationMark,
+  renderDoglegSeam,
 } from "./chrome_primitives.js";
 import { renderDiscretePipBar } from "./mecha_shapes.js";
 import {
-  renderRecessedGlass,
   renderOpticalLensShell,
   renderLensActionButton,
   wrapLazyHoverLens,
+  renderObsidianLightKey,
 } from "./lens_primitives.js";
 import {
   formatTokPerSec,
@@ -146,9 +146,9 @@ function buildMonumentalGyroGeometry({
   const safeH = Math.max(150, Math.round(Number(tier1H) || 212));
   const canvasW = Math.max(160, Math.round(safeW));
   const cx = canvasW * 0.5;
-  const cy = safeH * 0.46;
+  const cy = safeH * 0.5;
 
-  const maxVertOuter = Math.min(cy - 7, safeH - cy - 22);
+  const maxVertOuter = Math.min(cy - 6, safeH - cy - 6);
   const maxHorizOuter = Math.max(60, safeW * 0.5 - tapeClearPx);
   const maxAllowedR = Math.min(maxVertOuter, maxHorizOuter);
   // Ring ratios relative to bezel R: compassR = 1.075 * R, clawOuterR = 1.125 * R
@@ -1150,19 +1150,19 @@ function renderPhaseLogicAnalyzerChannel({
 
   const colorForPhase = (p) => {
     const k = String(p || "idle").toLowerCase();
-    if (k === "blocked") return t.blocked;
-    if (k === "streaming") return t.working;
-    if (k === "compacting") return t.warning || t.ansi3 || t.working;
-    if (k === "tool") return pal.cool;
-    if (k === "thinking") return t.accent;
+    if (k === "blocked") return "#c95956";
+    if (k === "streaming") return t.working || "#e08b58";
+    if (k === "compacting") return "#cbd5e1";
+    if (k === "tool") return "#84aca0";
+    if (k === "thinking") return t.accent || "#e35d3c";
     return "#5d6470";
   };
 
-  // 3 distinct rail tracks: low=Think vermilion, mid=Tool cyan/sage, high=Stream amber
+  // 3 distinct rail tracks: low=Think vermilion, mid=Tool mineral ice, high=Stream tungsten
   const railDefs = [
-    { lvl: 0.24, col: t.accent },
-    { lvl: 0.58, col: pal.cool },
-    { lvl: 0.9, col: t.working },
+    { lvl: 0.24, col: t.accent || "#e35d3c" },
+    { lvl: 0.58, col: "#84aca0" },
+    { lvl: 0.9, col: t.working || "#e08b58" },
   ];
 
   const railPaths = canPaint
@@ -1443,15 +1443,195 @@ function renderMiniCostHistogram({
 }
 
 /**
- * PI-DECK // MECHA-CORE v3 — Monumental Mecha Core MFD (~284–296px tall)
+ * Lazy optical hover lens for Master Annunciator Bank:
+ * displays full 3-color phase duty-cycle bar, 3-rail logic analyzer trace,
+ * and recent phase sequence tags.
+ */
+export function renderPhaseSpectrumOpticalLens({
+  osc,
+  cockpit,
+  phaseSpectrum,
+  isWorking = false,
+  tacticalAlert = null,
+  mp = null,
+  t,
+  pal: palProp,
+} = {}) {
+  const pal = palProp || deckPalette(t);
+  const canPaint = Boolean(globalThis.window?.paint_path);
+  const motion = mp || { ambient: false, frames: false, spin: false, mode: "minimal" };
+  const phaseLogicTrace = buildWingPhaseLogicTrace(
+    cockpit?.phaseHistory ?? osc?.phaseHistory,
+    cockpit?.phase || (isWorking ? "streaming" : "idle"),
+    cockpit?.activeTool?.name || null,
+    Date.now(),
+    24,
+  );
+  const latestPhaseLabel = String(phaseLogicTrace?.latestPhase || "idle").toUpperCase();
+  const recentPhaseSegs = Array.isArray(phaseLogicTrace?.segments)
+    ? phaseLogicTrace.segments.slice(-6)
+    : [];
+  const segColor = (key) => {
+    if (key === "thinking") return t.accent || "#e35d3c";
+    if (key === "tool") return "#84aca0";
+    if (key === "compacting") return "#cbd5e1";
+    if (key === "blocked") return "#c95956";
+    return t.working || "#e08b58";
+  };
+  const accentCol =
+    latestPhaseLabel === "BLOCKED"
+      ? "#c95956"
+      : latestPhaseLabel === "STREAMING"
+        ? t.working || "#e08b58"
+        : latestPhaseLabel === "TOOL"
+          ? "#84aca0"
+          : latestPhaseLabel === "COMPACTING"
+            ? "#cbd5e1"
+            : t.accent || "#e35d3c";
+
+  return renderOpticalLensShell({
+    width: 280,
+    accentCol,
+    eyebrow: "PHASE // SPECTRUM",
+    title: latestPhaseLabel,
+    badge: phaseSpectrum?.hasData ? `${phaseSpectrum.segments.length} ACTIVE` : "IDLE",
+    t,
+    pal,
+    body: [
+      phaseSpectrum?.hasData &&
+      Array.isArray(phaseSpectrum.segments) &&
+      phaseSpectrum.segments.length > 0
+        ? v_flex()
+            .w_full()
+            .gap(4)
+            .child(
+              h_flex()
+                .w_full()
+                .h(6)
+                .gap(1)
+                .bg("#ffffff0c")
+                .overflow_hidden()
+                .children(
+                  phaseSpectrum.segments.map((seg) =>
+                    div().h_full().w(`${seg.pct}%`).bg(segColor(seg.key)),
+                  ),
+                ),
+            )
+            .child(
+              h_flex()
+                .w_full()
+                .items_center()
+                .gap(8)
+                .flex_wrap()
+                .children(
+                  phaseSpectrum.segments.map((seg) =>
+                    h_flex()
+                      .items_center()
+                      .gap(3)
+                      .child(div().size(4).bg(segColor(seg.key)))
+                      .child(
+                        div()
+                          .font_family(monoFont())
+                          .text_size(8.5)
+                          .font_bold()
+                          .text_color("#d8d5ce")
+                          .child(`${seg.label} ${Math.round(seg.pct)}%`),
+                      )
+                      .child(
+                        div()
+                          .font_family(monoFont())
+                          .text_size(8)
+                          .text_color("#767e8c")
+                          .child(seg.durLabel),
+                      ),
+                  ),
+                ),
+            )
+        : div()
+            .text_size(8.5)
+            .text_color("#767e8c")
+            .child("No phase distribution recorded yet."),
+      div()
+        .w_full()
+        .h(46)
+        .bg("#040406")
+        .border_1()
+        .border_color("#ffffff12")
+        .px(6)
+        .py(4)
+        .overflow_hidden()
+        .child(
+          renderPhaseLogicAnalyzerChannel({
+            heightPx: 36,
+            trace: phaseLogicTrace,
+            isWorking,
+            isAlert: Boolean(tacticalAlert),
+            canPaint,
+            motion,
+            t,
+            pal,
+          }),
+        ),
+      recentPhaseSegs.length > 0
+        ? v_flex()
+            .w_full()
+            .gap(2.5)
+            .pt(2)
+            .border_t(1)
+            .border_color("#ffffff10")
+            .child(
+              div()
+                .font_family(monoFont())
+                .text_size(7.5)
+                .font_bold()
+                .text_color("#68707d")
+                .child("RECENT SEQUENCE"),
+            )
+            .child(
+              h_flex()
+                .w_full()
+                .gap(2.5)
+                .flex_wrap()
+                .children(
+                  recentPhaseSegs.map((seg) => {
+                    const sc =
+                      seg.phase === "blocked"
+                        ? "#c95956"
+                        : seg.phase === "streaming"
+                          ? t.working || "#e08b58"
+                          : seg.phase === "compacting"
+                            ? "#cbd5e1"
+                            : seg.phase === "tool"
+                              ? "#84aca0"
+                              : seg.phase === "thinking"
+                                ? t.accent || "#e35d3c"
+                                : "#68707d";
+                    return div()
+                      .px(3.5)
+                      .py(1)
+                      .bg(withAlpha(sc, "20"))
+                      .border_1()
+                      .border_color(withAlpha(sc, "55"))
+                      .font_family(monoFont())
+                      .text_size(7.5)
+                      .font_bold()
+                      .text_color(sc)
+                      .child(seg.label || String(seg.phase || "").toUpperCase());
+                  }),
+                ),
+            )
+        : null,
+    ],
+  });
+}
+
+/**
+ * PI-DECK // MONOLITH MK-IV — Purified Optical Visor Viewport
  *
- * 3-Tier unified recessed obsidian optical chassis:
- *  - Tier 1 (h 188–192): Watermark reticle + enlarged 4-ring isotropic gyro
- *                        + flanked fighter-jet vertical calibrated HUD tapes
- *  - Tier 2 (h 64):      50%/50% full-width dual-channel flight black-box oscilloscope
- *                        (TX Speed Mountain + 3-Rail Cognitive Logic Analyzer)
- *  - Tier 3 (h 28):      Quad micro-instrument strip (Burn / TTFT Matrix / Tool Firepower / Turn & Chrono)
- *  + Bottom 2.5px tri-color phase spectrum prism rim.
+ * Flush pitch-black anti-glare viewport (`#040508`) isolating the 4-ring
+ * isotropic gyro core + flanking `TX` / `HIT` calibrated HUD tapes, anchored
+ * by a flush machined 4-cell digital counter strip (`COST` | `TTFT` | `TOOLS` | `TURN`).
+ * Waveforms & phase spectrum live inside lazy HoverCard Optical Lenses.
  */
 export function renderMonolithicFcsVisor({
   tel = null,
@@ -1507,6 +1687,12 @@ export function renderMonolithicFcsVisor({
   isWorking = false,
   tacticalAlert = null,
   visorWidth = 260,
+  rightRackEl = null,
+  rightRackWidth = 78,
+  modelStripEl = null,
+  actionKeysEl = null,
+  hoveredSwitchId = null,
+  onHoverSwitch = null,
   t,
   pal: palProp = null,
   mp = null,
@@ -1519,13 +1705,14 @@ export function renderMonolithicFcsVisor({
       ? visorWidth
       : 260;
   const isNarrow = safeVisorW < 236;
-  const tier1H = isNarrow ? 196 : 212;
-  const tier2H = 76;
-  const tier2WaveH = tier2H - 30;
-  const tier3H = isNarrow ? 44 : 46;
+  const hasSplitRack = Boolean(rightRackEl) && safeVisorW >= 224;
+  const effectiveGyroW = hasSplitRack
+    ? Math.max(136, safeVisorW - rightRackWidth - 20)
+    : safeVisorW;
+  const tier1H = isNarrow ? 162 : 168;
   const tapeW = isNarrow ? 25 : 29;
-  const tapeClearPx = tapeW + 3;
-  const bucketW = Math.round(safeVisorW / 8) * 8;
+  const tapeClearPx = 8;
+  const bucketW = Math.round(effectiveGyroW / 8) * 8;
 
   const resolvedTel =
     tel ??
@@ -1764,8 +1951,6 @@ export function renderMonolithicFcsVisor({
   const needleCorePath = needlePaths?.core || null;
 
   const isAwake = Boolean(isWorking || isCritTone);
-  const auxDividerCol = isAwake ? "#ffffff10" : "#ffffff0c";
-  const auxBorderCol = isAwake ? "#ffffff12" : "#ffffff0e";
 
   const tickTint = (pctVal) => {
     if (pctVal === 75 || pctVal === 100) return withAlpha(alertCol, isAwake ? "dc" : "ba");
@@ -1863,19 +2048,6 @@ export function renderMonolithicFcsVisor({
     peakSpeedVal,
     32,
   );
-  const oscBareRate = speedActive
-    ? `${formatBareRate(speedVal)}/s`
-    : peakSpeedVal !== null && peakSpeedVal > 0
-      ? `${formatBareRate(peakSpeedVal)}/s`
-      : "—";
-
-  const phaseLogicTrace = buildWingPhaseLogicTrace(
-    resolvedCockpit?.phaseHistory,
-    resolvedCockpit?.phase || (isWorking ? "streaming" : "idle"),
-    activeTool?.name || null,
-    now,
-    24,
-  );
 
   const turnLabel =
     resolvedTurns !== null
@@ -1891,12 +2063,6 @@ export function renderMonolithicFcsVisor({
     resolvedSessionStart !== null && now >= resolvedSessionStart
       ? formatCompactDuration(now - resolvedSessionStart)
       : null;
-
-  const segColor = (key) => {
-    if (key === "thinking") return t.accent;
-    if (key === "tool") return pal.cool;
-    return t.working;
-  };
 
   // Hero readout sizing (42px–44px monumental target on md/lg)
   const heroIs3Digit = heroPctParts.intText.length >= 3;
@@ -2006,16 +2172,24 @@ export function renderMonolithicFcsVisor({
     body: [
       div()
         .w_full()
-        .h(3.5)
-        .bg("#ffffff10")
+        .h(46)
+        .bg("#040406")
+        .border_1()
+        .border_color("#ffffff12")
+        .px(6)
+        .py(4)
         .overflow_hidden()
-        .when(thrptBarPct > 0, (b) =>
-          b.child(
-            div()
-              .h_full()
-              .w(`${thrptBarPct.toFixed(0)}%`)
-              .bg(speedLive ? t.working : pal.steel),
-          ),
+        .child(
+          renderTxSpeedMountainChannel({
+            heightPx: 36,
+            series: txRateSeries,
+            isLive: speedLive,
+            isWorking,
+            isAlert: isAlertWave || isCritTone,
+            canPaint,
+            motion,
+            t,
+          }),
         ),
       v_flex()
         .w_full()
@@ -2054,131 +2228,6 @@ export function renderMonolithicFcsVisor({
         ),
     ],
   });
-
-  const latestPhaseLabel = String(phaseLogicTrace?.latestPhase || "idle").toUpperCase();
-  const buildPhaseLens = () => {
-    const recentPhaseSegs = Array.isArray(phaseLogicTrace?.segments)
-      ? phaseLogicTrace.segments.slice(-6)
-      : [];
-    return renderOpticalLensShell({
-    width: 280,
-    accentCol:
-      latestPhaseLabel === "BLOCKED"
-        ? t.blocked
-        : latestPhaseLabel === "STREAMING"
-          ? t.working
-          : latestPhaseLabel === "TOOL"
-            ? pal.cool
-            : t.accent,
-    eyebrow: "PHASE // SPECTRUM",
-    title: latestPhaseLabel,
-    badge: phaseSpectrum?.hasData ? `${phaseSpectrum.segments.length} ACTIVE` : "IDLE",
-    t,
-    pal,
-    body: [
-      phaseSpectrum?.hasData &&
-      Array.isArray(phaseSpectrum.segments) &&
-      phaseSpectrum.segments.length > 0
-        ? v_flex()
-            .w_full()
-            .gap(4)
-            .child(
-              h_flex()
-                .w_full()
-                .h(6)
-                .gap(1)
-                .bg("#ffffff0c")
-                .overflow_hidden()
-                .children(
-                  phaseSpectrum.segments.map((seg) =>
-                    div().h_full().w(`${seg.pct}%`).bg(segColor(seg.key)),
-                  ),
-                ),
-            )
-            .child(
-              h_flex()
-                .w_full()
-                .items_center()
-                .gap(8)
-                .flex_wrap()
-                .children(
-                  phaseSpectrum.segments.map((seg) =>
-                    h_flex()
-                      .items_center()
-                      .gap(3)
-                      .child(div().size(4).bg(segColor(seg.key)))
-                      .child(
-                        div()
-                          .font_family(monoFont())
-                          .text_size(8.5)
-                          .font_bold()
-                          .text_color("#d8d5ce")
-                          .child(`${seg.label} ${Math.round(seg.pct)}%`),
-                      )
-                      .child(
-                        div()
-                          .font_family(monoFont())
-                          .text_size(8)
-                          .text_color("#767e8c")
-                          .child(seg.durLabel),
-                      ),
-                  ),
-                ),
-            )
-        : div()
-            .text_size(8.5)
-            .text_color("#767e8c")
-            .child("No phase distribution recorded yet."),
-      recentPhaseSegs.length > 0
-        ? v_flex()
-            .w_full()
-            .gap(2.5)
-            .pt(2)
-            .border_t(1)
-            .border_color("#ffffff10")
-            .child(
-              div()
-                .font_family(monoFont())
-                .text_size(7.5)
-                .font_bold()
-                .text_color("#68707d")
-                .child("RECENT SEQUENCE"),
-            )
-            .child(
-              h_flex()
-                .w_full()
-                .gap(2.5)
-                .flex_wrap()
-                .children(
-                  recentPhaseSegs.map((seg) => {
-                    const sc =
-                      seg.phase === "blocked"
-                        ? t.blocked
-                        : seg.phase === "streaming"
-                          ? t.working
-                          : seg.phase === "tool"
-                            ? pal.cool
-                            : seg.phase === "thinking"
-                              ? t.accent
-                              : "#68707d";
-                    return div()
-                      .px(3.5)
-                      .py(1)
-                      .bg(withAlpha(sc, "20"))
-                      .border_1()
-                      .border_color(withAlpha(sc, "55"))
-                      .font_family(monoFont())
-                      .text_size(7.5)
-                      .font_bold()
-                      .text_color(sc)
-                      .child(seg.label || String(seg.phase || "").toUpperCase());
-                  }),
-                ),
-            )
-        : null,
-    ],
-    });
-  };
 
   const costShortDisplay =
     totalCostText && costInt !== "—" ? `${costInt}${costDec}` : "$0.00";
@@ -2428,29 +2477,13 @@ export function renderMonolithicFcsVisor({
     });
   };
 
-  // ── 4. Assemble 3-Tier Monumental Mecha Core MFD ──────────────────────────
+  // ── 4. Assemble Purified Optical Visor + Machined Counter Strip ───────────
 
-  return renderRecessedGlass({
-    id: "deck-monolithic-visor",
-    bg: MONOLITH_SURFACE.glassBg,
-    borderCol: tacticalAccentCol
-      ? withAlpha(tacticalAccentCol, isOverdriveAlert ? "a8" : "94")
-      : isAlertWave
-        ? withAlpha(alertCol, "66")
-        : isPhaseLocked
-          ? withAlpha(phaseChromaticCol, "4a")
-          : MONOLITH_SURFACE.glassBorder,
-    child: v_flex()
-      .relative()
-      .w_full()
-      .overflow_hidden()
-      // ═══ TIER 1 · Upper Monumental 4-Ring Gyro Core (`h 180–186`) ═════════
-      .child(
-        div()
-          .relative()
-          .w_full()
-          .h(tier1H)
-          .overflow_hidden()
+  const gyroSightEl = div()
+    .relative()
+    .w_full()
+    .h(tier1H)
+    .overflow_hidden()
           // Oversized wide-angle outer azimuth orbit SVG (naturally cropped top & bottom for optical sight depth)
           .child(
             (() => {
@@ -3086,9 +3119,9 @@ export function renderMonolithicFcsVisor({
                             div()
                               .px(3.5)
                               .py(0.5)
-                              .bg(withAlpha(t.ansi3, "28"))
+                              .bg("#040406")
                               .border_1()
-                              .border_color(withAlpha(t.ansi3, "66"))
+                              .border_color(withAlpha("#e08b58", "88"))
                               .font_family(monoFont())
                               .text_size(6.5)
                               .font_bold()
@@ -3121,948 +3154,363 @@ export function renderMonolithicFcsVisor({
                   ),
               ),
           )
-          // Bottom 84° Throat — Recessed Telemetry Status Micro-Capsule + Micro Bus-Beat
-          .child(
-            (() => {
-              const rawPhase = String(
-                isCompactActive
-                  ? "COMPACT"
-                  : resolvedCockpit?.pendingAsk || resolvedCockpit?.phase === "blocked"
-                    ? "BLOCKED"
-                    : resolvedCockpit?.phase || (isWorking ? "ACTIVE" : "IDLE"),
-              ).toUpperCase();
-              const chinPhaseText =
-                rawPhase === "STREAMING"
-                  ? "STREAM"
-                  : rawPhase === "THINKING"
-                    ? "THINK"
-                    : rawPhase;
-              const chinCol = isPhaseLocked
-                ? phaseChromaticCol
-                : tacticalAccentCol
-                  ? tacticalAccentCol
-                  : isCompactState
-                    ? t.working
-                    : pal.cool;
-              const chinBorderCol = tacticalAccentCol
-                ? withAlpha(tacticalAccentCol, isOverdriveAlert ? "88" : "7a")
-                : isAlertWave
-                  ? withAlpha(alertCol, "55")
-                  : isPhaseLocked
-                    ? withAlpha(chinCol, "66")
-                    : "#ffffff18";
-              const chinLedLoop =
-                (isPhaseLocked || isAlertWave || Boolean(tacticalAccentCol)) && motion.ambient
-                  ? {
-                      from: 0.25,
-                      to: 1.0,
-                      period: isInterceptAlert || isOverdriveAlert || isAlertWave ? 680 : 950,
-                      easing: "ease-in-out",
-                    }
-                  : null;
-              const chinBudgetText =
-                fuelValText && fuelValText !== "—" ? String(fuelValText) : "READY";
-              const showMicroBeat = motion.mode === "full" && motion.frames;
-              return h_flex()
-                .absolute()
-                .left(0)
-                .right(0)
-                .bottom(7)
-                .items_center()
-                .justify_center()
-                .child(
-                  h_flex()
-                    .id("deck-visor-chin-pod")
-                    .h(16)
-                    .px(7)
-                    .gap(4)
-                    .items_center()
-                    .justify_center()
-                    .bg("#04060ae6")
-                    .border_1()
-                    .border_color(chinBorderCol)
-                    .child(
-                      div()
-                        .size(3.5)
-                        .flex_none()
-                        .rounded_full()
-                        .bg(chinCol)
-                        .when(Boolean(chinLedLoop), (d) => d.loop("opacity", chinLedLoop)),
-                    )
-                    .child(
-                      div()
-                        .flex_none()
-                        .font_family(monoFont())
-                        .text_size(7.5)
-                        .font_bold()
-                        .line_height(1)
-                        .text_color(
-                          isPhaseLocked || isAlertWave || Boolean(tacticalAccentCol)
-                            ? chinCol
-                            : "#9ca3b0",
-                        )
-                        .child(chinPhaseText),
-                    )
-                    .child(
-                      div()
-                        .flex_none()
-                        .font_family(monoFont())
-                        .text_size(7)
-                        .line_height(1)
-                        .text_color("#ffffff28")
-                        .child("·"),
-                    )
-                    .child(
-                      div()
-                        .flex_none()
-                        .font_family(monoFont())
-                        .text_size(7.5)
-                        .font_bold()
-                        .line_height(1)
-                        .text_color(isWorking || isAlertWave ? fuelColor : "#7a8494")
-                        .child(chinBudgetText),
-                    )
-                    .when(showMicroBeat, (el) =>
-                      el.child(
-                        div()
-                          .flex_none()
-                          .font_family(monoFont())
-                          .text_size(7)
-                          .line_height(1)
-                          .text_color(withAlpha(chinCol, isWorking ? "cc" : "66"))
-                          .frames(["▁", "▂", "▃", "▂"], isWorking ? 180 : 440)
-                          .child("▁"),
-                      ),
-                    ),
-                );
-            })(),
-          )
-          // Left Fighter-Jet Vertical Calibrated HUD Tape (Thrust tok/s)
+          // Bottom-Left Corner Optical Readout (Thrust tok/s)
           .child(
             div()
               .absolute()
-              .left(0)
-              .top(0)
-              .bottom(0)
-              .w(tapeW)
+              .bottom(4)
+              .left(4)
               .child(
                 wrapLazyLens({
                   id: "deck-visor-lens-tape-tx",
                   anchor: "top_left",
-                  trigger: div()
+                  trigger: v_flex()
                     .id("deck-tape-tx")
-                    .w_full()
-                    .h_full()
+                    .px(4)
+                    .py(2)
+                    .gap(1)
                     .cursor_pointer()
                     .hover((h) => h.bg("#ffffff08"))
                     .child(
-                      renderFighterHudTape({
-                        side: "left",
-                        width: tapeW,
-                        railH: tier1H - 48,
-                        topLabel: "TX",
-                        fillPct: thrptBarPct,
-                        peakPct: thrptPeakPinPct,
-                        readout: leftTapeReadout,
-                        barColor: speedLive
-                          ? withAlpha(t.working, "99")
-                          : withAlpha(pal.steel, "58"),
-                        caretColor: speedLive ? t.working : speedActive ? "#d8d5ce" : "#767e8c",
-                        peakColor: t.working,
-                        readoutColor: speedLive
-                          ? t.working
-                          : speedActive
-                            ? "#d8d5ce"
-                            : "#767e8c",
-                        showFillBar: false,
-                        canPaint,
-                        dim: !isWorking && !isAlertWave,
-                        vernierSpec: isAwake ? standbySweepSpec(motion, "tapeLeft", 6, tier1H - 60) : null,
-                        vernierCol: pal.steel,
-                      }),
+                      div()
+                        .font_family(monoFont())
+                        .text_size(6.5)
+                        .font_bold()
+                        .line_height(1)
+                        .text_color("#585651")
+                        .child("TX"),
+                    )
+                    .child(
+                      div()
+                        .font_family(monoFont())
+                        .text_size(9.5)
+                        .font_bold()
+                        .line_height(1)
+                        .text_color(
+                          speedLive
+                            ? t.working || "#e08b58"
+                            : speedActive
+                              ? "#d8d5ce"
+                              : "#5e5c57",
+                        )
+                        .child(leftTapeReadout),
+                    )
+                    .child(
+                      div()
+                        .relative()
+                        .w(18)
+                        .h(1.5)
+                        .bg("#191920")
+                        .overflow_hidden()
+                        .child(
+                          div()
+                            .h_full()
+                            .w(`${Math.max(0, Math.min(100, Number(thrptBarPct) || 0)).toFixed(1)}%`)
+                            .bg(t.working || "#e08b58"),
+                        ),
                     ),
                   buildContent: buildThrptLens,
                 }),
               ),
           )
-          // Right Fighter-Jet Vertical Calibrated HUD Tape (Cache %)
+          // Bottom-Right Corner Optical Readout (Cache HIT %)
           .child(
             div()
               .absolute()
-              .right(0)
-              .top(0)
-              .bottom(0)
-              .w(tapeW)
+              .bottom(4)
+              .right(4)
               .child(
                 wrapLazyLens({
                   id: "deck-visor-lens-tape-cache",
                   anchor: "top_left",
-                  trigger: div()
+                  trigger: v_flex()
                     .id("deck-tape-cache")
-                    .w_full()
-                    .h_full()
+                    .items_end()
+                    .px(4)
+                    .py(2)
+                    .gap(1)
                     .cursor_pointer()
                     .hover((h) => h.bg("#ffffff08"))
                     .child(
-                      renderFighterHudTape({
-                        side: "right",
-                        width: tapeW,
-                        railH: tier1H - 48,
-                        topLabel: "HIT",
-                        fillPct: effectiveCacheFill,
-                        readout: rightTapeReadout,
-                        barColor: withAlpha(cacheBarCol || pal.cool, "cc"),
-                        caretColor: cacheBarCol || pal.cool,
-                        readoutColor: cachePct !== null ? pal.cool : "#767e8c",
-                        showFillBar: true,
-                        canPaint,
-                        dim: !isWorking && !isAlertWave && cachePct === null,
-                        vernierSpec: isAwake ? standbySweepSpec(motion, "tapeRight", 6, tier1H - 60) : null,
-                        vernierCol: pal.cool,
-                      }),
+                      div()
+                        .font_family(monoFont())
+                        .text_size(6.5)
+                        .font_bold()
+                        .line_height(1)
+                        .text_color("#585651")
+                        .child("HIT"),
+                    )
+                    .child(
+                      div()
+                        .font_family(monoFont())
+                        .text_size(9.5)
+                        .font_bold()
+                        .line_height(1)
+                        .text_color(cachePct !== null ? "#84aca0" : "#5e5c57")
+                        .child(rightTapeReadout),
+                    )
+                    .child(
+                      div()
+                        .relative()
+                        .w(18)
+                        .h(1.5)
+                        .bg("#191920")
+                        .overflow_hidden()
+                        .child(
+                          div()
+                            .h_full()
+                            .w(`${Math.max(0, Math.min(100, Number(effectiveCacheFill) || 0)).toFixed(1)}%`)
+                            .bg("#84aca0"),
+                        ),
                     ),
                   buildContent: buildCacheLens,
                 }),
               ),
-          ),
-      )
-      // ═══ Lower Telemetry Deck (Tier 2 + Duty-Cycle Ribbon + Tier 3) ═══════
-      .child(
-        v_flex()
-          .w_full()
-          .px(0)
-          .pt(8)
-          .pb(0)
-          .border_t(1)
-          .border_color(auxDividerCol)
-          // ═══ TIER 2 · Dual Recessed Telemetry Sub-Chambers (`h 76`) ═══════
-          .child(
-            h_flex()
-              .w_full()
-              .h(tier2H)
-              .gap(8)
-              // Left Sub-Chamber: TX RATE Oscilloscope → Throughput & TTFT Lens
-              .child(
-                div()
-                  .flex_1()
-                  .min_w(0)
-                  .h_full()
-                  .child(
-                    wrapLazyLens({
-                      id: "deck-visor-lens-tx",
-                      anchor: "top_left",
-                      trigger: v_flex()
-                        .id("deck-wing-tx-rate")
-                        .w_full()
-                        .h(tier2H)
-                        .px(8)
-                        .py(6)
-                        .gap(4)
-                        .bg("#05070c")
-                        .border_1()
-                        .border_color("#ffffff12")
-                        .cursor_pointer()
-                        .hover((h) => h.bg("#0b0f17").border_color("#ffffff22"))
-                        .child(
-                          h_flex()
-                            .w_full()
-                            .h(12)
-                            .flex_none()
-                            .items_center()
-                            .justify_between()
-                            .gap(4)
-                            .child(
-                              div()
-                                .flex_none()
-                                .font_family(monoFont())
-                                .text_size(7)
-                                .font_bold()
-                                .line_height(1)
-                                .text_color("#6e7684")
-                                .child("TX RATE"),
-                            )
-                            .child(
-                              div()
-                                .min_w(0)
-                                .font_family(monoFont())
-                                .text_size(7.5)
-                                .font_bold()
-                                .line_height(1)
-                                .text_color(
-                                  speedLive
-                                    ? t.working
-                                    : txRateSeries.hasSignal
-                                      ? "#c4bfb5"
-                                      : "#5e6573",
-                                )
-                                .truncate()
-                                .child(oscBareRate),
-                            ),
-                        )
-                        .child(
-                          div()
-                            .flex_1()
-                            .min_h(0)
-                            .w_full()
-                            .overflow_hidden()
-                            .child(
-                              renderTxSpeedMountainChannel({
-                                heightPx: tier2WaveH,
-                                series: txRateSeries,
-                                isLive: speedLive,
-                                isWorking,
-                                isAlert: isAlertWave || isCritTone,
-                                canPaint,
-                                motion,
-                                t,
-                              }),
-                            ),
-                        ),
-                      buildContent: buildThrptLens,
-                    }),
-                  ),
-              )
-              // Right Sub-Chamber: PHASE Logic Analyzer → Phase Spectrum Lens
-              .child(
-                div()
-                  .flex_1()
-                  .min_w(0)
-                  .h_full()
-                  .child(
-                    (() => {
-                      const phaseHeaderTag =
-                        latestPhaseLabel === "STREAMING"
-                          ? "STREAM"
-                          : latestPhaseLabel === "THINKING"
-                            ? "THINK"
-                            : latestPhaseLabel === "COMPACTING"
-                              ? "COMPACT"
-                              : latestPhaseLabel === "IDLE"
-                                ? "STBY"
-                                : latestPhaseLabel;
-                      const phaseHeaderCol =
-                        latestPhaseLabel === "BLOCKED"
-                          ? alertCol
-                          : latestPhaseLabel === "STREAMING"
-                            ? t.working
-                            : latestPhaseLabel === "TOOL"
-                              ? pal.cool
-                              : latestPhaseLabel === "THINKING"
-                                ? t.accent
-                                : latestPhaseLabel === "COMPACTING"
-                                  ? t.warning || t.ansi3 || t.working
-                                  : "#5e6573";
-                      return wrapLazyLens({
-                        id: "deck-visor-lens-phase",
-                        anchor: "top_left",
-                        trigger: v_flex()
-                          .id("deck-wing-phase-logic")
-                          .w_full()
-                          .h(tier2H)
-                          .px(8)
-                          .py(6)
-                          .gap(4)
-                          .bg("#05070c")
-                          .border_1()
-                          .border_color("#ffffff12")
-                          .cursor_pointer()
-                          .hover((h) => h.bg("#0b0f17").border_color("#ffffff22"))
-                          .child(
-                            h_flex()
-                              .w_full()
-                              .h(12)
-                              .flex_none()
-                              .items_center()
-                              .justify_between()
-                              .gap(4)
-                              .child(
-                                div()
-                                  .flex_none()
-                                  .font_family(monoFont())
-                                  .text_size(7)
-                                  .font_bold()
-                                  .line_height(1)
-                                  .text_color("#6e7684")
-                                  .child("PHASE"),
-                              )
-                              .child(
-                                div()
-                                  .min_w(0)
-                                  .font_family(monoFont())
-                                  .text_size(7)
-                                  .font_bold()
-                                  .line_height(1)
-                                  .text_color(phaseHeaderCol)
-                                  .truncate()
-                                  .child(phaseHeaderTag),
-                              ),
-                          )
-                          .child(
-                            div()
-                              .flex_1()
-                              .min_h(0)
-                              .w_full()
-                              .overflow_hidden()
-                              .child(
-                                renderPhaseLogicAnalyzerChannel({
-                                  heightPx: tier2WaveH,
-                                  trace: phaseLogicTrace,
-                                  isWorking,
-                                  isAlert: isAlertWave || isCritTone,
-                                  canPaint,
-                                  motion,
-                                  t,
-                                  pal,
-                                }),
-                              ),
-                          ),
-                        buildContent: buildPhaseLens,
-                      });
-                    })(),
-                  ),
-              ),
-          )
-          // ═══ Integrated Phase Duty-Cycle Optical Ribbon (30 micro-segments) ═══
-          .child(
-            (() => {
-              const safeSpectrum =
-                phaseSpectrum && typeof phaseSpectrum === "object" ? phaseSpectrum : null;
-              const segList =
-                safeSpectrum?.hasData && Array.isArray(safeSpectrum.segments)
-                  ? safeSpectrum.segments
-                  : [];
-              const segByKey = new Map();
-              for (const s of segList) {
-                if (s && s.key) segByKey.set(s.key, s);
-              }
-              const thinkSeg = segByKey.get("thinking") || { ms: 0, pct: 0, durLabel: "0ms" };
-              const toolSeg = segByKey.get("tool") || { ms: 0, pct: 0, durLabel: "0ms" };
-              const streamSeg = segByKey.get("streaming") || { ms: 0, pct: 0, durLabel: "0ms" };
-              const totalMs =
-                typeof safeSpectrum?.totalMs === "number" && safeSpectrum.totalMs > 0
-                  ? safeSpectrum.totalMs
-                  : thinkSeg.ms + toolSeg.ms + streamSeg.ms;
-              const hasDutyData = Boolean(safeSpectrum?.hasData && totalMs > 0);
-              const totalCells = 30;
-              const cellCols = new Array(totalCells).fill("#ffffff10");
-              if (hasDutyData) {
-                const defs = [
-                  { ms: thinkSeg.ms, col: t.accent },
-                  { ms: toolSeg.ms, col: pal.cool || t.ansi6 },
-                  { ms: streamSeg.ms, col: t.ansi3 || t.working },
-                ].filter((d) => d.ms > 0);
-                if (defs.length > 0) {
-                  const raw = defs.map((d) =>
-                    Math.max(1, Math.round((d.ms / totalMs) * totalCells)),
-                  );
-                  let sum = raw.reduce((a, b) => a + b, 0);
-                  while (sum > totalCells) {
-                    let maxIdx = 0;
-                    for (let i = 1; i < raw.length; i++) {
-                      if (raw[i] > raw[maxIdx]) maxIdx = i;
-                    }
-                    if (raw[maxIdx] <= 1) break;
-                    raw[maxIdx] -= 1;
-                    sum -= 1;
-                  }
-                  while (sum < totalCells) {
-                    let maxIdx = 0;
-                    for (let i = 1; i < defs.length; i++) {
-                      if (defs[i].ms > defs[maxIdx].ms) maxIdx = i;
-                    }
-                    raw[maxIdx] += 1;
-                    sum += 1;
-                  }
-                  let cursor = 0;
-                  for (let i = 0; i < defs.length; i++) {
-                    for (let j = 0; j < raw[i] && cursor < totalCells; j++) {
-                      cellCols[cursor++] = defs[i].col;
-                    }
-                  }
-                }
-              }
+          );
 
-              return div()
+  const upperSplitEl = hasSplitRack
+    ? h_flex()
+        .w_full()
+        .px(7)
+        .pt(6)
+        .pb(4)
+        .gap(6)
+        .items_center()
+        .bg("#040406")
+        .child(gyroSightEl.flex_1().min_w(0))
+        .child(div().flex_none().w(rightRackWidth).child(rightRackEl))
+    : v_flex()
+        .w_full()
+        .bg("#040406")
+        .child(gyroSightEl.w_full())
+        .when(Boolean(rightRackEl), (el) =>
+          el.child(div().w_full().px(7).pb(6).child(rightRackEl)),
+        );
+
+  return v_flex()
+    .id("deck-monolithic-visor")
+    .relative()
+    .w_full()
+    .bg("#040406")
+    .overflow_hidden()
+    // Subtle 1px top inner shadow for flush viewport recess
+    .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000aa"))
+    // ═══ UPPER · Panoramic Split Gyro Sight + Vertical Fire-Control Rack ═══
+    .child(upperSplitEl)
+    // ═══ MIDDLE · 45° Stepped Laser Seam + Model Strip ═══════════════════
+    .when(Boolean(modelStripEl), (el) =>
+      el
+        .child(
+          renderDoglegSeam({
+            height: 10,
+            splitPct: hasSplitRack ? 64 : 46,
+            upperBg: "#040406",
+            lowerBg: "#040406",
+            accentCol: isPhaseLocked ? phaseChromaticCol : t.accent || "#e35d3c",
+          }),
+        )
+        .child(div().w_full().bg("#040406").child(modelStripEl)),
+    )
+    // ═══ LOWER · Asymmetric Instrument & Action Shelf ════════════════════
+    .child((() => {
+      // Part 1 · Left Hero Burn Black Light-Key
+      const burnKeyEl = div()
+            .flex_none()
+            .w(isNarrow ? 74 : 84)
+            .child(
+              wrapLazyLens({
+                id: "deck-visor-lens-burn",
+                anchor: "top_left",
+                trigger: renderObsidianLightKey({
+                  id: "deck-burn-ledger",
+                  eyebrow: "BURN",
+                  label: costShortDisplay,
+                  lit: resolvedCostNum > 0,
+                  bladeCol: t.accent || "#e35d3c",
+                  bladeSide: "bottom",
+                  cutBR: 18,
+                  height: 32,
+                  px: 7,
+                  fullWidth: true,
+                  hovered: hoveredSwitchId === "deck-burn-ledger",
+                  onHover: onHoverSwitch
+                    ? (over, cx) => onHoverSwitch("deck-burn-ledger", over, cx)
+                    : undefined,
+                  onClick: () => {
+                    if (openLedgerFn) openLedgerFn();
+                  },
+                }),
+                buildContent: buildBurnLens,
+              }),
+            );
+      // Part 2 · Center Open Borderless Staggered Telemetry
+      const telemetryEl = v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(3)
+            // Top Hairline Row · TTFT + TURN
+            .child(
+              h_flex()
                 .w_full()
-                .mt(6)
+                .items_center()
+                .justify_between()
+                .gap(4)
                 .child(
                   wrapLazyLens({
-                    id: "deck-duty-matrix-lens",
+                    id: "deck-visor-lens-ttft",
                     anchor: "top_left",
-                    openDelay: 120,
-                    closeDelay: 200,
                     trigger: h_flex()
-                      .id("deck-duty-cycle-matrix")
-                      .w_full()
-                      .h(7)
-                      .px(4)
-                      .items_center()
-                      .gap(1.5)
-                      .bg("#04060a")
-                      .border_1()
-                      .border_color("#ffffff12")
+                      .id("deck-ttft-matrix-cell")
+                      .gap(3)
+                      .items_baseline()
                       .cursor_pointer()
-                      .hover((h) => h.border_color("#ffffff26"))
-                      .children(
-                        cellCols.map((col) => div().flex_1().h(3).bg(col)),
+                      .child(
+                        div()
+                          .font_family(monoFont())
+                          .text_size(6.5)
+                          .font_bold()
+                          .line_height(1)
+                          .text_color("#5c5a55")
+                          .child("TTFT"),
+                      )
+                      .child(
+                        div()
+                          .font_family(monoFont())
+                          .text_size(8.5)
+                          .font_bold()
+                          .line_height(1)
+                          .text_color(ttftMs !== null ? ttftCellColor : "#5c5a55")
+                          .child(ttftBareText),
                       ),
-                    buildContent: () => {
-                      const fmtDutyPct = (ms) =>
-                        totalMs > 0 ? `${Math.round((ms / totalMs) * 100)}%` : "0%";
-                      return renderOpticalLensShell({
-                        width: 264,
-                        accentCol: isWorking ? t.working : pal.cool,
-                        eyebrow: "TELEMETRY // DUTY CYCLE",
-                        title: hasDutyData ? formatCompactDuration(totalMs) : "STANDBY",
-                        badge: isWorking ? "LIVE" : "IDLE",
-                        t,
-                        pal,
-                        body: [
-                          h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .text_size(9)
-                            .child(
-                              div()
-                                .text_color(t.accent)
-                                .font_bold()
-                                .child(`THINK ${fmtDutyPct(thinkSeg.ms)}`),
-                            )
-                            .child(div().text_color(pal.ink).child(formatDutyDuration(thinkSeg.ms))),
-                          h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .text_size(9)
-                            .child(
-                              div()
-                                .text_color(pal.cool || t.ansi6)
-                                .font_bold()
-                                .child(`TOOL ${fmtDutyPct(toolSeg.ms)}`),
-                            )
-                            .child(div().text_color(pal.ink).child(formatDutyDuration(toolSeg.ms))),
-                          h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .text_size(9)
-                            .child(
-                              div()
-                                .text_color(t.ansi3 || t.working)
-                                .font_bold()
-                                .child(`STREAM ${fmtDutyPct(streamSeg.ms)}`),
-                            )
-                            .child(div().text_color(pal.ink).child(formatDutyDuration(streamSeg.ms))),
-                        ],
-                      });
-                    },
+                    buildContent: buildCacheLens,
                   }),
-                );
-            })(),
-          )
-          // ═══ TIER 3 · Single-Row 4-Col Two-Line Tactical Strip (`h 44–46`) ═══
+                )
+                .child(
+                  wrapLazyLens({
+                    id: "deck-visor-lens-turn",
+                    anchor: "top_left",
+                    trigger: h_flex()
+                      .id("deck-turn-chrono-cell")
+                      .gap(2.5)
+                      .items_baseline()
+                      .cursor_pointer()
+                      .child(
+                        div()
+                          .font_family(monoFont())
+                          .text_size(8.5)
+                          .font_bold()
+                          .line_height(1)
+                          .text_color("#d8d5ce")
+                          .child(turnLabel),
+                      )
+                      .when(Boolean(isWorking && liveTurnElapsedText), (el) =>
+                        el.child(
+                          div()
+                            .font_family(monoFont())
+                            .text_size(7.5)
+                            .font_bold()
+                            .line_height(1)
+                            .text_color(t.accent)
+                            .child(liveTurnElapsedText),
+                        ),
+                      ),
+                    buildContent: buildTurnLens,
+                  }),
+                ),
+            )
+            // Middle 1px Hairline Divider
+            .child(div().w_full().h(1).bg("#16161c"))
+            // Bottom Hairline Row · TOOLS
+            .child(
+              wrapLazyLens({
+                id: "deck-visor-lens-tools",
+                anchor: "top_left",
+                trigger: h_flex()
+                  .id("deck-tool-firepower-cell")
+                  .w_full()
+                  .items_center()
+                  .justify_between()
+                  .gap(4)
+                  .cursor_pointer()
+                  .child(
+                    div()
+                      .font_family(monoFont())
+                      .text_size(6.5)
+                      .font_bold()
+                      .line_height(1)
+                      .text_color("#5c5a55")
+                      .child("TOOLS"),
+                  )
+                  .child(
+                    h_flex()
+                      .gap(3)
+                      .items_center()
+                      .child(
+                        div()
+                          .font_family(monoFont())
+                          .text_size(8.5)
+                          .font_bold()
+                          .line_height(1)
+                          .text_color("#c8c5be")
+                          .child(`▸ ${resolvedToolCalls}`),
+                      )
+                      .when(resolvedToolErrors > 0, (el) =>
+                        el.child(
+                          div()
+                            .font_family(monoFont())
+                            .text_size(8)
+                            .font_bold()
+                            .line_height(1)
+                            .text_color("#c95956")
+                            .child(`!${resolvedToolErrors}`),
+                        ),
+                      ),
+                  ),
+                buildContent: buildToolLens,
+              }),
+            );
+      const stackActionShelf = safeVisorW < 224 && Boolean(actionKeysEl);
+      if (stackActionShelf) {
+        return v_flex()
+          .w_full()
+          .px(8)
+          .py(6)
+          .gap(6)
+          .bg("#040406")
+          .border_t(1)
+          .border_color("#171920")
           .child(
             h_flex()
               .w_full()
-              .h(tier3H)
-              .mt(10)
-              .bg("#06080d")
-              .border_1()
-              .border_color(auxBorderCol)
-              // Cell 1 · COST
-              .child(
-                div()
-                  .flex_1()
-                  .min_w(0)
-                  .h_full()
-                  .child(
-                    wrapLazyLens({
-                      id: "deck-visor-lens-burn",
-                      anchor: "top_left",
-                      trigger: v_flex()
-                        .id("deck-burn-ledger")
-                        .relative()
-                        .overflow_hidden()
-                        .w_full()
-                        .h_full()
-                        .py(5)
-                        .px(isNarrow ? 3 : 4)
-                        .gap(4)
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover((h) => h.bg("#ffffff08"))
-                        .on_mouse_down("left", (_e, cx) => {
-                          if (cx && typeof cx.stop_propagation === "function")
-                            cx.stop_propagation();
-                        })
-                        .on_click(() => {
-                          if (openLedgerFn) openLedgerFn();
-                        })
-                        .child(
-                          div()
-                            .absolute()
-                            .top(0)
-                            .left("36%")
-                            .right("36%")
-                            .h(1)
-                            .bg(withAlpha(t.working || "#d99b52", isAwake ? "96" : "48")),
-                        )
-                        .child(
-                          div()
-                            .font_family(monoFont())
-                            .text_size(7.5)
-                            .font_bold()
-                            .line_height(1)
-                            .text_color("#6e7684")
-                            .child("COST"),
-                        )
-                        .child(
-                          h_flex()
-                            .w_full()
-                            .gap(isNarrow ? 2.5 : 3.5)
-                            .items_center()
-                            .justify_center()
-                            .child(
-                              (() => {
-                                const baseSize = isNarrow ? 9 : 10;
-                                const baseCol = resolvedCostNum > 0 ? pal.ink : "#68707d";
-                                const costMatch = String(costShortDisplay ?? "").match(
-                                  /^(\$?\d+)(\.\d+)$/,
-                                );
-                                if (costMatch) {
-                                  return h_flex()
-                                    .min_w(0)
-                                    .items_baseline()
-                                    .child(
-                                      div()
-                                        .font_family(monoFont())
-                                        .text_size(baseSize)
-                                        .font_bold()
-                                        .line_height(1)
-                                        .text_color(baseCol)
-                                        .child(costMatch[1]),
-                                    )
-                                    .child(
-                                      div()
-                                        .font_family(monoFont())
-                                        .text_size(baseSize - 1.5)
-                                        .font_bold()
-                                        .line_height(1)
-                                        .text_color(withAlpha(baseCol, "88"))
-                                        .child(costMatch[2]),
-                                    );
-                                }
-                                return div()
-                                  .min_w(0)
-                                  .font_family(monoFont())
-                                  .text_size(baseSize)
-                                  .font_bold()
-                                  .line_height(1)
-                                  .text_color(baseCol)
-                                  .truncate()
-                                  .child(costShortDisplay);
-                              })(),
-                            )
-                            .child(
-                              renderMiniCostHistogram({
-                                hasSubCostBar,
-                                mainCostPct,
-                                subCostPct,
-                                totalCostNum: resolvedCostNum,
-                                mainCol: t.accent,
-                                subCol: pal.cool,
-                              }),
-                            ),
-                        )
-                        .child(
-                          div()
-                            .absolute()
-                            .bottom(1)
-                            .right(2)
-                            .font_family(monoFont())
-                            .text_size(5.5)
-                            .line_height(1)
-                            .text_color(withAlpha(t.accent, resolvedCostNum > 0 ? "bb" : "44"))
-                            .child("◢"),
-                        ),
-                      buildContent: buildBurnLens,
-                    }),
-                  ),
-              )
-              // Cell 2 · TTFT
-              .child(
-                div()
-                  .flex_1()
-                  .min_w(0)
-                  .h_full()
-                  .border_l(1)
-                  .border_color(auxDividerCol)
-                  .child(
-                    wrapLazyLens({
-                      id: "deck-visor-lens-cache",
-                      anchor: "top_left",
-                      trigger: v_flex()
-                        .id("deck-ttft-matrix-cell")
-                        .relative()
-                        .overflow_hidden()
-                        .w_full()
-                        .h_full()
-                        .py(5)
-                        .px(isNarrow ? 3 : 4)
-                        .gap(4)
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover((h) => h.bg("#ffffff08"))
-                        .child(
-                          div()
-                            .absolute()
-                            .top(0)
-                            .left("36%")
-                            .right("36%")
-                            .h(1)
-                            .bg(
-                              ttftMs === null || ttftCells.tone === "dim"
-                                ? "#ffffff1c"
-                                : ttftCells.tone === "cool"
-                                  ? t.ansi2 || "#4ade80"
-                                  : ttftCells.tone === "steel"
-                                    ? t.working || "#d99b52"
-                                    : alertCol,
-                            ),
-                        )
-                        .child(
-                          div()
-                            .font_family(monoFont())
-                            .text_size(7.5)
-                            .font_bold()
-                            .line_height(1)
-                            .text_color("#6e7684")
-                            .child("TTFT"),
-                        )
-                        .child(
-                          h_flex()
-                            .w_full()
-                            .gap(isNarrow ? 2.5 : 3.5)
-                            .items_center()
-                            .justify_center()
-                            .child(
-                              div()
-                                .w(isNarrow ? 16 : 20)
-                                .flex_none()
-                                .child(
-                                  renderDiscretePipBar({
-                                    filled: ttftCells.litCount,
-                                    total: ttftCells.count,
-                                    activeCol: ttftCellColor,
-                                    emptyCol: "#ffffff14",
-                                    height: 6,
-                                    gap: 1.5,
-                                  }),
-                                ),
-                            )
-                            .child(
-                              div()
-                                .min_w(0)
-                                .font_family(monoFont())
-                                .text_size(isNarrow ? 9 : 10)
-                                .font_bold()
-                                .line_height(1)
-                                .text_color(ttftMs !== null ? ttftCellColor : "#5e6573")
-                                .truncate()
-                                .child(ttftBareText),
-                            ),
-                        ),
-                      buildContent: buildCacheLens,
-                    }),
-                  ),
-              )
-              // Cell 3 · TOOLS
-              .child(
-                div()
-                  .flex_1()
-                  .min_w(0)
-                  .h_full()
-                  .border_l(1)
-                  .border_color(auxDividerCol)
-                  .child(
-                    wrapLazyLens({
-                      id: "deck-visor-lens-tools",
-                      anchor: "top_left",
-                      trigger: v_flex()
-                        .id("deck-tool-firepower-cell")
-                        .relative()
-                        .overflow_hidden()
-                        .w_full()
-                        .h_full()
-                        .py(5)
-                        .px(isNarrow ? 3 : 4)
-                        .gap(4)
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover((h) => h.bg("#ffffff08"))
-                        .child(
-                          div()
-                            .absolute()
-                            .top(0)
-                            .left("36%")
-                            .right("36%")
-                            .h(1)
-                            .bg(
-                              resolvedToolErrors > 0
-                                ? alertCol
-                                : isAwake
-                                  ? withAlpha(pal.cool, "80")
-                                  : "#ffffff1c",
-                            ),
-                        )
-                        .child(
-                          div()
-                            .font_family(monoFont())
-                            .text_size(7.5)
-                            .font_bold()
-                            .line_height(1)
-                            .text_color("#6e7684")
-                            .child("TOOLS"),
-                        )
-                        .child(
-                          h_flex()
-                            .w_full()
-                            .gap(isNarrow ? 2.5 : 3.5)
-                            .items_center()
-                            .justify_center()
-                            .child(
-                              div()
-                                .flex_none()
-                                .font_family(monoFont())
-                                .text_size(isNarrow ? 8.5 : 9)
-                                .line_height(1)
-                                .text_color(
-                                  activeToolsList.length > 0
-                                    ? t.working
-                                    : resolvedToolCalls > 0
-                                      ? pal.cool
-                                      : "#525965",
-                                )
-                                .child("⚡"),
-                            )
-                            .child(
-                              div()
-                                .min_w(0)
-                                .font_family(monoFont())
-                                .text_size(isNarrow ? 9 : 10)
-                                .font_bold()
-                                .line_height(1)
-                                .text_color(resolvedToolCalls > 0 ? pal.ink : "#5e6573")
-                                .truncate()
-                                .child(String(resolvedToolCalls)),
-                            )
-                            .when(resolvedToolErrors > 0, (el) =>
-                              el.child(
-                                div()
-                                  .flex_none()
-                                  .px(2.5)
-                                  .py(0.5)
-                                  .bg(withAlpha(alertCol, "2a"))
-                                  .border_1()
-                                  .border_color(withAlpha(alertCol, "77"))
-                                  .font_family(monoFont())
-                                  .text_size(7)
-                                  .font_bold()
-                                  .line_height(1)
-                                  .text_color(alertCol)
-                                  .child(`✕${resolvedToolErrors}`),
-                              ),
-                            ),
-                        ),
-                      buildContent: buildToolLens,
-                    }),
-                  ),
-              )
-              // Cell 4 · TURN
-              .child(
-                div()
-                  .flex_1()
-                  .min_w(0)
-                  .h_full()
-                  .border_l(1)
-                  .border_color(auxDividerCol)
-                  .child(
-                    wrapLazyLens({
-                      id: "deck-visor-lens-turn",
-                      anchor: "top_left",
-                      trigger: v_flex()
-                        .id("deck-turn-chrono-cell")
-                        .relative()
-                        .overflow_hidden()
-                        .w_full()
-                        .h_full()
-                        .py(5)
-                        .px(isNarrow ? 3 : 4)
-                        .gap(4)
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover((h) => h.bg("#ffffff08"))
-                        .child(
-                          div()
-                            .absolute()
-                            .top(0)
-                            .left("36%")
-                            .right("36%")
-                            .h(1)
-                            .bg(isWorking ? withAlpha(phaseChromaticCol, "cc") : "#ffffff1c"),
-                        )
-                        .child(
-                          div()
-                            .font_family(monoFont())
-                            .text_size(7.5)
-                            .font_bold()
-                            .line_height(1)
-                            .text_color("#6e7684")
-                            .child("TURN"),
-                        )
-                        .child(
-                          h_flex()
-                            .w_full()
-                            .gap(isNarrow ? 2.5 : 3.5)
-                            .items_center()
-                            .justify_center()
-                            .child(
-                              div()
-                                .flex_none()
-                                .font_family(monoFont())
-                                .text_size(isNarrow ? 9 : 10)
-                                .font_bold()
-                                .line_height(1)
-                                .text_color(resolvedTurns !== null ? pal.ink : "#5e6573")
-                                .child(turnLabel),
-                            )
-                            .when(Boolean(isWorking && liveTurnElapsedText), (el) =>
-                              el.child(
-                                div()
-                                  .min_w(0)
-                                  .font_family(monoFont())
-                                  .text_size(isNarrow ? 7.5 : 8)
-                                  .font_bold()
-                                  .line_height(1)
-                                  .text_color(t.accent)
-                                  .truncate()
-                                  .child(liveTurnElapsedText),
-                              ),
-                            )
-                            .when(!isWorking && Boolean(freshness?.stale), (el) =>
-                              el.child(div().size(3.5).flex_none().rounded_full().bg(t.ansi3)),
-                            ),
-                        ),
-                      buildContent: buildTurnLens,
-                    }),
-                  ),
-              ),
-          ),
-      )
-  });
+              .gap(8)
+              .items_center()
+              .child(burnKeyEl)
+              .child(telemetryEl),
+          )
+          .child(
+            h_flex()
+              .w_full()
+              .pt(4)
+              .border_t(1)
+              .border_color("#141419")
+              .justify_end()
+              .child(actionKeysEl),
+          );
+      }
+      return h_flex()
+        .w_full()
+        .px(8)
+        .py(6)
+        .gap(8)
+        .items_center()
+        .bg("#040406")
+        .border_t(1)
+        .border_color("#171920")
+        .child(burnKeyEl)
+        .child(telemetryEl)
+        // Part 3 · Right Action Slot
+        .when(Boolean(actionKeysEl), (el) =>
+          el.child(div().flex_none().child(actionKeysEl)),
+        );
+    })());
 }

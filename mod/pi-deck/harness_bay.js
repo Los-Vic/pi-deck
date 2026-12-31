@@ -1,23 +1,21 @@
-import { div, PathBuilder } from "gpui-kit";
+import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { run, shared } from "herdr";
 import {
-  MONOLITH_SURFACE,
   withAlpha,
   monoFont,
   deckPalette,
   renderGradientOverlay,
-  renderSlashOverlay,
-  renderInvertedPlate,
-  renderBayHeader,
-  renderBayStatusPill,
+  renderBulkheadLabelRow,
   toLayoutPx,
 } from "./chrome_primitives.js";
 import {
-  renderRecessedGlass,
   renderKeycap,
+  renderObsidianLightKey,
   renderOpticalLensShell,
   renderLensActionButton,
+  renderAnnunciatorPlate,
+  renderTactilePushKey,
   wrapLazyHoverLens,
 } from "./lens_primitives.js";
 import {
@@ -43,21 +41,15 @@ import {
   summarizeSwarmActivity,
   selectSequencerWindow,
 } from "./deck_model.js";
-import { contextBarColor, renderHardwareRelayArray } from "./avionics_viz.js";
-import {
-  renderOrdnancePodShell,
-  renderRoleEmblemVector,
-} from "./mecha_shapes.js";
-
-const canPaint = typeof PathBuilder?.stroke === "function";
+import { contextBarColor } from "./avionics_viz.js";
+import { renderOrdnanceSwitchKey } from "./mecha_shapes.js";
 
 function resolveRoleColor(roleId, t, pal) {
-  const rv = roleVisual(roleId);
   const norm = String(roleId ?? "").trim().toLowerCase();
-  if (norm === "scout") return pal.cool;
-  if (norm === "implementer" || norm === "impl") return t.accent;
-  if (norm === "reviewer" || norm === "review" || norm === "rev") return t.ansi5;
-  return t[rv.colorKey] ?? t.accent;
+  if (norm === "scout") return "#84aca0";
+  if (norm === "implementer" || norm === "impl") return t.accent || "#e35d3c";
+  if (norm === "reviewer" || norm === "review" || norm === "rev") return "#cbd5e1";
+  return t.accent || "#e35d3c";
 }
 
 function resolveRoleShortCode(roleId) {
@@ -70,12 +62,12 @@ function resolveRoleShortCode(roleId) {
 }
 
 function resolveToolToneColor(tone, t, pal) {
-  if (tone === "blocked") return t.blocked;
-  if (tone === "warning") return t.ansi3 ?? t.working;
-  if (tone === "accent") return t.accent;
-  if (tone === "cool") return pal.cool;
+  if (tone === "blocked") return "#c95956";
+  if (tone === "warning") return t.working || "#e08b58";
+  if (tone === "accent") return t.accent || "#e35d3c";
+  if (tone === "cool") return "#84aca0";
   if (tone === "steel") return pal.steel;
-  return t.working;
+  return t.working || "#e08b58";
 }
 
 function workerPodKey(w, idx = 0) {
@@ -95,14 +87,14 @@ function clampText(raw, maxLen = 220) {
   return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
 }
 
-function renderMetricPill(label, col, bgCol = "#0c0f15") {
+function renderMetricPill(label, col, bgCol = "#040406") {
   return div()
     .flex_none()
     .px(4)
     .py(1)
     .bg(bgCol)
     .border_1()
-    .border_color(withAlpha(col, "48"))
+    .border_color(withAlpha(col, "88"))
     .font_family(monoFont())
     .text_size(8)
     .font_bold()
@@ -185,14 +177,14 @@ function renderWorkerOpticalLens({
                 : String(w.status || "FAILED").toUpperCase();
 
   const statusCol = isBlocked || isBlockedReport
-    ? t.blocked
+    ? "#c95956"
     : isLive
-      ? t.working
+      ? t.working || "#e08b58"
       : isOk
-        ? t.ansi2
+        ? "#84aca0"
         : isSkipped
-          ? pal.steel
-          : t.ansi1;
+          ? "#9499a3"
+          : "#c95956";
 
   const elapsedMs =
     typeof w.durationMs === "number"
@@ -257,7 +249,7 @@ function renderWorkerOpticalLens({
         .font_family(monoFont())
         .text_size(8)
         .font_bold()
-        .text_color(t.ansi2)
+        .text_color("#84aca0")
         .child("RW WORKSPACE"),
     );
   }
@@ -353,7 +345,7 @@ function renderWorkerOpticalLens({
 
   return renderOpticalLensShell({
     width: 310,
-    accentCol: isBlocked || isBlockedReport ? t.blocked : isLive ? t.working : roleCol,
+    accentCol: isBlocked || isBlockedReport ? "#c95956" : isLive ? (t.working || "#e08b58") : roleCol,
     eyebrow: `${roleShort} // ${modeTag}`,
     title: rawWorkerCallsign(w),
     badge: h_flex()
@@ -364,9 +356,9 @@ function renderWorkerOpticalLens({
         div()
           .px(4)
           .py(1)
-          .bg(withAlpha(statusCol, "20"))
+          .bg("#040406")
           .border_1()
-          .border_color(withAlpha(statusCol, "66"))
+          .border_color(withAlpha(statusCol, "88"))
           .font_family(monoFont())
           .text_size(8)
           .font_bold()
@@ -390,9 +382,7 @@ function renderWorkerOpticalLens({
 }
 
 /**
- * Row 1: 56px Heavy Armored Weapon Bays (`Ordnance Pods`, 52px on very narrow widths)
- * with custom vector role emblems, mechanical corner launch glyph `+┐`,
- * and recessed discrete ammo pip rail.
+ * Row 1: Open Slanted Pylon Rack (`renderOrdnanceSwitchKey`).
  */
 function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, chamberWidth = null) {
   if (!Array.isArray(configuredRoles) || configuredRoles.length === 0) return null;
@@ -406,8 +396,7 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
       ? chamberWidth
       : Math.max(160, (deck.cockpitWidth ?? deck.panelWidth ?? 280) - 36);
   const isVeryNarrow = availableWidth < 225;
-  const podHeight = isVeryNarrow ? 52 : 56;
-  const emblemSize = isVeryNarrow ? 18 : 20;
+  const switchHeight = isVeryNarrow ? 32 : 35;
 
   const cols = computeRoleGridColumns(validRoles.length, availableWidth);
   const rows = [];
@@ -426,8 +415,6 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
     const hasLive = stats.live > 0;
     const isBlocked = stats.blocked > 0;
     const activeCol = isBlocked ? t.blocked : stats.working > 0 ? t.working : roleCol;
-    const isEngaged = hasLive || isHovered;
-    const pipFilled = Math.min(6, hasLive ? stats.live : stats.settled);
 
     const hintParts = [];
     if (isObj && roleItem.model) hintParts.push(String(roleItem.model));
@@ -486,189 +473,31 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
         }),
       });
 
-    const pod = v_flex()
-      .id(`deck-role-bay-${roleId}`)
-      .w_full()
-      .h(podHeight)
-      .relative()
-      .overflow_hidden()
-      .cursor_pointer()
-      .hover((h) => h.bg(withAlpha(roleCol, "12")))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
+    const switchKey = renderOrdnanceSwitchKey({
+      id: `deck-role-bay-${roleId}`,
+      code: callsign,
+      liveCount: stats.live,
+      blockedCount: stats.blocked,
+      settledCount: stats.settled,
+      accentCol: roleCol,
+      blockedCol: "#c95956",
+      hovered: isHovered,
+      height: switchHeight,
+      mp,
+      onMouseDown: (_e, cx) => cx.stop_propagation(),
+      onClick: (_e, cx) => {
         deck.openRoleDispatchModal(roleId, deck.targetId);
         cx.notify();
-      })
-      .on_hover((hovered, cx) => {
+      },
+      onHover: (hovered, cx) => {
         const prev = deck.hoveredRoleId;
         const next = hovered ? roleId : prev === roleId ? null : prev;
         if (next !== prev) {
           deck.hoveredRoleId = next;
           cx.notify();
         }
-      })
-      // Dual-chamfered 45° heavy armor shell
-      .child(
-        renderOrdnancePodShell({
-          cutX: 11,
-          cutY: 18,
-          fillFrom: hasLive ? "#1d2232" : isHovered ? "#1a1f2d" : "#141822",
-          fillTo: hasLive ? "#0e121c" : isHovered ? "#0c0f17" : "#0a0d13",
-          borderCol: isHovered ? withAlpha(roleCol, "88") : "#ffffff1c",
-          accentCol: activeCol,
-          active: isEngaged,
-          canPaint,
-        }),
-      )
-      // Pulsing top highlight bar inside chamfered top armor cap
-      .when(hasLive && mp.ambient, (el) =>
-        el.child(
-          div()
-            .id(`deck-role-rail-${roleId}`)
-            .absolute()
-            .top(0)
-            .left("11%")
-            .right(1)
-            .h(2)
-            .bg(activeCol)
-            .loop("opacity", {
-              from: 0.3,
-              to: 1.0,
-              period: isBlocked ? 700 : 1150,
-              easing: "ease-in-out",
-            }),
-        ),
-      )
-      // Top-right warm-up reticle dot when live or settled
-      .when(hasLive || stats.settled > 0, (el) =>
-        el.child(
-          div()
-            .absolute()
-            .top(6.5)
-            .right(18)
-            .size(2.5)
-            .rounded_full()
-            .bg(hasLive ? roleCol : withAlpha(roleCol, "66")),
-        ),
-      )
-      // Top-right crisp mechanical corner launch glyph `+┐`
-      .child(
-        div()
-          .absolute()
-          .top(4)
-          .right(7)
-          .font_family(monoFont())
-          .text_size(8)
-          .font_bold()
-          .line_height(1)
-          .text_color(isHovered ? roleCol : hasLive ? activeCol : "#7f8797")
-          .child("+┐"),
-      )
-      // Upper Armored Chamber: custom vector emblem + mecha callsign + live/blocked plate
-      .child(
-        h_flex()
-          .relative()
-          .flex_1()
-          .min_h(0)
-          .w_full()
-          .px(10)
-          .pt(isVeryNarrow ? 8 : 10)
-          .pb(isVeryNarrow ? 3 : 4)
-          .gap(5)
-          .items_center()
-          .child(
-            renderRoleEmblemVector({
-              roleId,
-              color: activeCol,
-              size: emblemSize,
-              active: isEngaged,
-              canPaint,
-            }),
-          )
-          .child(
-            h_flex()
-              .min_w(0)
-              .flex_1()
-              .items_center()
-              .gap(3.5)
-              .child(
-                div()
-                  .min_w(0)
-                  .truncate()
-                  .font_family(monoFont())
-                  .text_size(isVeryNarrow ? 9.5 : 10)
-                  .font_bold()
-                  .line_height(1)
-                  .text_color(isEngaged ? "#eceae4" : "#c2c6ce")
-                  .child(callsign),
-              )
-              .when(isBlocked, (el) =>
-                el.child(
-                  div()
-                    .flex_none()
-                    .child(
-                      renderInvertedPlate({
-                        label: `!${stats.blocked}`,
-                        bg: t.blocked,
-                        fg: pal.inkOnPlate,
-                        size: 7.5,
-                        px: 3,
-                        py: 0.5,
-                      }),
-                    ),
-                ),
-              )
-              .when(!isBlocked && hasLive, (el) =>
-                el.child(
-                  div()
-                    .flex_none()
-                    .child(
-                      renderInvertedPlate({
-                        label: String(stats.live),
-                        bg: activeCol,
-                        fg: pal.inkOnPlate,
-                        size: 7.5,
-                        px: 3,
-                        py: 0.5,
-                      }),
-                    ),
-                ),
-              ),
-          ),
-      )
-      // Lower Recessed Ammo Rail: 6 discrete sortie/ammo charge pips (optical crystal ridge)
-      .child(
-        h_flex()
-          .relative()
-          .flex_none()
-          .h(isVeryNarrow ? 12 : 14)
-          .w_full()
-          .px(10)
-          .pb(isVeryNarrow ? 3 : 4)
-          .items_center()
-          .child(
-            (() => {
-              const total = 6;
-              const fillCount = Math.max(0, Math.min(total, Math.round(Number(pipFilled) || 0)));
-              const activePipCol = hasLive ? activeCol : withAlpha(roleCol, "bb");
-              let rail = h_flex().w_full().items_center().gap(2.5);
-              for (let i = 0; i < total; i++) {
-                const isLit = i < fillCount;
-                const pip = isLit
-                  ? div()
-                      .relative()
-                      .flex_1()
-                      .h(4)
-                      .overflow_hidden()
-                      .bg(activePipCol)
-                      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#ffffff42"))
-                  : div().flex_1().h(4).bg("#ffffff12");
-                rail = rail.child(pip);
-              }
-              return rail;
-            })(),
-          ),
-      );
+      },
+    });
 
     return div()
       .flex_1()
@@ -677,7 +506,7 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
         wrapLazyHarnessLens(deck, {
           id: `deck-role-lens-${roleId}`,
           anchor: "top_left",
-          trigger: pod,
+          trigger: switchKey,
           wrapTrigger: true,
           buildContent: buildRoleLens,
         }),
@@ -686,13 +515,13 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
 
   return v_flex()
     .w_full()
-    .gap(8)
+    .gap(4)
     .children(
       rows.map((rowItems) => {
         const padCount = validRoles.length > cols ? Math.max(0, cols - rowItems.length) : 0;
         const row = h_flex()
           .w_full()
-          .gap(8)
+          .gap(4)
           .children(rowItems.map((item) => renderRoleKey(item)));
         for (let p = 0; p < padCount; p++) {
           row.child(div().flex_1().min_w(0));
@@ -703,7 +532,7 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
 }
 
 /**
- * Dark Cockpit alert strip — rendered ONLY when `blockedWorkers.length > 0`.
+ * Backlit annunciator alert strip — rendered ONLY when `blockedWorkers.length > 0`.
  */
 function renderBlockedInterceptStrip(deck, blockedWorkers, now, t, mp) {
   if (!Array.isArray(blockedWorkers) || blockedWorkers.length === 0) return null;
@@ -723,66 +552,32 @@ function renderBlockedInterceptStrip(deck, blockedWorkers, now, t, mp) {
       ? `${blockedWorkers.length} BLOCKED · ${rv.short.toUpperCase()}`
       : `${rv.short.toUpperCase()} [${w.title || w.termName}] BLOCKED`;
 
-  return h_flex()
-    .id(`deck-blocked-banner-${w.address || w.id}`)
-    .relative()
-    .w_full()
-    .flex_none()
-    .h(22)
-    .px(8)
-    .gap(6)
-    .items_center()
-    .overflow_hidden()
-    .bg(withAlpha(t.blocked, "24"))
-    .border_1()
-    .border_color(withAlpha(t.blocked, "88"))
-    .cursor_pointer()
-    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-    .on_click(() => {
+  return renderAnnunciatorPlate({
+    id: `deck-blocked-banner-${w.address || w.id}`,
+    lit: true,
+    fullWidth: true,
+    height: 26,
+    color: t.working || "#e59b42",
+    striped: true,
+    pulse: mp?.ambient
+      ? { from: 0.2, to: 0.8, period: 740, easing: "ease-in-out" }
+      : null,
+    label,
+    rightText: formatDuration(elapsedMs),
+    cursor: true,
+    onMouseDown: (_e, cx) => cx.stop_propagation(),
+    onClick: () => {
       if (isInprocWorker(w)) {
         deck.openWorkerDossier(w);
       } else if (w.address) {
         run("agent.focus", { terminal: w.address });
       }
-    })
-    .child(renderSlashOverlay(withAlpha(t.blocked, "1c"), 1.2, 7))
-    .child(
-      div()
-        .relative()
-        .size(4.5)
-        .rounded_full()
-        .flex_none()
-        .bg(t.blocked)
-        .when(mp.ambient, (d) =>
-          d.loop("opacity", { from: 0.25, to: 1.0, period: 700, easing: "ease-in-out" }),
-        ),
-    )
-    .child(
-      div()
-        .relative()
-        .flex_1()
-        .min_w(0)
-        .font_family(monoFont())
-        .text_size(8)
-        .font_bold()
-        .text_color(t.blocked)
-        .truncate()
-        .child(label),
-    )
-    .child(
-      div()
-        .relative()
-        .flex_none()
-        .font_family(monoFont())
-        .text_size(7.5)
-        .font_bold()
-        .text_color(t.blocked)
-        .child(formatDuration(elapsedMs)),
-    );
+    },
+  });
 }
 
 /**
- * Compact 26px Raised Live Armor Keycap for active workers.
+ * Clean matte 30px live worker card with 2px top backlit role/status bar.
  */
 function renderLiveArmorKeycap({
   deck,
@@ -813,21 +608,21 @@ function renderLiveArmorKeycap({
   const ctxCol = t[computeContextTone(ctxPct)] ?? contextBarColor(ctxPct, t);
   const toolBadge = formatPodToolBadge(w);
   const toolCol = resolveToolToneColor(toolBadge.tone, t, pal);
-  const podAccent = isBlocked
-    ? t.blocked
+  const topBarCol = isBlocked
+    ? "#c95956"
     : isVerifying
-      ? (t.ansi3 ?? t.working)
+      ? (t.working || "#e08b58")
       : isQueued
         ? pal.steel
-        : roleCol;
+        : (t.working || "#e08b58");
   const statusText = isQueued ? "QUE" : isVerifying ? "VFY" : formatDuration(elapsedMs);
   const statusCol = isBlocked
-    ? t.blocked
+    ? "#c95956"
     : isVerifying
-      ? (t.ansi3 ?? t.working)
+      ? (t.working || "#e08b58")
       : isQueued
         ? pal.steel
-        : t.working;
+        : (t.working || "#e08b58");
 
   const buildLens = () =>
     renderWorkerOpticalLens({
@@ -845,36 +640,50 @@ function renderLiveArmorKeycap({
     .relative()
     .w_full()
     .h(30)
-    .pl(9)
-    .pr(8)
+    .px(8)
+    .pt(2)
     .gap(6)
     .items_center()
     .overflow_hidden()
-    .bg(isBlocked ? withAlpha(t.blocked, "18") : isQueued ? "#0c0f15" : MONOLITH_SURFACE.keycapBg)
-    .border_l(1)
-    .border_r(1)
-    .border_color(isBlocked ? withAlpha(t.blocked, "88") : MONOLITH_SURFACE.keycapBorder)
+    .bg("#040406")
+    .border_1()
+    .border_color(withAlpha(topBarCol, "70"))
     .cursor_pointer()
-    .hover((h) => h.bg(MONOLITH_SURFACE.keycapBgHover).border_color(withAlpha(podAccent, "aa")))
+    .hover((h) => h.bg("#040406").border_color("#cbd5e1b0"))
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click(() => deck.openWorkerDossier(w, allWorkers, mainTouched))
-    // 1px top specular bevel & bottom shadow edge
-    .child(div().absolute().top(0).left(0).right(0).h(1).bg(MONOLITH_SURFACE.keycapTopEdge))
-    .child(div().absolute().bottom(0).left(0).right(0).h(1).bg(MONOLITH_SURFACE.keycapBotEdge))
-    // Left 3px pulsing role/status blade
+    // Crisp 2px left glowing Light-Blade
     .child(
       div()
         .absolute()
-        .left(0)
         .top(0)
         .bottom(0)
-        .w(3)
-        .bg(podAccent)
+        .left(0)
+        .w(2)
+        .bg(topBarCol)
         .when(!isQueued && mp.ambient, (b) =>
           b.loop("opacity", {
-            from: 0.42,
+            from: 0.45,
             to: 1.0,
-            period: isBlocked ? 680 : 1150,
+            period: isBlocked ? 700 : 1200,
+            easing: "ease-in-out",
+          }),
+        ),
+    )
+    // Crisp 2px top glowing Light-Blade
+    .child(
+      div()
+        .absolute()
+        .top(0)
+        .left(0)
+        .right(0)
+        .h(2)
+        .bg(topBarCol)
+        .when(!isQueued && mp.ambient, (b) =>
+          b.loop("opacity", {
+            from: 0.45,
+            to: 1.0,
+            period: isBlocked ? 700 : 1200,
             easing: "ease-in-out",
           }),
         ),
@@ -897,7 +706,7 @@ function renderLiveArmorKeycap({
         .font_family(monoFont())
         .text_size(8.5)
         .font_bold()
-        .text_color(isQueued ? "#8b929e" : pal.ink)
+        .text_color(isQueued ? "#686660" : pal.ink)
         .truncate()
         .child(displayCallsign.toUpperCase()),
     )
@@ -907,7 +716,9 @@ function renderLiveArmorKeycap({
         .flex_none()
         .px(3)
         .py(0.5)
-        .bg(withAlpha(toolCol, "1a"))
+        .bg("#040406")
+        .border_1()
+        .border_color(withAlpha(toolCol, "88"))
         .font_family(monoFont())
         .text_size(6.5)
         .font_bold()
@@ -924,15 +735,15 @@ function renderLiveArmorKeycap({
         .text_color(statusCol)
         .child(statusText),
     )
-    // Animated 2px bottom progress / context pulse rail
+    // Clean 2px bottom progress / context rail
     .child(
       div()
         .absolute()
-        .left(3)
+        .left(0)
         .right(0)
         .bottom(0)
         .h(2)
-        .bg("#050608e0")
+        .bg("#050507e0")
         .child(
           div()
             .id(`deck-worker-ctx-${key}`)
@@ -944,7 +755,7 @@ function renderLiveArmorKeycap({
                   ? "100%"
                   : "40%",
             )
-            .bg(ctxPct !== null && ctxPct > 0 ? ctxCol : withAlpha(podAccent, "88"))
+            .bg(ctxPct !== null && ctxPct > 0 ? ctxCol : withAlpha(topBarCol, "77"))
             .when(!isQueued && mp.ambient, (bar) =>
               bar.loop("opacity", {
                 from: 0.45,
@@ -1019,7 +830,7 @@ function renderPodGridRows({
 }
 
 /**
- * Row 2: Tactile 14px Unit Magazine Block (`▮▮▮▯▮▮▮▮✕▮`) linked to HUD Reticle Readout Bar.
+ * Row 2: Sleek Pure-Black Laser-Slit Magazine Capsule linked to HUD Reticle Readout Bar.
  */
 function renderMagazineBlock({
   deck,
@@ -1031,65 +842,32 @@ function renderMagazineBlock({
   pal,
 }) {
   const key = workerPodKey(w);
-  const roleCol = resolveRoleColor(w.role, t, pal);
   const isBlockedReport = w.reportStatus === "blocked";
   const isSkipped = w.status === "skipped";
   const isOk = (w.status === "completed" || w.status === "done") && !isBlockedReport;
-  const isFailed = !isOk && !isSkipped && !isBlockedReport;
+  const isErr = w.status === "error" || isBlockedReport;
   const isReticleLocked = deck?._harnessReticleKey === key;
 
-  const durMs = typeof w.durationMs === "number" && w.durationMs > 0 ? w.durationMs : 0;
-  const durRatio = maxDurMs > 0 ? Math.max(0.18, Math.min(1, durMs / maxDurMs)) : 0.45;
+  const idleSlitCol = isOk ? "#586965" : isErr ? "#6e3b3a" : "#50545f";
+  const activeSlitCol = isOk ? "#84aca0" : isErr ? "#c95956" : "#9499a3";
+  const slitCol = isReticleLocked ? activeSlitCol : idleSlitCol;
 
-  const bodyBg = isReticleLocked
-    ? isBlockedReport
-      ? withAlpha(t.blocked, "5c")
-      : isFailed
-        ? withAlpha(t.ansi1, "6a")
-        : isSkipped
-          ? "#131720"
-          : "#1c2d29"
-    : isBlockedReport
-      ? withAlpha(t.blocked, "38")
-      : isFailed
-        ? withAlpha(t.ansi1, "44")
-        : isSkipped
-          ? "#07090d"
-          : "#111c1a";
-  const hoverBorder = isBlockedReport
-    ? t.blocked
-    : isFailed
-      ? t.ansi1
-      : isSkipped
-        ? pal.steel
-        : t.ansi2;
-  const borderCol = isReticleLocked
-    ? isBlockedReport || isFailed
-      ? hoverBorder
-      : "#f4f2ecaa"
-    : isBlockedReport
-      ? withAlpha(t.blocked, "88")
-      : isFailed
-        ? withAlpha(t.ansi1, "99")
-        : isSkipped
-          ? "#ffffff22"
-          : "#ffffff18";
+  const durMs = typeof w.durationMs === "number" && w.durationMs > 0 ? w.durationMs : 0;
+  const durRatio = maxDurMs > 0 ? Math.max(0, Math.min(1, durMs / maxDurMs)) : 0.25;
+  const capsuleW = Math.max(14, Math.min(34, isSkipped ? 14 : Math.round(14 + durRatio * 20)));
 
   return div()
     .id(`deck-settled-${key}`)
     .relative()
-    .w(15)
-    .h(14)
+    .w(capsuleW)
+    .h(10)
     .flex_none()
     .overflow_hidden()
-    .bg(bodyBg)
+    .bg("#040406")
     .border_1()
-    .border_color(borderCol)
+    .border_color(isReticleLocked ? activeSlitCol : "#1d1f27")
     .cursor_pointer()
-    .flex()
-    .items_center()
-    .justify_center()
-    .hover((h) => h.border_color(hoverBorder).bg(isFailed ? withAlpha(t.ansi1, "66") : isBlockedReport ? withAlpha(t.blocked, "55") : "#192925"))
+    .hover((h) => h.border_color(activeSlitCol))
     .on_hover((over, cx) => {
       if (over === true && deck._harnessReticleKey !== key) {
         deck._harnessReticleKey = key;
@@ -1098,68 +876,22 @@ function renderMagazineBlock({
     })
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click(() => deck.openWorkerDossier(w, allWorkers, mainTouched))
-    // Top 2px role-color rail (overridden by bright white reticle cap when locked)
-    .child(div().absolute().top(0).left(0).right(0).h(2).bg(isSkipped ? withAlpha(roleCol, "55") : roleCol))
-    .when(isReticleLocked, (el) =>
-      el.child(div().absolute().top(0).left(0).right(0).h(2).bg("#f4f2ec")),
-    )
-    // Subtle 1px specular sheen & bottom shadow edge
-    .when(!isSkipped, (el) =>
-      el
-        .child(div().absolute().top(2).left(0).right(0).h(1).bg("#ffffff14"))
-        .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#000000cc")),
-    )
-    // Outcome visual signifier inside cartridge
-    .when(isOk, (el) =>
-      el.child(
-        div()
-          .absolute()
-          .left(2)
-          .bottom(2)
-          .h(2)
-          .w(`${Math.round(durRatio * 74)}%`)
-          .bg(withAlpha(t.ansi2, "cc")),
-      ),
-    )
-    .when(isFailed, (el) =>
-      el.child(
-        div()
-          .mt(1.5)
-          .font_family(monoFont())
-          .text_size(8)
-          .font_bold()
-          .line_height(1)
-          .text_color(t.ansi1)
-          .child("✕"),
-      ),
-    )
-    .when(isBlockedReport, (el) =>
-      el.child(
-        div()
-          .mt(1.5)
-          .font_family(monoFont())
-          .text_size(8)
-          .font_bold()
-          .line_height(1)
-          .text_color(t.blocked)
-          .child("!"),
-      ),
-    )
-    .when(isSkipped, (el) =>
-      el.child(
-        div()
-          .mt(1)
-          .w(6)
-          .h(1)
-          .bg("#4f5662"),
-      ),
+    // Bottom 2px emissive laser light-slit
+    .child(
+      div()
+        .absolute()
+        .left(0)
+        .right(0)
+        .bottom(0)
+        .h(2)
+        .bg(slitCol),
     );
 }
 
 /**
  * Compact 20px HUD Optical Reticle Readout Bar directly below the Unit Magazine strip.
  */
-function renderMagazineReticleBar({ deck, settledWorkers, t, pal }) {
+function renderMagazineReticleBar({ deck, settledWorkers, t, pal, mp }) {
   const reticleKey = deck._harnessReticleKey;
   const target = reticleKey
     ? settledWorkers.find((w) => workerPodKey(w) === reticleKey) || null
@@ -1173,18 +905,18 @@ function renderMagazineReticleBar({ deck, settledWorkers, t, pal }) {
       .pl(8)
       .pr(6)
       .items_center()
-      .bg("#07090d")
+      .bg("#040406")
       .border_1()
-      .border_color("#ffffff16")
+      .border_color("#1c1d24")
       .overflow_hidden()
-      .child(div().absolute().top(0).bottom(0).left(0).w(2).bg(withAlpha(pal.steel, "88")))
+      .child(div().absolute().top(0).bottom(0).left(0).w(2).bg("#2e313a"))
       .child(
         div()
           .w_full()
           .min_w(0)
           .font_family(monoFont())
           .text_size(8)
-          .text_color("#94a3b8")
+          .text_color("#686c77")
           .truncate()
           .child(`⊹ MAGAZINE READY // ${settledWorkers.length} SETTLED · CLICK CELL FOR DOSSIER`),
       );
@@ -1193,13 +925,11 @@ function renderMagazineReticleBar({ deck, settledWorkers, t, pal }) {
   const isBlockedReport = target.reportStatus === "blocked";
   const isSkipped = target.status === "skipped";
   const isOk = (target.status === "completed" || target.status === "done") && !isBlockedReport;
-  const statusCol = isBlockedReport
-    ? t.blocked
-    : isOk
-      ? t.ansi2
-      : isSkipped
-        ? pal.steel
-        : t.ansi1;
+  const statusCol = isOk
+    ? "#84aca0"
+    : target.status === "error" || isBlockedReport
+      ? "#c95956"
+      : "#9499a3";
   const statusLabel = isBlockedReport
     ? "BLK RPT"
     : isOk
@@ -1232,20 +962,18 @@ function renderMagazineReticleBar({ deck, settledWorkers, t, pal }) {
     .pr(6)
     .gap(5)
     .items_center()
-    .bg("#07090d")
+    .bg("#040406")
     .border_1()
-    .border_color(withAlpha(statusCol, "44"))
+    .border_color("#282a33")
     .overflow_hidden()
-    .child(div().absolute().top(0).bottom(0).left(0).right(0).bg(withAlpha(statusCol, "10")))
     .child(div().absolute().top(0).bottom(0).left(0).w(2).bg(statusCol))
     .child(
-      div()
-        .w(3.5)
-        .h(3.5)
-        .flex_none()
-        .rounded_full()
-        .bg(statusCol)
-        .loop("opacity", { from: 0.3, to: 1.0, period: 900, easing: "ease-in-out" }),
+      (() => {
+        const dot = div().w(3.5).h(3.5).flex_none().rounded_full().bg(statusCol);
+        return mp?.ambient
+          ? dot.loop("opacity", { from: 0.3, to: 1.0, period: 900, easing: "ease-in-out" })
+          : dot;
+      })(),
     )
     .child(
       div()
@@ -1253,7 +981,7 @@ function renderMagazineReticleBar({ deck, settledWorkers, t, pal }) {
         .min_w(0)
         .font_family(monoFont())
         .text_size(8)
-        .text_color("#f4f2ec")
+        .text_color("#eceae4")
         .truncate()
         .child(`⊹ ${roleShort} ${titleText} · ${statusLabel} · ${durLabel} · [CLICK DOSSIER]`),
     );
@@ -1284,9 +1012,6 @@ function renderBatchMetaStrip(deck, workers, t, pal) {
     return null;
   }
 
-  const hasAlert = Boolean(pendingBundle || conflictCount > 0 || verifySummary?.passed === false);
-  const stripCol = hasAlert ? t.blocked : verifySummary?.passed ? t.ansi2 : pal.cool;
-
   return h_flex()
     .relative()
     .w_full()
@@ -1295,11 +1020,11 @@ function renderBatchMetaStrip(deck, workers, t, pal) {
     .gap(6)
     .items_center()
     .flex_wrap()
-    .bg(hasAlert ? withAlpha(t.blocked, "14") : "#06080de8")
+    .bg("#040406")
     .border_t(1)
-    .border_color(withAlpha(stripCol, "44"))
+    .border_color("#1b1c23")
     .when(Boolean(changelist), (el) =>
-      el.child(renderMetricPill(`⬡ CL#${changelist}`, pal.cool)),
+      el.child(renderMetricPill(`⬡ CL#${changelist}`, "#9499a3")),
     )
     .when(totalModFiles > 0, (el) =>
       el.child(
@@ -1308,39 +1033,44 @@ function renderBatchMetaStrip(deck, workers, t, pal) {
           .font_family(monoFont())
           .text_size(7)
           .font_semibold()
-          .text_color("#98a0ad")
+          .text_color("#7c808b")
           .child(`${totalModFiles}F OVL`),
       ),
     )
     .when(Boolean(verifySummary), (el) => {
       const ok = verifySummary.passed;
       const rep = verifySummary.repairTurnsUsed > 0 ? ` · R${verifySummary.repairTurnsUsed}` : "";
-      return el.child(renderMetricPill(ok ? `✓ VFY${rep}` : `✕ VFY${rep}`, ok ? t.ansi2 : t.blocked));
+      return el.child(renderMetricPill(ok ? `✓ VFY${rep}` : `✕ VFY${rep}`, ok ? "#84aca0" : "#c95956"));
     })
     .when(conflictCount > 0, (el) =>
-      el.child(renderMetricPill(`⚠ ${conflictCount} CNF`, t.blocked)),
+      el.child(renderMetricPill(`⚠ ${conflictCount} CNF`, "#c95956")),
     )
     .child(div().flex_1())
     .when(Boolean(pendingBundle), (el) =>
       el.child(
-        renderKeycap({
+        renderObsidianLightKey({
           id: `deck-apply-bundle-${pendingBundle}`,
-          height: 16,
-          px: 5,
-          engaged: true,
-          engagedBg: t.accent,
-          engagedFg: pal.inkOnPlate,
+          label: "APPLY ▸",
+          lit: true,
+          hovered: deck._hoveredSwitchId === "deck-apply-bundle-" + pendingBundle,
+          bladeCol: t.accent || "#e35d3c",
+          bladeSide: "bottom",
+          cutBR: 18,
+          height: 18,
+          px: 6,
           onMouseDown: (_e, cx) => cx.stop_propagation(),
+          onHover: (over, cx) => {
+            const id = "deck-apply-bundle-" + pendingBundle;
+            const next = over ? id : deck._hoveredSwitchId === id ? null : deck._hoveredSwitchId;
+            if (deck._hoveredSwitchId !== next) {
+              deck._hoveredSwitchId = next;
+              cx?.notify?.();
+            }
+          },
           onClick: (_e, cx) => {
             cx.stop_propagation();
             deck.applyOverlayBundle?.(pendingBundle, changelist, cx);
           },
-          child: div()
-            .font_family(monoFont())
-            .text_size(7)
-            .font_bold()
-            .text_color(pal.inkOnPlate)
-            .child("APPLY ▸"),
         }),
       ),
     );
@@ -1375,8 +1105,9 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
     .px(2)
     .py(6)
     .gap(6)
+    .bg("#040406")
     .border_t(1)
-    .border_color("#ffffff0e")
+    .border_color("#1b1b21")
     .child(
       h_flex()
         .w_full()
@@ -1394,10 +1125,12 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
           el.child(
             div()
               .px(3)
-              .bg("#ffffff0c")
+              .bg("#040406")
+              .border_1()
+              .border_color("#1b1b21")
               .font_family(monoFont())
               .text_size(6.5)
-              .text_color("#98a0ad")
+              .text_color("#8a8880")
               .child(seqPrefix),
           ),
         )
@@ -1420,7 +1153,7 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
                 .font_family(monoFont())
                 .text_size(6.5)
                 .font_bold()
-                .text_color(liveZoom ? headerAccent : "#8b929e")
+                .text_color(liveZoom ? headerAccent : "#686660")
                 .child(liveZoom ? "WAVE" : "ALL"),
             }),
           ),
@@ -1428,7 +1161,10 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
         .child(
           div()
             .px(3)
-            .bg(peakConcurrency >= 2 ? withAlpha(headerAccent, "1c") : "#ffffff0c")
+            .bg("#040406")
+            .when(peakConcurrency >= 2, (el) =>
+              el.border_1().border_color(withAlpha(headerAccent, "88")),
+            )
             .font_family(monoFont())
             .text_size(7)
             .font_bold()
@@ -1440,7 +1176,7 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
             .font_family(monoFont())
             .text_size(7)
             .font_bold()
-            .text_color("#8b929e")
+            .text_color("#686660")
             .child(formatDuration(timeline.spanMs)),
         ),
     )
@@ -1537,15 +1273,15 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
             const workerObj = workerByKey.get(`${item.id}-${item.startedAt}`) ?? null;
             const barCol =
               item.status === "working"
-                ? t.working
+                ? (t.working || "#e08b58")
                 : item.status === "blocked"
-                  ? t.blocked
+                  ? "#c95956"
                   : item.status === "error"
-                    ? t.ansi1
+                    ? "#c95956"
                     : item.status === "skipped"
                       ? pal.steel
                       : item.status === "timeout" || item.status === "aborted"
-                        ? t.ansi3
+                        ? "#9499a3"
                         : roleCol;
             const shortLabel = strippedLaneLabels[idx] || rawLaneLabels[idx] || resolveRoleShortCode(item.role);
             const phaseHistory = workerObj?.phaseHistory ?? workerObj?.cockpit?.phaseHistory ?? null;
@@ -1653,9 +1389,9 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
                   .relative()
                   .flex_1()
                   .h(8)
-                  .bg("#05060ae6")
+                  .bg("#040406")
                   .border_1()
-                  .border_color(isHovered ? withAlpha(barCol, "77") : "#ffffff16")
+                  .border_color(isHovered ? withAlpha(barCol, "77") : "#1b1b21")
                   .overflow_hidden()
                   .child(bar),
               )
@@ -1669,7 +1405,7 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
                   .font_family(monoFont())
                   .text_size(7.5)
                   .font_bold()
-                  .text_color(isHovered || isLive ? pal.ink : "#7d8592")
+                  .text_color(isHovered || isLive ? pal.ink : "#686660")
                   .child(formatDuration(item.durationMs)),
               );
 
@@ -1699,16 +1435,16 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
         .pl(66)
         .pr(32)
         .items_center()
-        .child(div().font_family(monoFont()).text_size(7).text_color("#5c6370").child(ruler.start))
+        .child(div().font_family(monoFont()).text_size(7).text_color("#5c5a55").child(ruler.start))
         .child(div().flex_1())
-        .child(div().font_family(monoFont()).text_size(7).text_color("#5c6370").child(ruler.mid))
+        .child(div().font_family(monoFont()).text_size(7).text_color("#5c5a55").child(ruler.mid))
         .child(div().flex_1())
         .child(
           div()
             .font_family(monoFont())
             .text_size(7)
             .font_bold()
-            .text_color(hasLive ? headerAccent : "#5c6370")
+            .text_color(hasLive ? headerAccent : "#5c5a55")
             .child(ruler.end),
         ),
     );
@@ -1786,16 +1522,6 @@ export function renderHarnessOpticalBay({
         Boolean(typeof item === "string" ? item : item?.roleId || item?.id),
       ).length
     : 0;
-  const bayStatusLabel = wingBlocked
-    ? `${resolvedWorkerCounts.blocked} BLOCKED`
-    : wingLive
-      ? `${resolvedWorkerCounts.live} LIVE`
-      : "STANDBY";
-  const bayStatusCol = wingBlocked
-    ? t.blocked
-    : wingLive
-      ? t.working
-      : "#6d7583";
   const baySummaryLabel =
     wingLive || wingBlocked
       ? resolvedWorkerCounts.settled > 0
@@ -1815,18 +1541,18 @@ export function renderHarnessOpticalBay({
   );
   const hasRow2 = settledWorkers.length > 0;
 
-  // Compact icon keycaps on right end of magazine row
+  // Compact 18px tactile mini-switches on right end of bulkhead header row
   const seqToggleKey = canShowSeq
     ? wrapLazyHarnessLens(deck, {
         id: "deck-seq-toggle-lens",
         anchor: "top_left",
         trigger: renderKeycap({
           id: "deck-harness-mode-seq",
-          height: 15,
-          px: 4,
+          height: 18,
+          px: 5,
           engaged: viewMode === "seq",
           engagedBg: chamberAccent,
-          engagedFg: pal.inkOnPlate,
+          engagedFg: "#f4f1ea",
           active: viewMode === "seq",
           accentCol: chamberAccent,
           onMouseDown: (_e, cx) => cx.stop_propagation(),
@@ -1840,7 +1566,7 @@ export function renderHarnessOpticalBay({
             .text_size(8.5)
             .font_bold()
             .line_height(1)
-            .text_color(viewMode === "seq" ? pal.inkOnPlate : "#9ea4b0")
+            .text_color(viewMode === "seq" ? "#f4f1ea" : "#9ea4b0")
             .child("◫"),
         }),
         buildContent: () =>
@@ -1867,10 +1593,10 @@ export function renderHarnessOpticalBay({
         anchor: "top_left",
         trigger: renderKeycap({
           id: "deck-harness-clean",
-          height: 15,
-          px: 4,
+          height: 18,
+          px: 5,
           active: true,
-          accentCol: t.ansi1,
+          accentCol: "#c95956",
           onMouseDown: (_e, cx) => cx.stop_propagation(),
           onClick: (_ev, cx) => {
             cx.stop_propagation();
@@ -1881,13 +1607,13 @@ export function renderHarnessOpticalBay({
             .text_size(8.5)
             .font_bold()
             .line_height(1)
-            .text_color(t.ansi1)
+            .text_color("#c95956")
             .child(deck.cleaningWorkers ? "…" : "✕"),
         }),
         buildContent: () =>
           renderOpticalLensShell({
             width: 240,
-            accentCol: t.ansi1,
+            accentCol: "#c95956",
             eyebrow: "CLEANUP // PANES",
             title: `PURGE ${cleanableAddrs.length} SETTLED`,
             badge: "RO",
@@ -1916,10 +1642,10 @@ export function renderHarnessOpticalBay({
         anchor: "top_left",
         trigger: renderKeycap({
           id: "deck-harness-abort-swarm",
-          height: 15,
-          px: 4,
+          height: 18,
+          px: 5,
           active: true,
-          accentCol: t.ansi1,
+          accentCol: "#c95956",
           onMouseDown: (_e, cx) => cx.stop_propagation(),
           onClick: (_e, cx) => {
             cx.stop_propagation();
@@ -1930,13 +1656,13 @@ export function renderHarnessOpticalBay({
             .text_size(8)
             .font_bold()
             .line_height(1)
-            .text_color(t.ansi1)
+            .text_color("#c95956")
             .child("◼"),
         }),
         buildContent: () =>
           renderOpticalLensShell({
             width: 230,
-            accentCol: t.ansi1,
+            accentCol: "#c95956",
             eyebrow: "SWARM // CONTROL",
             title: "ABORT INPROC SWARM",
             badge: `${swarmSummary.inprocCount} LIVE`,
@@ -1961,54 +1687,29 @@ export function renderHarnessOpticalBay({
 
   const hasActionKeys = Boolean(abortSwarmKey || seqToggleKey || purgeKey);
   const compactBayHeader = chamberWidth < 250 || (hasActionKeys && chamberWidth < 270);
-  const hasActiveOrBlocked = liveWorkers.length > 0 || blockedWorkers.length > 0;
-  const bay2Active = wingLive || wingBlocked || hasActiveOrBlocked;
-  const bay2ActiveCol = wingBlocked ? t.blocked : wingLive ? t.working : t.accent;
-  const bay2Pulse =
-    hasActiveOrBlocked && mp.ambient
-      ? {
-          from: 0.3,
-          to: 1.0,
-          period: wingBlocked ? 700 : 1200,
-          easing: "ease-in-out",
-        }
-      : null;
+  const hasBlocked = wingBlocked || blockedWorkers.length > 0;
+  const hasLive = wingLive || liveWorkers.length > 0;
+  const bay2Active = hasBlocked || hasLive;
+  const bay2ActiveCol = hasBlocked
+    ? "#c95956"
+    : hasLive
+      ? (t.accent || "#e35d3c")
+      : "#5c606b";
 
   return v_flex()
     .id("deck-harness-visor")
     .relative()
     .w_full()
     .gap(10)
-    // Unified 18px Bay 02 Mecha Header Row
+    // MK-IV Industrial Bulkhead Label Row
     .child(
-      renderBayHeader({
+      renderBulkheadLabelRow({
         id: "deck-bay02-header",
-        index: "02",
-        label: compactBayHeader ? "HARNESS" : "HARNESS BAY",
+        label: compactBayHeader ? "HARNESS" : "HARNESS // ORDNANCE",
+        tag: baySummaryLabel || (workers.length === 0 ? "READY" : null),
         active: bay2Active,
-        activeCol: bay2ActiveCol,
-        right: [
-          !compactBayHeader && baySummaryLabel && !bay2Active
-            ? div()
-                .flex_none()
-                .font_family(monoFont())
-                .text_size(7)
-                .font_bold()
-                .line_height(1)
-                .text_color("#6d7583")
-                .child(baySummaryLabel)
-            : null,
-          abortSwarmKey,
-          seqToggleKey,
-          purgeKey,
-          renderBayStatusPill({
-            label: bayStatusLabel,
-            color: bay2Active ? bayStatusCol : "#6d7583",
-            dotColor: bay2Active ? bayStatusCol : "#525a68",
-            borderColor: bay2Active ? withAlpha(bayStatusCol, "55") : "#ffffff14",
-            pulse: bay2Pulse,
-          }),
-        ],
+        accentCol: bay2ActiveCol,
+        right: [abortSwarmKey, seqToggleKey, purgeKey],
       }),
     )
       // Row 1: Tactile Raised Role Launch Keycaps
@@ -2045,14 +1746,14 @@ export function renderHarnessOpticalBay({
                             .font_bold()
                             .text_color(
                               stg.anyVerifying
-                                ? (t.ansi3 ?? t.working)
+                                ? (t.working || "#e08b58")
                                 : stg.allQueued
                                   ? "#6d7482"
                                   : pal.cool,
                             )
                             .child(stg.label),
                         )
-                        .child(div().flex_1().h(1).bg("#ffffff10")),
+                        .child(div().flex_1().h(1).bg("#1b1b21")),
                     )
                     .child(
                       renderPodGridRows({
@@ -2089,37 +1790,14 @@ export function renderHarnessOpticalBay({
             )
             .when(swarmSummary.verifyingCount > 0, (sub) =>
               sub.child(
-                h_flex()
-                  .w_full()
-                  .px(8)
-                  .py(4)
-                  .gap(6)
-                  .items_center()
-                  .bg(withAlpha(t.ansi3 ?? t.working, "16"))
-                  .border_1()
-                  .border_color(withAlpha(t.ansi3 ?? t.working, "66"))
-                  .child(
-                    renderHardwareRelayArray({
-                      color: t.ansi3 ?? t.working,
-                      phaseKey: "tool",
-                      cells: 4,
-                      motionAllowed: mp.frames,
-                      size: 7.5,
-                    }),
-                  )
-                  .child(
-                    div()
-                      .flex_1()
-                      .min_w(0)
-                      .font_family(monoFont())
-                      .text_size(7)
-                      .font_bold()
-                      .text_color(t.ansi3 ?? t.working)
-                      .truncate()
-                      .child(
-                        `VERIFY // ${swarmSummary.verifyStatus || "RECONCILING OVERLAY"}`,
-                      ),
-                  ),
+                renderAnnunciatorPlate({
+                  lit: true,
+                  fullWidth: true,
+                  height: 24,
+                  color: "#84aca0",
+                  label: "VERIFY // " + (swarmSummary.verifyStatus || "RECONCILING OVERLAY"),
+                  rightText: String(swarmSummary.verifyingCount),
+                }),
               ),
             ),
         ),
@@ -2136,7 +1814,7 @@ export function renderHarnessOpticalBay({
             .w_full()
             .pt(6)
             .border_t(1)
-            .border_color("#ffffff0e")
+            .border_color("#1b1b21")
             .child(
               v_flex()
                 .id("deck-harness-magazine-zone")
@@ -2175,6 +1853,7 @@ export function renderHarnessOpticalBay({
                     settledWorkers,
                     t,
                     pal,
+                    mp,
                   }),
                 ),
             ),

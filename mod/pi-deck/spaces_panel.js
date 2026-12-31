@@ -145,9 +145,9 @@ function spaceActivity(w, ps) {
 }
 
 function ledColor(t, activity) {
-  if (activity === "blocked") return t.blocked || t.ansi3 || "#d6a363";
-  if (activity === "working") return t.working || t.accent || "#e35d3c";
-  if (activity === "done") return t.ansi2 || "#7fa882";
+  if (activity === "blocked") return "#c95956";
+  if (activity === "working") return t.working || "#e08b58";
+  if (activity === "done") return "#84aca0";
   return null;
 }
 
@@ -162,12 +162,12 @@ export const PALETTE = [
 export const DEFAULT_COLOR = PALETTE[0][0];
 
 const STRONG_PALETTE = {
-  ansi6: "#7d9c91",
-  ansi3: "#d6a363",
-  ansi4: "#989da6",
+  ansi6: "#84aca0",
+  ansi3: "#e08b58",
+  ansi4: "#9499a3",
   ansi5: "#b8847a",
-  ansi2: "#7fa882",
-  ansi1: "#d65d5a",
+  ansi2: "#84aca0",
+  ansi1: "#c95956",
 };
 
 const lettersOn = () => layoutOptions().space_marks === "letter";
@@ -758,10 +758,10 @@ export class DeckSpaceList {
               .text_size(9)
               .font_bold()
               .when(g.ahead > 0, (el) =>
-                el.child(div().text_color(t.ansi2 || "#7fa882").child(`↑${g.ahead}`)),
+                el.child(div().text_color("#84aca0").child(`↑${g.ahead}`)),
               )
               .when(g.behind > 0, (el) =>
-                el.child(div().text_color(t.ansi3 || "#d6a363").child(`↓${g.behind}`)),
+                el.child(div().text_color(t.working || "#e08b58").child(`↓${g.behind}`)),
               )
               .when(g.ahead === 0 && g.behind === 0, (el) =>
                 el.child(div().text_color(t.dim).child("SYNC")),
@@ -816,7 +816,7 @@ export class DeckSpaceList {
                       ? withAlpha(pal.cool, "77")
                       : "#ffffff14",
                 )
-                .hover((s) => s.bg("#191d27"))
+                .hover((s) => s.bg("#121217"))
                 .cursor_pointer()
                 .on_mouse_down("left", stopProp)
                 .on_click((_e, cx) => {
@@ -897,7 +897,7 @@ export class DeckSpaceList {
                 .items_center()
                 .justify_between()
                 .bg(tab.active ? "#ffffff09" : "#00000000")
-                .hover((s) => s.bg("#191d27"))
+                .hover((s) => s.bg("#121217"))
                 .cursor_pointer()
                 .on_mouse_down("left", stopProp)
                 .on_click((_e, cx) => {
@@ -1021,6 +1021,16 @@ export class DeckSpaceList {
     const tabCount = Array.isArray(w.tabs) ? w.tabs.length : 0;
     const activity = spaceActivity(w, ps);
     const dotCol = ledColor(t, activity);
+    const activeAccent =
+      activity === "blocked"
+        ? "#c95956"
+        : activity === "working"
+          ? t.working || "#e08b58"
+          : on
+            ? t.accent || "#e35d3c"
+            : activity === "done"
+              ? "#84aca0"
+              : "#5c606b";
     const hasAhead = Boolean(g && g.ahead > 0);
     const hasBehind = Boolean(g && g.behind > 0);
     const hasGitDelta = hasAhead || hasBehind;
@@ -1047,10 +1057,14 @@ export class DeckSpaceList {
           return renderSectorCartridgeShell({
             cutX: 12,
             cutY: 32,
-            fillFrom: on ? "#202533" : isHovered ? "#181d29" : "#12151e",
-            fillTo: on ? "#131722" : isHovered ? "#0d1018" : "#090b10",
-            borderCol: on ? "#ffffff4c" : isHovered ? "#ffffff34" : "#ffffff18",
-            spineCol: fill,
+            fillFrom: "#040406",
+            fillTo: "#040406",
+            borderCol: on
+              ? withAlpha(fill, isHovered ? "d8" : "94")
+              : isHovered
+                ? "#cbd5e1b0"
+                : "#1e2028",
+            spineCol: on ? fill : "#1e2028",
             active: on,
             busBreath: on ? standbyBreathSpec(mp, "spaceBus") : null,
             canPaint,
@@ -1112,7 +1126,7 @@ export class DeckSpaceList {
           .font_family(monoFont())
           .text_size(6.5)
           .line_height(1)
-          .text_color(on ? withAlpha(fill, "b0") : "#ffffff2c")
+          .text_color(on ? withAlpha(fill, "cc") : "#ffffff2c")
           .child(slotLabel),
       )
       // Minimal content inside cartridge: optional branch icon for linked worktree + concise space name
@@ -1132,7 +1146,7 @@ export class DeckSpaceList {
           .text_size(10)
           .font_weight(on ? 700 : 500)
           .line_height(1)
-          .text_color(on ? "#eceae4" : isHovered ? "#d6d9e0" : "#b8bcc6")
+          .text_color(on ? "#f4f1ea" : isHovered ? "#c8c5be" : "#6e6c67")
           .child(displayName || String(slotNum)),
       )
       // Dark Cockpit 3.5px LED cleanly inside top-right chamfered shoulder (unlit when idle)
@@ -1166,36 +1180,41 @@ export class DeckSpaceList {
             .h(2)
             .gap(1)
             .when(hasAhead, (b) =>
-              b.child(div().w(6).h(2).bg(t.ansi2 || "#7fa882")),
+              b.child(div().w(6).h(2).bg("#84aca0")),
             )
             .when(hasBehind, (b) =>
-              b.child(div().w(6).h(2).bg(t.ansi3 || "#d6a363")),
+              b.child(div().w(6).h(2).bg(t.working || "#e08b58")),
             ),
         ),
       )
-      // Active space bottom bus-bar upward light-guide glow + center hotspot highlight
-      .when(on && typeof renderGradientOverlay === "function", (el) =>
+      // BLACK-PANEL // RIM & BLADE: zero interior wash, zero left spine
+      .when(!on, (el) =>
         el.child(
           div()
             .absolute()
             .bottom(0)
-            .left(4)
-            .right(4)
-            .h(10)
-            .overflow_hidden()
-            .child(renderGradientOverlay(0, withAlpha(fill, "26"), withAlpha(fill, "00"))),
+            .left(0)
+            .right(0)
+            .h(1.5)
+            .bg(
+              activity === "working" || activity === "blocked"
+                ? fill
+                : "#262832",
+            ),
         ),
       )
       .when(on, (el) =>
-        el.child(
-          div()
-            .absolute()
-            .bottom(0)
-            .left("30%")
-            .right("30%")
-            .h(1.5)
-            .bg(withAlpha(fill, "ee")),
-        ),
+        el
+          .child(div().absolute().bottom(0).left(0).right(0).h(2).bg(fill))
+          .child(
+            div()
+              .absolute()
+              .bottom(1)
+              .left(6)
+              .right(6)
+              .h(1)
+              .bg("#ffffff88"),
+          ),
       );
 
     return div()
@@ -1247,10 +1266,20 @@ export class DeckSpaceList {
       .replace(/\/+$/, "");
     const tabCount = Array.isArray(w.tabs) ? w.tabs.length : 0;
 
+    const railAccent =
+      activity === "blocked"
+        ? "#c95956"
+        : activity === "working"
+          ? t.working || "#e08b58"
+          : w.active
+            ? t.accent || "#e35d3c"
+            : activity === "done"
+              ? "#84aca0"
+              : "#5c606b";
     const trigger = renderKeycap({
       id: `deck-space-rail-${w.id}`,
       active: w.active,
-      accentCol: fill,
+      accentCol: railAccent,
       height: 26,
       px: 0,
       gap: 0,
@@ -1258,11 +1287,14 @@ export class DeckSpaceList {
     })
       .w(RAIL_CELL)
       .justify_center()
+      .bg("#040406")
+      .border_1()
+      .border_color(w.active ? "#e35d3ca8" : "#1e2028")
+      .hover((h) =>
+        h.bg("#040406").border_color(w.active ? "#e35d3ca8" : "#cbd5e1a8"),
+      )
       .when(w.active, (el) =>
-        el
-          .bg("#1d212c")
-          .border_color("#ffffff40")
-          .child(div().absolute().top(0).bottom(0).left(0).w(2).bg(fill)),
+        el.child(div().absolute().top(0).bottom(0).left(0).w(2).bg(railAccent)),
       )
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
@@ -1354,10 +1386,10 @@ export class DeckSpaceList {
         renderSectorCartridgeShell({
           cutX: 28,
           cutY: 28,
-          fillFrom: isHovered ? "#181d29" : "#10131b",
-          fillTo: isHovered ? "#0d1018" : "#080a0f",
-          borderCol: isHovered ? "#ffffff38" : "#ffffff18",
-          spineCol: isHovered ? "#ffffff48" : "#ffffff24",
+          fillFrom: "#040406",
+          fillTo: "#040406",
+          borderCol: isHovered ? "#cbd5e1b0" : "#1e2028",
+          spineCol: isHovered ? "#cbd5e1b0" : "#1e2028",
           active: false,
           canPaint,
         }),
@@ -1371,7 +1403,7 @@ export class DeckSpaceList {
         deckIcon("plus", 11)
           .relative()
           .pl(2)
-          .text_color(isHovered ? pal.ink : t.muted),
+          .text_color(isHovered ? "#f4f1ea" : "#9499a3"),
       );
 
     return wrapLazyHoverLens({
@@ -1537,7 +1569,7 @@ export class DeckSpaceList {
         .size(4)
         .flex_none()
         .rounded_full()
-        .bg(connected ? t.ansi2 || "#7fa882" : t.dim);
+        .bg(connected ? "#84aca0" : t.dim);
 
       const head = h_flex()
         .id(`deck-machine-${m ?? "local"}`)
@@ -1588,7 +1620,7 @@ export class DeckSpaceList {
                     .bottom(-2)
                     .size(4.5)
                     .rounded_full()
-                    .bg(connected ? t.ansi2 || "#7fa882" : t.dim),
+                    .bg(connected ? "#84aca0" : t.dim),
                 ),
               ),
           ),
@@ -1670,7 +1702,7 @@ export class DeckSpaceList {
             buildContent: () =>
               renderOpticalLensShell({
                 width: 240,
-                accentCol: connected ? t.ansi2 || "#7fa882" : t.blocked,
+                accentCol: connected ? "#84aca0" : "#c95956",
                 eyebrow: login ? "HOST // AUTH" : "HOST // MACHINE",
                 title: m ? m.toUpperCase() : "LOCAL HOST",
                 badge: connected ? "ON" : (machine?.state ?? "ASLEEP").toUpperCase(),
@@ -1880,9 +1912,9 @@ export class DeckSpaceList {
       return h_flex()
         .id("deck-spaces-switchboard-empty")
         .w_full()
-        .h(KEYCAP_H)
         .flex_none()
         .gap(3)
+        .bg("#040406")
         .items_center()
         .child(this.newSpaceKeycap(t, pal, null, false));
     }
@@ -1893,6 +1925,7 @@ export class DeckSpaceList {
       .w_full()
       .flex_none()
       .gap(3)
+      .bg("#040406")
       .children(stripRows);
   }
 }
@@ -2215,15 +2248,15 @@ export class DeckSidebarMenu {
             .gap(8)
             .items_center()
             .flex_none()
-            .text_color(item.danger ? t.ansi1 : t.foreground)
+            .text_color(item.danger ? "#c95956" : t.foreground)
             .when(focused, (el) =>
               el
-                .bg(item.danger ? withAlpha(t.ansi1, "24") : withAlpha(t.accent, "24"))
+                .bg(item.danger ? withAlpha("#c95956", "24") : withAlpha(t.accent, "24"))
                 .border_l(2)
-                .border_color(item.danger ? t.ansi1 : t.accent),
+                .border_color(item.danger ? "#c95956" : t.accent),
             )
             .hover((s) =>
-              s.bg(item.danger ? withAlpha(t.ansi1, "20") : withAlpha(t.raised, "cc")),
+              s.bg(item.danger ? withAlpha("#c95956", "20") : withAlpha(t.raised, "cc")),
             )
             .cursor_pointer()
             .on_click((_e, cx) => {
@@ -2233,7 +2266,7 @@ export class DeckSidebarMenu {
             })
             .child(
               deckIcon(item.icon, 13).text_color(
-                item.danger ? t.ansi1 : focused ? t.accent : t.muted,
+                item.danger ? "#c95956" : focused ? t.accent : t.muted,
               ),
             )
             .child(div().flex_1().truncate().child(item.label))
@@ -2282,7 +2315,7 @@ export class DeckSidebarMenu {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover((s) => s.bg("#191d27"))
+                    .hover((s) => s.bg("#121217"))
                     .when(j === this.colorAt, (el) =>
                       el.border_1().border_color(t.accent),
                     )
