@@ -74,6 +74,10 @@ function shownPanel(panel, body) {
   return panel && !panel.hidden ? body?.active ?? null : null;
 }
 
+function hasPanelChild(body, id) {
+  return Array.isArray(body?.children) && body.children.some((c) => c?.id === id);
+}
+
 function savedPanels() {
   try {
     const panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
@@ -160,15 +164,17 @@ export class DeckTitlebarTabs {
   }
 
   showPanel(value, cx) {
-    const pending = { want: value };
+    const body = findNode(layout(), "panel-body");
+    const target = value && hasPanelChild(body, value) ? value : null;
+    const pending = { want: target };
     this.pending = pending;
     cx.timer.after(1000, (cx) => {
       if (this.pending !== pending) return;
       this.pending = null;
       cx.notify();
     });
-    if (value) {
-      run("layout.select", { stack: "panel-body", child: value });
+    if (target) {
+      run("layout.select", { stack: "panel-body", child: target });
       run("layout.show", { id: "panel" });
     } else {
       run("layout.hide", { id: "panel" });
@@ -422,17 +428,18 @@ export class DeckTitlebarTabs {
       if (active >= 0) this.scroll.scroll_to_item(active);
     }
 
-    const baseEnabled = shared("workspace.panels") ?? ["files", "changes"];
-    const extras = ["p4"];
-    const enabled = Array.isArray(baseEnabled)
-      ? [
-          ...baseEnabled.filter((id) => id !== "deck"),
-          ...extras.filter((id) => !baseEnabled.includes(id)),
-        ]
-      : ["files", "changes", "p4"];
-
     const panel = findNode(root, "panel");
     const body = findNode(root, "panel-body");
+    const baseEnabled = shared("workspace.panels") ?? ["files", "changes"];
+    const extras = ["p4"].filter((id) => hasPanelChild(body, id));
+    const enabled = (
+      Array.isArray(baseEnabled)
+        ? [
+            ...baseEnabled.filter((id) => id !== "deck"),
+            ...extras.filter((id) => !baseEnabled.includes(id)),
+          ]
+        : ["files", "changes", ...extras]
+    ).filter((id) => hasPanelChild(body, id));
     const windows = w?.platform === "windows";
     const rowWidth = (this.rowWidth ?? Infinity) / zoom;
     const captions = w?.buttons ? 3 * (windows ? 30 : 24) + 2 * 4 + 14 : 0;
