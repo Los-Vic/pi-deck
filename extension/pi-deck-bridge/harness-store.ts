@@ -19,6 +19,8 @@ export interface WorkerUsageSnapshot {
   contextTokens?: number | null;
   contextWindow?: number | null;
   outputTokens?: number;
+  totalTokens?: number | null;
+  cacheHitPct?: number | null;
   tokPerSec?: number | null;
 }
 
@@ -241,6 +243,12 @@ function normalizeUsageSnapshot(raw: unknown): WorkerUsageSnapshot | undefined {
   }
   if (typeof u.outputTokens === "number" && Number.isFinite(u.outputTokens)) {
     out.outputTokens = u.outputTokens;
+  }
+  if (typeof u.totalTokens === "number" && Number.isFinite(u.totalTokens)) {
+    out.totalTokens = u.totalTokens;
+  }
+  if (typeof u.cacheHitPct === "number" && Number.isFinite(u.cacheHitPct)) {
+    out.cacheHitPct = u.cacheHitPct;
   }
   if (typeof u.tokPerSec === "number" && Number.isFinite(u.tokPerSec)) {
     out.tokPerSec = u.tokPerSec;

@@ -448,6 +448,74 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     });
   };
 
+  const parseWorkerModelRef = (rawModel: string): { provider: string; modelId: string } => {
+    const trimmed = String(rawModel || "").trim();
+    if (!trimmed) return { provider: "", modelId: "" };
+    const withoutThinking = trimmed.replace(/:(?:off|minimal|low|medium|high|xhigh|max)$/i, "");
+    const slashIdx = withoutThinking.indexOf("/");
+    if (slashIdx > 0) {
+      return {
+        provider: withoutThinking.slice(0, slashIdx).trim(),
+        modelId: withoutThinking.slice(slashIdx + 1).trim(),
+      };
+    }
+    return { provider: "", modelId: withoutThinking };
+  };
+
+  const recordInprocWorkersToCostLedger = (toolCallId: string, ctx: ExtensionContext): void => {
+    if (!hasHerdr || !costLedger || isSubagent) return;
+    const workers = harnessStore
+      .snapshot()
+      .filter((w) => w.callId === toolCallId && w.runtime === "inproc");
+    if (workers.length === 0) return;
+
+    let parentSessionId = "";
+    let parentSessionName: string | null = null;
+    try {
+      parentSessionId = ctx.sessionManager.getSessionId() || "";
+    } catch {
+      parentSessionId = "";
+    }
+    try {
+      parentSessionName = ctx.sessionManager.getSessionName() ?? null;
+    } catch {
+      parentSessionName = null;
+    }
+
+    for (const w of workers) {
+      const { provider, modelId } = parseWorkerModelRef(w.model);
+      const workerKeyId = (w.nodeId || w.termName || w.id || "worker").trim();
+      const tokens =
+        typeof w.usage?.totalTokens === "number"
+          ? w.usage.totalTokens
+          : typeof w.usage?.contextTokens === "number"
+            ? w.usage.contextTokens
+            : typeof w.usage?.outputTokens === "number"
+              ? w.usage.outputTokens
+              : null;
+      const cost = typeof w.usage?.cost === "number" ? w.usage.cost : null;
+      const cacheHitPct = typeof w.usage?.cacheHitPct === "number" ? w.usage.cacheHitPct : null;
+      costLedger.upsert({
+        sessionId: `${parentSessionId || HC_TERMINAL_ID}:${toolCallId}:${workerKeyId}`,
+        terminalId: `inproc:${workerKeyId}`,
+        isSubagent: true,
+        parentAddress: HC_TERMINAL_ID,
+        role: w.role || null,
+        cwd: ctx.cwd,
+        sessionName: w.title || parentSessionName,
+        provider,
+        modelId,
+        tierId: w.tier || null,
+        turns: Math.max(0, w.turn || 0),
+        tokens,
+        cost,
+        cacheHitPct,
+        bootStartedAt: typeof w.startedAt === "number" ? w.startedAt : Date.now(),
+        now: typeof w.finishedAt === "number" ? w.finishedAt : Date.now(),
+      });
+    }
+  };
+
   const publish = (immediate = false): void => {
     if (!hasHerdr) return;
     recordCostLedger();
@@ -1585,6 +1653,7 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         ctx.cwd,
         trusted,
       );
+      recordInprocWorkersToCostLedger(event.toolCallId, ctx);
       cockpitUi.syncHarnessWidget(ctx);
       if (changed) publish(true);
       if (ctx.mode === "tui" && cockpitUi.isEnabled() && combinedReports.length > 1) {

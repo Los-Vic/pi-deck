@@ -4204,6 +4204,168 @@ try {
     }
   });
 
+  await test("piDeckBridgeExtension records completed inproc workers into cost-ledger.json", async () => {
+    const prevTerm = process.env.HC_TERMINAL_ID;
+    const prevParent = process.env.HC_PARENT_TERMINAL_ID;
+    const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const ledgerAgentDir = path.join(tmpRoot, "inproc-ledger-agent");
+    fs.mkdirSync(ledgerAgentDir, { recursive: true });
+    process.env.PI_CODING_AGENT_DIR = ledgerAgentDir;
+    process.env.HC_TERMINAL_ID = "t_main_inproc";
+    delete process.env.HC_PARENT_TERMINAL_ID;
+
+    const handlers = new Map();
+    const fakePi = {
+      on: (name, fn) => {
+        handlers.set(name, fn);
+      },
+      registerCommand() {},
+      registerToolRenderer() {},
+      appendEntry() {},
+      setModel: async () => true,
+      setThinkingLevel() {},
+      getThinkingLevel: () => "high",
+      sendUserMessage() {},
+      exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+    };
+
+    const fakeCtx = {
+      cwd: parentCwd,
+      mode: "print",
+      hasUI: false,
+      model: { provider: "google-vertex", id: "gemini-4-neon", contextWindow: 1000000 },
+      thinkingLevel: "high",
+      getContextUsage: () => ({ tokens: 20000, contextWindow: 1000000, percent: 2 }),
+      sessionManager: {
+        getSessionId: () => "sess-parent-inproc",
+        getSessionName: () => "Parent Session",
+        getBranch: () => [],
+      },
+      modelRegistry: { getAll: () => [] },
+      isIdle: () => true,
+      abort() {},
+    };
+
+    try {
+      piDeckBridgeExtension(fakePi);
+      await handlers.get("session_start")?.({}, fakeCtx);
+
+      await handlers.get("tool_execution_start")?.(
+        {
+          toolCallId: "tc-inproc-batch",
+          toolName: "herdr_dispatch",
+          args: {
+            nodes: [
+              { id: "r1", role: "reviewer", task: "audit 1" },
+              { id: "r2", role: "scout", task: "scan 2" },
+            ],
+          },
+        },
+        fakeCtx,
+      );
+
+      await handlers.get("tool_execution_end")?.(
+        {
+          toolCallId: "tc-inproc-batch",
+          toolName: "herdr_dispatch",
+          isError: false,
+          durationMs: 12000,
+          result: {
+            details: {
+              status: "completed",
+              workers: [
+                {
+                  id: "r1",
+                  status: "completed",
+                  runtime: "inproc",
+                  role: "reviewer",
+                  terminal: "review",
+                  address: "inproc:r1",
+                  tier: "plan",
+                  model: "google-vertex/gemini-4-neon:medium",
+                  title: "audit-r1",
+                  startedAt: 1798700000000,
+                  finishedAt: 1798700009000,
+                  durationMs: 9000,
+                  turns: 4,
+                  usage: {
+                    cost: 0.42,
+                    contextPercent: 8,
+                    contextTokens: 80000,
+                    contextWindow: 1000000,
+                    outputTokens: 3200,
+                    totalTokens: 92000,
+                    cacheHitPct: 85,
+                  },
+                  report: "ok",
+                },
+                {
+                  id: "r2",
+                  status: "completed",
+                  runtime: "inproc",
+                  role: "scout",
+                  terminal: "scout",
+                  address: "inproc:r2",
+                  tier: "lite",
+                  model: "google-vertex/gemini-helium:medium",
+                  startedAt: 1798700000100,
+                  finishedAt: 1798700005100,
+                  durationMs: 5000,
+                  turns: 3,
+                  usage: {
+                    cost: 0.11,
+                    contextPercent: 3,
+                    contextTokens: 30000,
+                    contextWindow: 1000000,
+                    outputTokens: 1200,
+                    totalTokens: 34000,
+                    cacheHitPct: 79,
+                  },
+                  report: "ok",
+                },
+              ],
+            },
+          },
+        },
+        fakeCtx,
+      );
+
+      const ledgerFile = path.join(ledgerAgentDir, "herdr-telemetry", "cost-ledger.json");
+      assert.ok(fs.existsSync(ledgerFile), "cost-ledger.json should be written");
+      const doc = JSON.parse(fs.readFileSync(ledgerFile, "utf8"));
+      const inprocEntries = doc.entries.filter((e) => e.isSubagent && e.terminalId.startsWith("inproc:"));
+      assert.equal(inprocEntries.length, 2, `Expected 2 inproc entries, got ${JSON.stringify(doc.entries)}`);
+
+      const r1 = inprocEntries.find((e) => e.role === "reviewer");
+      assert.ok(r1);
+      assert.equal(r1.parentAddress, "t_main_inproc");
+      assert.equal(r1.provider, "google-vertex");
+      assert.equal(r1.modelId, "gemini-4-neon");
+      assert.equal(r1.tierId, "plan");
+      assert.equal(r1.turns, 4);
+      assert.equal(r1.tokens, 92000);
+      assert.equal(r1.cost, 0.42);
+      assert.equal(r1.cacheHitPct, 85);
+      assert.equal(r1.sessionName, "audit-r1");
+
+      const r2 = inprocEntries.find((e) => e.role === "scout");
+      assert.ok(r2);
+      assert.equal(r2.provider, "google-vertex");
+      assert.equal(r2.modelId, "gemini-helium");
+      assert.equal(r2.tokens, 34000);
+      assert.equal(r2.cost, 0.11);
+      assert.equal(r2.cacheHitPct, 79);
+    } finally {
+      await handlers.get("session_shutdown")?.({}, fakeCtx);
+      if (prevTerm === undefined) delete process.env.HC_TERMINAL_ID;
+      else process.env.HC_TERMINAL_ID = prevTerm;
+      if (prevParent === undefined) delete process.env.HC_PARENT_TERMINAL_ID;
+      else process.env.HC_PARENT_TERMINAL_ID = prevParent;
+      if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+    }
+  });
+
   console.log(results.join("\n"));
   console.log(`\nALL ${results.length} TESTS PASSED`);
 } finally {
