@@ -1694,15 +1694,21 @@ export function resolveCompactionBudget({
     const compactAtTokens = Math.max(1, contextWindow - reserveTokens);
     const compactAtPct = (compactAtTokens / contextWindow) * 100;
     const hasTokens = typeof tokens === "number" && Number.isFinite(tokens);
-    const toCompactTokens = hasTokens ? Math.max(0, compactAtTokens - tokens) : compactAtTokens;
-    const isOverGate = hasTokens && tokens >= compactAtTokens;
-    const spilloverTokens = isOverGate && hasTokens ? Math.max(0, tokens - compactAtTokens) : 0;
+    const clampedTokens = hasTokens ? Math.max(0, tokens) : 0;
+    const toCompactTokens = hasTokens
+      ? Math.max(0, compactAtTokens - clampedTokens)
+      : compactAtTokens;
+    const toCompactPct = Math.max(0, Math.min(100, (toCompactTokens / compactAtTokens) * 100));
+    const isOverGate = hasTokens && clampedTokens >= compactAtTokens;
+    const spilloverTokens =
+      isOverGate && hasTokens ? Math.max(0, clampedTokens - compactAtTokens) : 0;
     return {
       hasCustomGate: true,
       compactionEnabled: true,
       compactAtTokens,
       compactAtPct,
       toCompactTokens,
+      toCompactPct,
       spilloverTokens,
       isOverGate,
     };
@@ -1715,6 +1721,7 @@ export function resolveCompactionBudget({
     compactAtTokens: null,
     compactAtPct: effectivePct,
     toCompactTokens: null,
+    toCompactPct: null,
     spilloverTokens: 0,
     isOverGate: false,
   };

@@ -401,6 +401,34 @@ export function renderContextHeroGauge(
       ? `+${formatCompactTokens(compactionBudget.spilloverTokens ?? 0)}`
       : freeBadgeLabel || freeText;
   const bottomPlateColor = isOverGate ? alertCol : headroomColor;
+  const headroomFillPct = hasCustomToCompact
+    ? typeof compactionBudget.toCompactPct === "number" &&
+      Number.isFinite(compactionBudget.toCompactPct)
+      ? Math.max(0, Math.min(100, compactionBudget.toCompactPct))
+      : compactionBudget.compactAtTokens > 0
+        ? Math.max(
+            0,
+            Math.min(
+              100,
+              (compactionBudget.toCompactTokens / compactionBudget.compactAtTokens) * 100,
+            ),
+          )
+        : null
+    : isOverGate
+      ? 0
+      : hasPct
+        ? Math.max(0, Math.min(100, 100 - clampedPct))
+        : null;
+  const hasHeadroomGauge = typeof headroomFillPct === "number" && Number.isFinite(headroomFillPct);
+  const headroomFillBg =
+    canPaint && Background?.linear_gradient
+      ? getCachedLinearGradient(
+          90,
+          withAlpha(bottomPlateColor, hasPct ? "2e" : "18"),
+          withAlpha(bottomPlateColor, hasPct ? "14" : "0a"),
+          "oklab",
+        )
+      : withAlpha(bottomPlateColor, hasPct ? "22" : "12");
 
   return v_flex()
     .relative()
@@ -872,38 +900,98 @@ export function renderContextHeroGauge(
             )
             .when(!isCompactActive && Boolean(bottomPlateValue), (el) =>
               el.child(
-                h_flex()
+                div()
+                  .relative()
                   .w_full()
                   .h(21)
-                  .items_center()
-                  .justify_between()
                   .bg("#040406dc")
                   .border_1()
                   .border_color(withAlpha(bottomPlateColor, "62"))
                   .overflow_hidden()
-                  .child(
-                    h_flex()
-                      .h_full()
-                      .items_center()
-                      .gap(4.5)
-                      .child(div().w(2.5).h_full().flex_none().bg(bottomPlateColor))
-                      .child(
-                        div()
-                          .font_family(monoFont())
-                          .text_size(7.5)
-                          .font_semibold()
-                          .text_color(isOverGate ? alertCol : "#8a919e")
-                          .child(bottomPlateLabel),
-                      ),
+                  // Depleting oil/fuel fluid body (100% full at 0 tokens, drains to 0% at CMP)
+                  .when(hasHeadroomGauge && headroomFillPct > 0, (plate) =>
+                    plate.child(
+                      div()
+                        .id("deck-hud-to-cmp-fill")
+                        .absolute()
+                        .top(0)
+                        .bottom(2)
+                        .left(0)
+                        .w(`${headroomFillPct.toFixed(1)}%`)
+                        .bg(headroomFillBg)
+                        .when(headroomFillPct < 99.5, (f) =>
+                          f
+                            .border_r(1)
+                            .border_color(withAlpha(bottomPlateColor, hasPct ? "b8" : "55")),
+                        )
+                        .when(motion.spring, (f) =>
+                          f.spring("width", { response: 320, damping: 0.85 }),
+                        )
+                        .when(!motion.spring && motion.transitions, (f) =>
+                          f.transition("width", { duration: 240, easing: "ease-out" }),
+                        ),
+                    ),
+                  )
+                  // Bottom fluid-level rail (empty track + solid remaining bar)
+                  .when(hasHeadroomGauge, (plate) =>
+                    plate.child(
+                      div()
+                        .absolute()
+                        .left(0)
+                        .right(0)
+                        .bottom(0)
+                        .h(2)
+                        .bg("#ffffff0e")
+                        .overflow_hidden()
+                        .when(headroomFillPct > 0, (track) =>
+                          track.child(
+                            div()
+                              .id("deck-hud-to-cmp-rail")
+                              .h_full()
+                              .w(`${headroomFillPct.toFixed(1)}%`)
+                              .bg(bottomPlateColor)
+                              .when(motion.spring, (b) =>
+                                b.spring("width", { response: 320, damping: 0.85 }),
+                              )
+                              .when(!motion.spring && motion.transitions, (b) =>
+                                b.transition("width", { duration: 240, easing: "ease-out" }),
+                              ),
+                          ),
+                        ),
+                    ),
                   )
                   .child(
-                    div()
-                      .pr(6)
-                      .font_family(monoFont())
-                      .text_size(9.5)
-                      .font_bold()
-                      .text_color(bottomPlateColor)
-                      .child(bottomPlateValue),
+                    h_flex()
+                      .relative()
+                      .w_full()
+                      .h_full()
+                      .pb(1)
+                      .items_center()
+                      .justify_between()
+                      .child(
+                        h_flex()
+                          .h_full()
+                          .items_center()
+                          .gap(4.5)
+                          .child(div().w(2.5).h_full().flex_none().bg(bottomPlateColor))
+                          .child(
+                            div()
+                              .font_family(monoFont())
+                              .text_size(7.5)
+                              .font_semibold()
+                              .text_color(isOverGate ? alertCol : "#9ba2af")
+                              .child(bottomPlateLabel),
+                          ),
+                      )
+                      .child(
+                        div()
+                          .pr(6)
+                          .font_family(monoFont())
+                          .text_size(9.5)
+                          .font_bold()
+                          .text_color(bottomPlateColor)
+                          .child(bottomPlateValue),
+                      ),
                   ),
               ),
             ),

@@ -2539,8 +2539,18 @@ test("resolveCompactionBudget computes custom gate, headroom, spillover, and def
   assert.equal(custom.compactAtTokens, 400000);
   assert.equal(custom.compactAtPct, 40);
   assert.equal(custom.toCompactTokens, 250000);
+  assert.equal(custom.toCompactPct, 62.5);
   assert.equal(custom.spilloverTokens, 0);
   assert.equal(custom.isOverGate, false);
+
+  const standby = resolveCompactionBudget({
+    tokens: null,
+    contextWindow: 1000000,
+    reserveTokens: 600000,
+    compactionEnabled: true,
+  });
+  assert.equal(standby.toCompactTokens, 400000);
+  assert.equal(standby.toCompactPct, 100);
 
   const over = resolveCompactionBudget({
     tokens: 450000,
@@ -2549,6 +2559,7 @@ test("resolveCompactionBudget computes custom gate, headroom, spillover, and def
     compactionEnabled: true,
   });
   assert.equal(over.toCompactTokens, 0);
+  assert.equal(over.toCompactPct, 0);
   assert.equal(over.spilloverTokens, 50000);
   assert.equal(over.isOverGate, true);
 
@@ -2558,6 +2569,7 @@ test("resolveCompactionBudget computes custom gate, headroom, spillover, and def
   assert.equal(fallback.compactAtPct, 50);
   assert.equal(fallback.compactAtTokens, null);
   assert.equal(fallback.toCompactTokens, null);
+  assert.equal(fallback.toCompactPct, null);
   assert.equal(fallback.spilloverTokens, 0);
 
   const disabled = resolveCompactionBudget({
@@ -2569,6 +2581,7 @@ test("resolveCompactionBudget computes custom gate, headroom, spillover, and def
   assert.equal(disabled.hasCustomGate, false);
   assert.equal(disabled.compactionEnabled, false);
   assert.equal(disabled.compactAtPct, null);
+  assert.equal(disabled.toCompactPct, null);
   assert.equal(disabled.spilloverTokens, 0);
 });
 
