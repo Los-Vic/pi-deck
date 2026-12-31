@@ -487,6 +487,51 @@ export function mergeWorkersWithLive({
     if (isInprocWorker(w)) {
       const status = w.status || "completed";
       const isLive = status === "working" || status === "blocked";
+      const u = w.usage && typeof w.usage === "object" ? w.usage : null;
+      const subContextPercent =
+        typeof u?.contextPercent === "number" && Number.isFinite(u.contextPercent)
+          ? u.contextPercent
+          : null;
+      const subContextTokens =
+        typeof u?.contextTokens === "number" && Number.isFinite(u.contextTokens)
+          ? u.contextTokens
+          : null;
+      const subContextWindow =
+        typeof u?.contextWindow === "number" && Number.isFinite(u.contextWindow)
+          ? u.contextWindow
+          : null;
+      const subCost =
+        typeof u?.cost === "number" && Number.isFinite(u.cost) && u.cost >= 0 ? u.cost : null;
+      const modFiles = Array.isArray(w.modifiedFiles)
+        ? w.modifiedFiles.filter((f) => typeof f === "string" && f.trim())
+        : [];
+      const modCount =
+        typeof w.modifiedFilesCount === "number" && Number.isFinite(w.modifiedFilesCount)
+          ? Math.max(modFiles.length, w.modifiedFilesCount)
+          : modFiles.length;
+      const modelParts =
+        typeof w.model === "string" && w.model.includes("/")
+          ? w.model.split("/").slice(1).join("/").split(":")
+          : [];
+      const parsedModelId = modelParts[0] || null;
+      const parsedThinking = modelParts[1] || null;
+      const phaseHistory = Array.isArray(w.phaseHistory)
+        ? w.phaseHistory
+        : Array.isArray(w.cockpit?.phaseHistory)
+          ? w.cockpit.phaseHistory
+          : null;
+      const mergedCockpit = w.cockpit
+        ? {
+            ...w.cockpit,
+            ...(phaseHistory ? { phaseHistory } : {}),
+            ...(typeof u?.tokPerSec === "number" && Number.isFinite(u.tokPerSec) && !w.cockpit.tokPerSec
+              ? { tokPerSec: u.tokPerSec, tokPerSecLive: isLive }
+              : {}),
+          }
+        : phaseHistory
+          ? { phase: isLive ? "thinking" : "idle", activeTool: null, phaseHistory }
+          : null;
+
       return {
         ...w,
         runtime: "inproc",
@@ -496,15 +541,23 @@ export function mergeWorkersWithLive({
         liveStatus: isLive ? status : null,
         turn: w.turn ?? 0,
         subTurns: typeof w.turn === "number" ? w.turn : null,
-        subContextPercent: null,
-        subContextTokens: null,
-        subContextWindow: null,
-        subModel: null,
-        subThinking: null,
+        subContextPercent,
+        subContextTokens,
+        subContextWindow,
+        ...(subCost !== null ? { subCost } : {}),
+        ...(modCount > 0
+          ? {
+              subTouchedTotals: { files: modCount, added: 0, removed: 0 },
+              ...(modFiles.length > 0 ? { modifiedFiles: modFiles } : {}),
+            }
+          : {}),
+        subModel: parsedModelId,
+        subThinking: parsedThinking,
         subStatus: isLive ? status : null,
         ...(w.isolation ? { isolation: w.isolation } : {}),
         ...(w.dagState ? { dagState: w.dagState } : {}),
-        ...(w.cockpit ? { cockpit: w.cockpit } : {}),
+        ...(phaseHistory ? { phaseHistory } : {}),
+        ...(mergedCockpit ? { cockpit: mergedCockpit } : {}),
         taskFullResolved: w.taskFullResolved || w.taskFull || "",
         hasReport: Boolean(w.hasReport || (typeof w.reportText === "string" && w.reportText.trim())),
         hasTaskFull: Boolean(
@@ -788,7 +841,11 @@ export function computeSessionCostRollup(mainCost, workers = [], subTelemetryMap
           ? subTelemetryMap[addr].context.cost
           : null;
     if (rawSubCost === null) continue;
-    const key = addr ? `addr:${addr}` : `id:${w.id || i}`;
+    const key = isInprocWorker(w)
+      ? `inproc:${w.id || `${addr || "w"}:${w.startedAt ?? i}`}`
+      : addr
+        ? `addr:${addr}`
+        : `id:${w.id || i}`;
     const prev = costByKey.get(key);
     if (prev === undefined || rawSubCost > prev) {
       costByKey.set(key, rawSubCost);
@@ -4508,6 +4565,323 @@ export function buildWingPhaseLogicTrace(
     tooltip: `Phase pulse (old → new): ${summary}`,
   };
 }
+
+// ── HARNESS // UNIT BAY 2.0: Swarm Prefix, Adaptive Pod Grid, DAG Stages & Telemetry ──
+
+/**
+ * Extract a delimiter-bounded common prefix across a swarm of worker labels
+ * (e.g. `["ef-audit-sched-clock", "ef-audit-pool-reset"]` -> prefix `"EF-AUDIT"`,
+ * suffixes `["sched-clock", "pool-reset"]`) so pods and sequencer lanes stay legible.
+ */
+export function extractSwarmCommonPrefix(rawLabels = []) {
+  const list = Array.isArray(rawLabels) ? rawLabels.map((s) => String(s ?? "").trim()) : [];
+  if (list.length < 2) {
+    return { prefix: null, rawPrefix: "", labels: list };
+  }
+
+  const nonEmpty = list.filter(Boolean);
+  if (nonEmpty.length < 2) {
+    return { prefix: null, rawPrefix: "", labels: list };
+  }
+
+  // Tokenize each label into prefix candidates ending on a clean delimiter (`-`, `_`, `/`, `:`, ` `)
+  const candidateCounts = new Map();
+  const DELIM_RE = /[-_/: ]+/g;
+  for (const label of nonEmpty) {
+    const seen = new Set();
+    DELIM_RE.lastIndex = 0;
+    let m;
+    while ((m = DELIM_RE.exec(label)) !== null) {
+      const endIdx = m.index + m[0].length;
+      const head = label.slice(0, m.index).trim();
+      const tail = label.slice(endIdx).trim();
+      if (head.length < 3 || tail.length < 2) continue;
+      const rawCand = label.slice(0, endIdx);
+      const norm = rawCand.toLowerCase();
+      if (seen.has(norm)) continue;
+      seen.add(norm);
+      const prev = candidateCounts.get(norm);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        candidateCounts.set(norm, { raw: rawCand, head, count: 1 });
+      }
+    }
+  }
+
+  const minMatches = Math.max(2, Math.ceil(nonEmpty.length * 0.6));
+  let best = null;
+  for (const entry of candidateCounts.values()) {
+    if (entry.count < minMatches) continue;
+    if (
+      !best ||
+      entry.raw.length > best.raw.length ||
+      (entry.raw.length === best.raw.length && entry.count > best.count)
+    ) {
+      best = entry;
+    }
+  }
+
+  if (!best) {
+    return { prefix: null, rawPrefix: "", labels: list };
+  }
+
+  const normBest = best.raw.toLowerCase();
+  const stripped = list.map((lbl) => {
+    if (lbl.toLowerCase().startsWith(normBest)) {
+      const rest = lbl.slice(best.raw.length).trim();
+      if (rest.length >= 2) return rest;
+    }
+    return lbl;
+  });
+
+  return {
+    prefix: best.head.toUpperCase(),
+    rawPrefix: best.raw,
+    labels: stripped,
+  };
+}
+
+/**
+ * Choose adaptive column count for HARNESS // UNIT BAY chamfered armor pods:
+ * - 1 worker -> 1 full-width hero pod
+ * - 2..6 workers -> 2-column tactical armor pods
+ * - 7+ workers -> 3-column high-density micro-pods (when width >= 235px)
+ */
+export function computeHarnessPodGridColumns(workerCount, chamberWidth = 260) {
+  const n = Number.isFinite(Number(workerCount)) ? Math.floor(Number(workerCount)) : 0;
+  const w =
+    typeof chamberWidth === "number" && Number.isFinite(chamberWidth) && chamberWidth > 0
+      ? chamberWidth
+      : 260;
+  if (n <= 1) return 1;
+  if (n >= 7) return w >= 235 ? 3 : 2;
+  return w < 190 ? 1 : 2;
+}
+
+/**
+ * Parse a worker's active tool (handling both structured `{ name, target }`
+ * and legacy single-string `"read EffectProcessStepBase.cs"` / `"$ npm test"`).
+ */
+export function formatPodToolBadge(worker) {
+  const activeTool = worker?.cockpit?.activeTool ?? null;
+  if (activeTool && typeof activeTool.name === "string" && activeTool.name.trim()) {
+    const rawName = activeTool.name.trim();
+    let verb = rawName;
+    let target =
+      typeof activeTool.target === "string" && activeTool.target.trim()
+        ? activeTool.target.trim()
+        : null;
+    if (!target) {
+      if (rawName.startsWith("$ ")) {
+        verb = "bash";
+        target = rawName.slice(2).trim() || null;
+      } else {
+        const sp = rawName.indexOf(" ");
+        if (sp > 0) {
+          verb = rawName.slice(0, sp).trim();
+          target = rawName.slice(sp + 1).trim() || null;
+        }
+      }
+    }
+    const lower = verb.toLowerCase();
+    const shortVerb =
+      lower === "verify/merge"
+        ? "VERIFY"
+        : lower === "herdr_report"
+          ? "REPORT"
+          : lower === "herdr_dispatch"
+            ? "DISPATCH"
+            : lower === "powershell"
+              ? "SHELL"
+              : verb.toUpperCase().slice(0, 8);
+    const tone =
+      lower === "verify/merge"
+        ? "warning"
+        : lower === "edit" || lower === "write"
+          ? "accent"
+          : lower === "read" || lower === "grep" || lower === "find" || lower === "ls"
+            ? "cool"
+            : "working";
+    return { verb: shortVerb, target, tone };
+  }
+  const phase = String(worker?.cockpit?.phase ?? "").toLowerCase();
+  if (phase === "streaming") return { verb: "STREAM", target: null, tone: "working" };
+  if (phase === "blocked") return { verb: "BLOCKED", target: null, tone: "blocked" };
+  if (phase === "thinking") return { verb: "THINK", target: null, tone: "steel" };
+  if (worker?.dagState === "queued") return { verb: "QUEUED", target: null, tone: "steel" };
+  if (worker?.dagState === "verifying") return { verb: "VERIFY", target: worker.verifyStatus || null, tone: "warning" };
+  return { verb: "ACTIVE", target: null, tone: "working" };
+}
+
+/**
+ * Build discrete mechanical turn/budget fuel cells (`"filled" | "active" | "empty"`)
+ * for compact HARNESS armor pods.
+ */
+export function buildPodTurnFuelCells(turn = 0, maxTurnsHint = null, cellCount = 5) {
+  const count = Math.max(3, Math.min(8, Math.floor(Number(cellCount) || 5)));
+  const t = Math.max(0, Math.floor(Number(turn) || 0));
+  const cap =
+    typeof maxTurnsHint === "number" && Number.isFinite(maxTurnsHint) && maxTurnsHint > 0
+      ? Math.max(1, maxTurnsHint)
+      : Math.max(8, t + 2);
+  const ratio = Math.max(0, Math.min(1, t / cap));
+  const lit = t === 0 ? 0 : Math.max(1, Math.min(count, Math.ceil(ratio * count)));
+  const cells = [];
+  for (let i = 0; i < count; i++) {
+    if (i < lit - 1) cells.push("filled");
+    else if (i === lit - 1 && lit > 0) cells.push("active");
+    else cells.push("empty");
+  }
+  return cells;
+}
+
+/**
+ * Partition active workers into topological DAG stages when any worker carries `dependsOn`.
+ * Returns `null` for flat parallel batches without dependencies.
+ */
+export function partitionHarnessDagStages(workers = []) {
+  const list = Array.isArray(workers) ? workers.filter(Boolean) : [];
+  const hasAnyDep = list.some((w) => Array.isArray(w.dependsOn) && w.dependsOn.length > 0);
+  if (!hasAnyDep || list.length < 2) return null;
+
+  const byNodeId = new Map();
+  for (const w of list) {
+    const key = String(w.nodeId || w.termName || w.id || "").trim();
+    if (key) byNodeId.set(key, w);
+  }
+
+  const depthMemo = new Map();
+  const visiting = new Set();
+  const getDepth = (w) => {
+    const idKey = w.id || w.nodeId || w.termName;
+    if (depthMemo.has(idKey)) return depthMemo.get(idKey);
+    if (visiting.has(idKey)) return 0;
+    visiting.add(idKey);
+    const deps = Array.isArray(w.dependsOn) ? w.dependsOn : [];
+    let d = 0;
+    for (const dep of deps) {
+      const up = byNodeId.get(String(dep).trim());
+      if (up) {
+        d = Math.max(d, getDepth(up) + 1);
+      } else {
+        // Depends on an already-settled or external upstream node -> stage >= 1
+        d = Math.max(d, 1);
+      }
+    }
+    visiting.delete(idKey);
+    depthMemo.set(idKey, d);
+    return d;
+  };
+
+  const buckets = new Map();
+  for (const w of list) {
+    const depth = getDepth(w);
+    if (!buckets.has(depth)) buckets.set(depth, []);
+    buckets.get(depth).push(w);
+  }
+
+  const sortedDepths = Array.from(buckets.keys()).sort((a, b) => a - b);
+  return sortedDepths.map((depth, idx) => {
+    const stageWorkers = buckets.get(depth);
+    const allQueued = stageWorkers.every((w) => w.dagState === "queued");
+    const anyVerifying = stageWorkers.some((w) => w.dagState === "verifying");
+    const tag = allQueued
+      ? "QUEUED"
+      : anyVerifying
+        ? "VERIFY"
+        : stageWorkers.length > 1
+          ? "PARALLEL"
+          : "SINGLE";
+    return {
+      stage: idx + 1,
+      label: `STAGE ${String(idx + 1).padStart(2, "0")} // ${tag}`,
+      allQueued,
+      anyVerifying,
+      workers: stageWorkers,
+    };
+  });
+}
+
+/**
+ * Aggregate live swarm telemetry for the HARNESS // BAY sortie header & footer loupe.
+ */
+export function summarizeSwarmActivity(liveWorkers = []) {
+  const list = Array.isArray(liveWorkers) ? liveWorkers.filter(Boolean) : [];
+  let inprocCount = 0;
+  let ptyCount = 0;
+  let overlayCount = 0;
+  let verifyingCount = 0;
+  let queuedCount = 0;
+  let blockedCount = 0;
+  let totalTokPerSec = 0;
+  let verifyStatus = null;
+  const verbCounts = new Map();
+
+  for (const w of list) {
+    if (isInprocWorker(w)) inprocCount++;
+    else ptyCount++;
+    if (w.isolation === "overlay") overlayCount++;
+    if (w.dagState === "verifying") {
+      verifyingCount++;
+      if (!verifyStatus && typeof w.verifyStatus === "string" && w.verifyStatus.trim()) {
+        verifyStatus = w.verifyStatus.trim();
+      }
+    }
+    if (w.dagState === "queued") queuedCount++;
+    if (w.status === "blocked") blockedCount++;
+    const tps = w.cockpit?.tokPerSec ?? w.usage?.tokPerSec;
+    if (typeof tps === "number" && Number.isFinite(tps) && tps > 0) {
+      totalTokPerSec += tps;
+    }
+    const badge = formatPodToolBadge(w);
+    verbCounts.set(badge.verb, (verbCounts.get(badge.verb) ?? 0) + 1);
+  }
+
+  const toolMix = Array.from(verbCounts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 3)
+    .map(([v, c]) => `${c} ${v}`)
+    .join(" · ");
+
+  return {
+    totalLive: list.length,
+    inprocCount,
+    ptyCount,
+    overlayCount,
+    verifyingCount,
+    queuedCount,
+    blockedCount,
+    totalTokPerSec: totalTokPerSec > 0 ? Math.round(totalTokPerSec * 10) / 10 : null,
+    toolMix,
+    verifyStatus,
+  };
+}
+
+/**
+ * Filter workers for the Chrono Sequencer: when `liveZoom` is true and live workers
+ * exist, keep only live workers (plus any settled worker overlapping the live wave)
+ * so an old `-10m` run does not crush active parallel bars into tiny slivers.
+ */
+export function selectSequencerWindow(workers = [], now = Date.now(), liveZoom = true) {
+  const valid = (Array.isArray(workers) ? workers : [])
+    .filter((w) => w && typeof w.startedAt === "number" && Number.isFinite(w.startedAt) && w.startedAt > 0)
+    .sort((a, b) => a.startedAt - b.startedAt);
+  if (valid.length < 2) return valid;
+  const live = valid.filter((w) => w.status === "working" || w.status === "blocked");
+  if (!liveZoom || live.length === 0) {
+    return valid.slice(-6);
+  }
+  const earliestLive = Math.min(...live.map((w) => w.startedAt));
+  // Keep live workers + settled workers that finished within 15s of the live wave start
+  const wave = valid.filter((w) => {
+    if (w.status === "working" || w.status === "blocked") return true;
+    const endAt = typeof w.finishedAt === "number" ? w.finishedAt : w.startedAt + (w.durationMs ?? 0);
+    return endAt >= earliestLive - 15_000;
+  });
+  return (wave.length >= 2 ? wave : valid).slice(-6);
+}
+
 
 
 

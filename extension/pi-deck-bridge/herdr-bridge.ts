@@ -211,8 +211,11 @@ export type BridgeCommand =
       task: string;
       mode?: "send" | "draft";
       waitMode?: "sync" | "async";
+      runtime?: "auto" | "inproc" | "pty";
+      isolation?: "overlay" | "none";
       contextFiles?: string[];
     }
+  | { id: string; type: "apply_bundle"; bundleId: string; changelist?: string }
   | { id: string; type: "quote_to_main"; text: string; sourceLabel?: string };
 
 export interface HerdrBridgeOptions {
@@ -941,6 +944,12 @@ export function parseBridgeCommand(raw: string): BridgeCommand | null {
       mode,
       waitMode,
     };
+    if (obj.runtime === "auto" || obj.runtime === "inproc" || obj.runtime === "pty") {
+      out.runtime = obj.runtime;
+    }
+    if (obj.isolation === "overlay" || obj.isolation === "none") {
+      out.isolation = obj.isolation;
+    }
     if (Array.isArray(obj.contextFiles)) {
       const cleanedFiles = obj.contextFiles
         .filter((item): item is string => typeof item === "string")
@@ -950,6 +959,20 @@ export function parseBridgeCommand(raw: string): BridgeCommand | null {
       if (cleanedFiles.length > 0) {
         out.contextFiles = cleanedFiles;
       }
+    }
+    return out;
+  }
+  if (obj.type === "apply_bundle" && typeof obj.bundleId === "string") {
+    const bundleId = obj.bundleId.trim();
+    if (!/^[a-zA-Z0-9._-]{1,80}$/.test(bundleId)) return null;
+    const out: Extract<BridgeCommand, { type: "apply_bundle" }> = {
+      id,
+      type: "apply_bundle",
+      bundleId,
+    };
+    if (typeof obj.changelist === "string" || typeof obj.changelist === "number") {
+      const cl = String(obj.changelist).trim();
+      if (/^[a-zA-Z0-9_-]{1,32}$/.test(cl)) out.changelist = cl;
     }
     return out;
   }

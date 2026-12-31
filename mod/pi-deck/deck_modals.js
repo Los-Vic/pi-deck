@@ -556,26 +556,74 @@ export function renderWorkerModalView(deck, t) {
           ),
         )
         .when(isInproc, (e) =>
-          e.child(
-            div()
-              .h(24)
-              .px(8)
-              .border_1()
-              .border_color(withAlpha(t.accent, "66"))
-              .bg(withAlpha(t.accent, "18"))
-              .font_family(monoFont())
-              .text_size(9.5)
-              .font_bold()
-              .text_color(t.accent)
-              .flex()
-              .items_center()
-              .flex_none()
-              .child(
-                w.isolation === "overlay"
-                  ? "⚡ IN-PROCESS SESSION · CoW OVERLAY"
-                  : "⚡ IN-PROCESS SESSION",
+          e
+            .child(
+              div()
+                .h(24)
+                .px(8)
+                .border_1()
+                .border_color(withAlpha(t.accent, "66"))
+                .bg(withAlpha(t.accent, "18"))
+                .font_family(monoFont())
+                .text_size(9.5)
+                .font_bold()
+                .text_color(t.accent)
+                .flex()
+                .items_center()
+                .flex_none()
+                .child(
+                  w.isolation === "overlay"
+                    ? "⚡ INPROC · CoW OVERLAY"
+                    : "⚡ INPROC SESSION",
+                ),
+            )
+            .when(Boolean(w.changelist), (cl) =>
+              cl.child(
+                div()
+                  .h(24)
+                  .px(7)
+                  .border_1()
+                  .border_color(withAlpha(t.ansi6 || t.accent, "66"))
+                  .bg(withAlpha(t.ansi6 || t.accent, "18"))
+                  .font_family(monoFont())
+                  .text_size(9.5)
+                  .font_bold()
+                  .text_color(t.ansi6 || t.accent)
+                  .flex()
+                  .items_center()
+                  .flex_none()
+                  .child(`⬡ P4 CL#${w.changelist}`),
               ),
-          ),
+            )
+            .when(isLiveStatus, (ab) =>
+              ab.child(
+                actionBtn(
+                  "dw-inproc-abort",
+                  "ABORT SWARM ◼",
+                  true,
+                  (_ev, cx) => deck.abortMainTurn?.(cx),
+                  {
+                    mono: true,
+                    tooltip: "Soft-abort active inproc dispatch via main turn AbortSignal",
+                  },
+                ),
+              ),
+            )
+            .when(Boolean(w.bundlePending && w.bundleId), (bd) =>
+              bd.child(
+                actionBtn(
+                  "dw-apply-bundle",
+                  "APPLY BUNDLE ▸",
+                  false,
+                  (_ev, cx) => deck.applyOverlayBundle?.(w.bundleId, w.changelist, cx),
+                  {
+                    accent: t.accent,
+                    mono: true,
+                    tooltip: `Replay CoW recovery bundle ${w.bundleId} via /workers apply`,
+                  },
+                ),
+              ),
+            ),
         )
         .when(Boolean(w.address && w.isLive && !isInproc), (e) =>
           e
@@ -1282,45 +1330,236 @@ export function renderWorkerModalView(deck, t) {
                 .overflow_y_scroll()
                 .p(14)
                 .child(
-                  w.reportText
-                    ? TextView.markdown("dw-report-md", String(w.reportText))
-                        .selectable(true)
-                        .raw_html(false)
-                    : v_flex()
-                        .relative()
-                        .p(16)
-                        .gap(4)
-                        .overflow_hidden()
-                        .child(
-                          renderChamferFrame({
-                            cutX: 4,
-                            cutY: 16,
-                            fillFrom: withAlpha(t.surface, "f2"),
-                            fillTo: withAlpha(t.background, "cc"),
-                            borderCol: withAlpha(t.border, "cc"),
-                            accentCol: withAlpha(t.accent, "66"),
-                            checkerCol: DECK_TEXTURE.SUBTLE,
-                          }),
-                        )
-                        .child(
-                          div()
-                            .relative()
-                            .text_size(12.5)
-                            .font_medium()
-                            .text_color(t.muted)
-                            .child("No report received yet."),
-                        )
-                        .child(
-                          div()
-                            .relative()
-                            .text_size(11.5)
-                            .text_color(t.dim)
-                            .child(
-                              isLiveStatus
-                                ? "This worker is still running; its report will appear here automatically."
-                                : "No summary report was recorded for this run.",
+                  v_flex()
+                    .w_full()
+                    .gap(10)
+                    // Inproc DAG / Overlay / Verify / Conflict metadata summary card
+                    .when(
+                      Boolean(
+                        (Array.isArray(w.dependsOn) && w.dependsOn.length > 0) ||
+                          w.skipReason ||
+                          w.verifySummary ||
+                          (Array.isArray(w.conflicts) && w.conflicts.length > 0) ||
+                          (Array.isArray(w.modifiedFiles) && w.modifiedFiles.length > 0),
+                      ),
+                      (meta) =>
+                        meta.child(
+                          v_flex()
+                            .w_full()
+                            .p(10)
+                            .gap(6)
+                            .bg(withAlpha(t.surface, "ee"))
+                            .border_1()
+                            .border_color(withAlpha(t.border, "aa"))
+                            .font_family(monoFont())
+                            .text_size(10)
+                            .when(Array.isArray(w.dependsOn) && w.dependsOn.length > 0, (r) =>
+                              r.child(
+                                h_flex()
+                                  .gap(6)
+                                  .items_center()
+                                  .child(div().text_color(t.dim).child("DEPENDS ON"))
+                                  .child(
+                                    div()
+                                      .font_bold()
+                                      .text_color(t.foreground)
+                                      .child(w.dependsOn.join(" → ")),
+                                  ),
+                              ),
+                            )
+                            .when(Boolean(w.skipReason), (r) =>
+                              r.child(
+                                div()
+                                  .text_color(t.ansi3 || t.muted)
+                                  .child(`⊘ SKIPPED: ${w.skipReason}`),
+                              ),
+                            )
+                            .when(Boolean(w.verifySummary), (r) => {
+                              const vs = w.verifySummary;
+                              const col = vs.passed ? t.ansi2 : t.blocked;
+                              return r.child(
+                                v_flex()
+                                  .gap(3)
+                                  .child(
+                                    div()
+                                      .font_bold()
+                                      .text_color(col)
+                                      .child(
+                                        vs.passed
+                                          ? `✓ VERIFY GATE PASSED${vs.repairTurnsUsed > 0 ? ` (auto-repaired in ${vs.repairTurnsUsed} turn${vs.repairTurnsUsed > 1 ? "s" : ""})` : ""}`
+                                          : `✕ VERIFY GATE FAILED${vs.failedCommand ? `: ${vs.failedCommand}` : ""}${vs.repairTurnsUsed > 0 ? ` (${vs.repairTurnsUsed} repair turns used)` : ""}`,
+                                      ),
+                                  )
+                                  .when(Boolean(!vs.passed && vs.failureOutput), (out) =>
+                                    out.child(
+                                      div()
+                                        .p(6)
+                                        .bg(withAlpha(t.background, "ee"))
+                                        .border_1()
+                                        .border_color(withAlpha(t.blocked, "66"))
+                                        .text_size(9.5)
+                                        .text_color(t.muted)
+                                        .child(String(vs.failureOutput).slice(0, 600)),
+                                    ),
+                                  ),
+                              );
+                            })
+                            .when(Array.isArray(w.conflicts) && w.conflicts.length > 0, (r) =>
+                              r.child(
+                                v_flex()
+                                  .gap(2)
+                                  .child(
+                                    div()
+                                      .font_bold()
+                                      .text_color(t.blocked)
+                                      .child(`⚠ 3-WAY MERGE CONFLICTS (${w.conflicts.length})`),
+                                  )
+                                  .children(
+                                    w.conflicts.slice(0, 8).map((c) =>
+                                      div()
+                                        .text_size(9.5)
+                                        .text_color(t.muted)
+                                        .child(`· ${c.relPath}${c.summary ? ` — ${c.summary}` : ""}`),
+                                    ),
+                                  ),
+                              ),
+                            )
+                            .when(Array.isArray(w.modifiedFiles) && w.modifiedFiles.length > 0, (r) =>
+                              r.child(
+                                v_flex()
+                                  .gap(2)
+                                  .child(
+                                    div()
+                                      .text_color(t.dim)
+                                      .child(`OVERLAY MODIFIED FILES (${w.modifiedFiles.length})`),
+                                  )
+                                  .children(
+                                    w.modifiedFiles.slice(0, 12).map((f) =>
+                                      div()
+                                        .text_size(9.5)
+                                        .text_color(t.accent)
+                                        .child(`· ${f}`),
+                                    ),
+                                  ),
+                              ),
                             ),
                         ),
+                    )
+                    // Report Markdown OR Live Flight Recorder Trace OR Empty State
+                    .child(
+                      w.reportText
+                        ? TextView.markdown("dw-report-md", String(w.reportText))
+                            .selectable(true)
+                            .raw_html(false)
+                        : Array.isArray(w.activityLog) && w.activityLog.length > 0
+                          ? v_flex()
+                              .w_full()
+                              .p(12)
+                              .gap(6)
+                              .bg(withAlpha(t.surface, "f2"))
+                              .border_1()
+                              .border_color(withAlpha(t.working, "55"))
+                              .child(
+                                h_flex()
+                                  .w_full()
+                                  .items_center()
+                                  .justify_between()
+                                  .child(
+                                    div()
+                                      .font_family(monoFont())
+                                      .text_size(10)
+                                      .font_bold()
+                                      .text_color(t.working)
+                                      .child("⌖ LIVE FLIGHT RECORDER // ACTIVITY TRACE"),
+                                  )
+                                  .child(
+                                    div()
+                                      .font_family(monoFont())
+                                      .text_size(9.5)
+                                      .text_color(t.dim)
+                                      .child(`${w.activityLog.length} events`),
+                                  ),
+                              )
+                              .children(
+                                [...w.activityLog].reverse().slice(0, 20).map((ev) =>
+                                  h_flex()
+                                    .w_full()
+                                    .gap(8)
+                                    .items_center()
+                                    .font_family(monoFont())
+                                    .text_size(10)
+                                    .child(
+                                      div()
+                                        .w(42)
+                                        .flex_none()
+                                        .text_color(t.dim)
+                                        .child(formatClockTime(ev.at)),
+                                    )
+                                    .child(
+                                      div()
+                                        .w(26)
+                                        .flex_none()
+                                        .font_bold()
+                                        .text_color(t.muted)
+                                        .child(`T${ev.turn || 0}`),
+                                    )
+                                    .child(
+                                      div()
+                                        .flex_none()
+                                        .px(4)
+                                        .bg(withAlpha(ev.tool ? t.working : t.accent, "20"))
+                                        .font_bold()
+                                        .text_color(ev.tool ? t.working : t.muted)
+                                        .child(String(ev.tool || ev.phase || "THINK").toUpperCase()),
+                                    )
+                                    .when(Boolean(ev.target), (tg) =>
+                                      tg.child(
+                                        div()
+                                          .flex_1()
+                                          .min_w(0)
+                                          .text_color(t.foreground)
+                                          .truncate()
+                                          .child(String(ev.target)),
+                                      ),
+                                    ),
+                                ),
+                              )
+                          : v_flex()
+                              .relative()
+                              .p(16)
+                              .gap(4)
+                              .overflow_hidden()
+                              .child(
+                                renderChamferFrame({
+                                  cutX: 4,
+                                  cutY: 16,
+                                  fillFrom: withAlpha(t.surface, "f2"),
+                                  fillTo: withAlpha(t.background, "cc"),
+                                  borderCol: withAlpha(t.border, "cc"),
+                                  accentCol: withAlpha(t.accent, "66"),
+                                  checkerCol: DECK_TEXTURE.SUBTLE,
+                                }),
+                              )
+                              .child(
+                                div()
+                                  .relative()
+                                  .text_size(12.5)
+                                  .font_medium()
+                                  .text_color(t.muted)
+                                  .child("No report received yet."),
+                              )
+                              .child(
+                                div()
+                                  .relative()
+                                  .text_size(11.5)
+                                  .text_color(t.dim)
+                                  .child(
+                                    isLiveStatus
+                                      ? "This worker is still running; its report will appear here automatically."
+                                      : "No summary report was recorded for this run.",
+                                  ),
+                              ),
+                    ),
                 ),
             )
             .child(Scrollbar.vertical("dw-report-scroll").absolute().inset_0()),
@@ -2102,29 +2341,40 @@ export function renderDispatchModalView(deck, t) {
   const rv = roleVisual(deck.dispatchRoleId);
   const roleCol = t[rv.colorKey] ?? t.accent;
   const waitMode = deck.dispatchWaitMode === "async" ? "async" : "sync";
+  const runtimeMode =
+    deck.dispatchRuntime === "inproc" || deck.dispatchRuntime === "pty"
+      ? deck.dispatchRuntime
+      : "auto";
+  const isolationMode =
+    deck.dispatchIsolation === "overlay" || deck.dispatchIsolation === "none"
+      ? deck.dispatchIsolation
+      : "default";
   const candidateFiles = (deck.getDispatchCandidateFiles?.() ?? []).slice(0, 8);
   const selectedContext = deck.dispatchContextFiles ?? null;
 
-  const fireModeBtn = (mode, label) => {
-    const active = waitMode === mode;
-    return div()
-      .id(`deck-disp-mode-${mode}`)
+  const chipBtn = (id, active, label, onClick) =>
+    div()
+      .id(id)
       .h(20)
-      .px(8)
+      .px(7)
       .border_1()
       .border_color(active ? roleCol : withAlpha(t.border, "99"))
       .bg(active ? withAlpha(roleCol, "2b") : withAlpha(t.surface, "cc"))
       .font_family(monoFont())
-      .text_size(9)
+      .text_size(8.5)
       .font_bold()
       .text_color(active ? t.foreground : t.muted)
       .flex()
       .items_center()
       .cursor_pointer()
       .hover((s) => s.bg(withAlpha(roleCol, "1a")).text_color(t.foreground))
-      .on_click((_e, cx) => deck.setDispatchWaitMode?.(mode, cx))
+      .on_click(onClick)
       .child(label);
-  };
+
+  const fireModeBtn = (mode, label) =>
+    chipBtn(`deck-disp-mode-${mode}`, waitMode === mode, label, (_e, cx) =>
+      deck.setDispatchWaitMode?.(mode, cx),
+    );
 
   return v_flex()
     .id("deck-dispatch-modal")
@@ -2191,24 +2441,84 @@ export function renderDispatchModalView(deck, t) {
           `Sends a herdr_dispatch request for "${deck.dispatchRoleId}" (wait: ${waitMode === "sync" ? "true" : "false"}) to the main orchestrator.`,
         ),
     )
-    // FIRE MODE Switcher
+    // FIRE MODE + RUNTIME Switcher
     .child(
       h_flex()
         .relative()
         .w_full()
-        .gap(6)
+        .gap(5)
         .items_center()
+        .flex_wrap()
         .child(
           div()
             .flex_none()
             .font_family(monoFont())
-            .text_size(9)
+            .text_size(8.5)
             .font_bold()
             .text_color(t.dim)
-            .child("FIRE MODE"),
+            .child("MODE"),
         )
-        .child(fireModeBtn("sync", "SYNC // WAIT"))
-        .child(fireModeBtn("async", "ASYNC // BG")),
+        .child(fireModeBtn("sync", "SYNC"))
+        .child(fireModeBtn("async", "ASYNC"))
+        .child(div().w(1).h(12).mx(2).bg(withAlpha(t.border, "66")))
+        .child(
+          div()
+            .flex_none()
+            .font_family(monoFont())
+            .text_size(8.5)
+            .font_bold()
+            .text_color(t.dim)
+            .child("RUNTIME"),
+        )
+        .child(
+          chipBtn("deck-disp-rt-auto", runtimeMode === "auto", "AUTO", (_e, cx) =>
+            deck.setDispatchRuntime?.("auto", cx),
+          ),
+        )
+        .child(
+          chipBtn("deck-disp-rt-inproc", runtimeMode === "inproc", "⚡ INPROC", (_e, cx) =>
+            deck.setDispatchRuntime?.("inproc", cx),
+          ),
+        )
+        .child(
+          chipBtn("deck-disp-rt-pty", runtimeMode === "pty", "◫ PTY", (_e, cx) =>
+            deck.setDispatchRuntime?.("pty", cx),
+          ),
+        ),
+    )
+    // Optional CoW ISOLATION Switcher (when runtime is auto or inproc)
+    .when(runtimeMode !== "pty", (el) =>
+      el.child(
+        h_flex()
+          .relative()
+          .w_full()
+          .gap(5)
+          .items_center()
+          .child(
+            div()
+              .flex_none()
+              .font_family(monoFont())
+              .text_size(8.5)
+              .font_bold()
+              .text_color(t.dim)
+              .child("ISOLATION"),
+          )
+          .child(
+            chipBtn("deck-disp-iso-default", isolationMode === "default", "ROLE DEFAULT", (_e, cx) =>
+              deck.setDispatchIsolation?.("default", cx),
+            ),
+          )
+          .child(
+            chipBtn("deck-disp-iso-overlay", isolationMode === "overlay", "CoW OVERLAY", (_e, cx) =>
+              deck.setDispatchIsolation?.("overlay", cx),
+            ),
+          )
+          .child(
+            chipBtn("deck-disp-iso-none", isolationMode === "none", "DIRECT", (_e, cx) =>
+              deck.setDispatchIsolation?.("none", cx),
+            ),
+          ),
+      ),
     )
     // Optional CONTEXT FILES multi-select chips
     .when(candidateFiles.length > 0, (el) =>

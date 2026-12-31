@@ -68,6 +68,13 @@ const {
   buildCenteredBiWingGyroGeometry,
   buildWingTxRateSeries,
   buildWingPhaseLogicTrace,
+  extractSwarmCommonPrefix,
+  computeHarnessPodGridColumns,
+  formatPodToolBadge,
+  buildPodTurnFuelCells,
+  partitionHarnessDagStages,
+  summarizeSwarmActivity,
+  selectSequencerWindow,
   computeTtftHealthCells,
   computeScannerRange,
   computeTierSliderLayout,
@@ -2939,6 +2946,103 @@ test("buildWingPhaseLogicTrace maps real phaseHistory durations to ordered 3-rai
   assert.ok(trace.segments[1].level < trace.segments[2].level, "TOOL rail < STREAM rail");
   assert.equal(trace.segments[1].label, "BASH");
   assert.ok(trace.tooltip.includes("THINK") && trace.tooltip.includes("BASH") && trace.tooltip.includes("STREAM"));
+});
+
+test("HARNESS // BAY 2.0: extractSwarmCommonPrefix, adaptive pod grid, tool badges, fuel cells, DAG stages & sequencer live zoom", () => {
+  const pref = extractSwarmCommonPrefix([
+    "ef-audit-sched-clock",
+    "ef-audit-pool-reset",
+    "ef-audit-life-destroy",
+    "ef-audit-attr-determ",
+    "ef-audit-asset-scan",
+  ]);
+  assert.equal(pref.prefix, "EF-AUDIT");
+  assert.deepEqual(pref.labels, [
+    "sched-clock",
+    "pool-reset",
+    "life-destroy",
+    "attr-determ",
+    "asset-scan",
+  ]);
+  const noPref = extractSwarmCommonPrefix(["alpha-task", "beta-task"]);
+  assert.equal(noPref.prefix, null);
+
+  assert.equal(computeHarnessPodGridColumns(1, 260), 1);
+  assert.equal(computeHarnessPodGridColumns(5, 260), 2);
+  assert.equal(computeHarnessPodGridColumns(7, 260), 3);
+  assert.equal(computeHarnessPodGridColumns(7, 210), 2);
+
+  assert.deepEqual(
+    formatPodToolBadge({ cockpit: { activeTool: { name: "read EffectProcessStepBase.cs", target: null } } }),
+    { verb: "READ", target: "EffectProcessStepBase.cs", tone: "cool" },
+  );
+  assert.deepEqual(
+    formatPodToolBadge({ cockpit: { activeTool: { name: "$ npm test", target: null } } }),
+    { verb: "BASH", target: "npm test", tone: "working" },
+  );
+  assert.deepEqual(
+    formatPodToolBadge({ cockpit: { activeTool: { name: "edit", target: "GameEffect.cs" } } }),
+    { verb: "EDIT", target: "GameEffect.cs", tone: "accent" },
+  );
+
+  assert.deepEqual(buildPodTurnFuelCells(0, 10, 5), ["empty", "empty", "empty", "empty", "empty"]);
+  assert.deepEqual(buildPodTurnFuelCells(6, 10, 5), ["filled", "filled", "active", "empty", "empty"]);
+
+  const flat = partitionHarnessDagStages([
+    { id: "a", termName: "a", status: "working" },
+    { id: "b", termName: "b", status: "working" },
+  ]);
+  assert.equal(flat, null);
+
+  const stages = partitionHarnessDagStages([
+    { id: "w1", nodeId: "scout", status: "working" },
+    { id: "w2", nodeId: "impl1", dependsOn: ["scout"], dagState: "queued", status: "working" },
+    { id: "w3", nodeId: "impl2", dependsOn: ["scout"], dagState: "queued", status: "working" },
+  ]);
+  assert.equal(stages.length, 2);
+  assert.equal(stages[0].label, "STAGE 01 // SINGLE");
+  assert.equal(stages[1].label, "STAGE 02 // QUEUED");
+
+  const summary = summarizeSwarmActivity([
+    { runtime: "inproc", isolation: "overlay", status: "working", cockpit: { activeTool: { name: "read", target: "a.cs" }, tokPerSec: 60 } },
+    { runtime: "inproc", isolation: "none", status: "working", dagState: "verifying", verifyStatus: "npm test", cockpit: { activeTool: { name: "verify/merge", target: "npm test" } } },
+  ]);
+  assert.equal(summary.inprocCount, 2);
+  assert.equal(summary.overlayCount, 1);
+  assert.equal(summary.verifyingCount, 1);
+  assert.equal(summary.verifyStatus, "npm test");
+  assert.equal(summary.totalTokPerSec, 60);
+
+  // Live zoom drops old -10m settled run when active wave has >=2 workers
+  const now = 1_000_000;
+  const seqWin = selectSequencerWindow(
+    [
+      { id: "old", status: "completed", startedAt: now - 600_000, finishedAt: now - 540_000 },
+      { id: "l1", status: "working", startedAt: now - 45_000 },
+      { id: "l2", status: "working", startedAt: now - 44_000 },
+    ],
+    now,
+    true,
+  );
+  assert.deepEqual(seqWin.map((w) => w.id), ["l1", "l2"]);
+
+  // Inproc usage & multi-dispatch cost rollup without address collision
+  const merged = mergeWorkersWithLive({
+    telemetry: {
+      workers: [
+        { id: "c1:0", address: "inproc:scout", runtime: "inproc", status: "completed", model: "google-vertex/gemini-4-neon:high", usage: { cost: 0.05, contextPercent: 14 }, modifiedFiles: ["a.ts"] },
+        { id: "c2:0", address: "inproc:scout", runtime: "inproc", status: "completed", model: "google-vertex/gemini-4-neon:high", usage: { cost: 0.07, contextPercent: 22 } },
+      ],
+    },
+    terminals: [],
+    panes: [],
+  });
+  assert.equal(merged[0].subCost, 0.05);
+  assert.equal(merged[0].subContextPercent, 14);
+  assert.equal(merged[0].subTouchedTotals.files, 1);
+  assert.equal(merged[0].subModel, "gemini-4-neon");
+  const rollup = computeSessionCostRollup(1.0, merged);
+  assert.ok(Math.abs(rollup.subCost - 0.12) < 1e-9, "distinct inproc dispatches with same node name must sum costs");
 });
 
 

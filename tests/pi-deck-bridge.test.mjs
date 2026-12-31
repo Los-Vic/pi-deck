@@ -3038,7 +3038,8 @@ try {
     assert.equal(planRec.reportText, "Found 3 target files.");
     assert.equal(planRec.dagState, undefined);
     assert.equal(planRec.cockpit, undefined);
-    assert.equal(implRec.status, "error");
+    assert.equal(implRec.status, "skipped");
+    assert.equal(implRec.skipReason, "Upstream gate failed");
     assert.equal(implRec.livePane, false);
     assert.equal(implRec.reportText, "Upstream gate failed");
 
@@ -3454,6 +3455,139 @@ try {
     for (const l of renderedHudLines) {
       assert.equal(tuiVisibleWidth(l), 76);
     }
+  });
+
+  await test("HarnessStore & parseBridgeCommand support inproc activity parsing, phaseHistory, usage, overlay/CL/verify/bundle & dispatch runtime", async () => {
+    const cmd1 = parseBridgeCommand(
+      JSON.stringify({
+        id: "c_rt",
+        type: "dispatch_role",
+        roleId: "implementer",
+        task: "Refactor effect clock",
+        runtime: "inproc",
+        isolation: "overlay",
+        waitMode: "sync",
+      }),
+    );
+    assert.equal(cmd1?.type, "dispatch_role");
+    assert.equal(cmd1?.runtime, "inproc");
+    assert.equal(cmd1?.isolation, "overlay");
+
+    const cmd2 = parseBridgeCommand(
+      JSON.stringify({
+        id: "c_bdl",
+        type: "apply_bundle",
+        bundleId: "bundle-9f2a",
+        changelist: "71252",
+      }),
+    );
+    assert.deepEqual(cmd2, {
+      id: "c_bdl",
+      type: "apply_bundle",
+      bundleId: "bundle-9f2a",
+      changelist: "71252",
+    });
+    assert.equal(
+      parseBridgeCommand(JSON.stringify({ id: "bad", type: "apply_bundle", bundleId: "../evil" })),
+      null,
+    );
+
+    const store = new HarnessStore();
+    const callId = "call_inproc_rich";
+    store.onDispatchStart(
+      callId,
+      {
+        nodes: [
+          { id: "n1", role: "scout", title: "ef-audit-sched-clock", task: "Audit clock" },
+          { id: "n2", role: "implementer", title: "ef-audit-fix", task: "Fix clock", dependsOn: ["n1"] },
+        ],
+        verify: ["npm test"],
+      },
+      parentCwd,
+      false,
+    );
+    store.onDispatchUpdate(callId, {
+      details: {
+        verifyStatus: "Auto-repair #1/2 (read Clock.cs)",
+        terminals: [
+          {
+            id: "n1",
+            address: "inproc:n1",
+            status: "running",
+            activity: "read EffectProcessStepBase.cs",
+            turn: 2,
+            startedAt: 1000,
+            usage: { cost: 0.042, contextPercent: 18.5, contextTokens: 185000, contextWindow: 1000000, tokPerSec: 84.5 },
+          },
+          {
+            id: "n2",
+            address: "inproc:n2",
+            status: "awaiting_flush",
+            turn: 3,
+            startedAt: 2000,
+            modifiedFilesCount: 2,
+          },
+        ],
+      },
+    });
+    const [r1, r2] = store.snapshot();
+    assert.equal(r1.cockpit?.activeTool?.name, "read");
+    assert.equal(r1.cockpit?.activeTool?.target, "EffectProcessStepBase.cs");
+    assert.equal(r1.usage?.cost, 0.042);
+    assert.equal(r1.usage?.contextPercent, 18.5);
+    assert.ok(Array.isArray(r1.phaseHistory) && r1.phaseHistory.length === 1);
+    assert.ok(Array.isArray(r1.activityLog) && r1.activityLog.length === 1);
+    assert.deepEqual(r2.dependsOn, ["n1"]);
+    assert.equal(r2.verifyStatus, "Auto-repair #1/2 (read Clock.cs)");
+    assert.equal(r2.modifiedFilesCount, 2);
+
+    store.onDispatchEnd(
+      callId,
+      {
+        details: {
+          changelist: "71252",
+          bundleId: "bundle-9f2a",
+          flushError: "P4 auth expired",
+          conflicts: [{ relPath: "Assets/Clock.cs", summary: "Overlapping edit" }],
+          verify: [{ passed: false, repairTurnsUsed: 2, failedCommand: "npm test", failureOutput: "AssertionError" }],
+          workers: [
+            {
+              id: "n1",
+              role: "scout",
+              runtime: "inproc",
+              status: "completed",
+              reportStatus: "blocked",
+              turns: 2,
+              usage: { cost: 0.055, contextPercent: 21 },
+              report: "Need clarification",
+            },
+            {
+              id: "n2",
+              role: "implementer",
+              runtime: "inproc",
+              isolation: "overlay",
+              status: "completed",
+              turns: 4,
+              modifiedFiles: ["Assets/Clock.cs", "Assets/Pool.cs"],
+              usage: { cost: 0.12, contextPercent: 34 },
+              report: "Patched 2 files",
+            },
+          ],
+        },
+      },
+      false,
+      5000,
+      parentCwd,
+      false,
+    );
+    assert.equal(r1.reportStatus, "blocked");
+    assert.equal(r2.changelist, "71252");
+    assert.equal(r2.bundleId, "bundle-9f2a");
+    assert.equal(r2.bundlePending, true);
+    assert.equal(r2.verifySummary?.passed, false);
+    assert.equal(r2.verifySummary?.repairTurnsUsed, 2);
+    assert.equal(r2.conflicts?.length, 1);
+    assert.deepEqual(r2.modifiedFiles, ["Assets/Clock.cs", "Assets/Pool.cs"]);
   });
 
   console.log(results.join("\n"));

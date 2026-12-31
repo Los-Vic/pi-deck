@@ -8,9 +8,47 @@ export type WorkerStatus =
   | "working"
   | "blocked"
   | "completed"
+  | "skipped"
   | "timeout"
   | "aborted"
   | "error";
+
+export interface WorkerUsageSnapshot {
+  cost?: number;
+  contextPercent?: number | null;
+  contextTokens?: number | null;
+  contextWindow?: number | null;
+  outputTokens?: number;
+  tokPerSec?: number | null;
+}
+
+export interface WorkerActivityLogItem {
+  at: number;
+  turn: number;
+  phase: string;
+  tool?: string | null;
+  target?: string | null;
+}
+
+export interface WorkerPhaseHistoryEntry {
+  phase: "thinking" | "streaming" | "tool" | "blocked";
+  startedAt: number;
+  endedAt: number | null;
+  toolName?: string;
+}
+
+export interface WorkerMergeConflictInfo {
+  relPath: string;
+  workers?: string[];
+  summary?: string;
+}
+
+export interface WorkerVerifySummary {
+  passed: boolean;
+  repairTurnsUsed: number;
+  failedCommand?: string;
+  failureOutput?: string;
+}
 
 export interface TierCommandView {
   cmdName: string;
@@ -46,9 +84,27 @@ export interface WorkerRecord {
   runtime?: "pty" | "inproc";
   isolation?: "overlay" | "none";
   dagState?: "queued" | "verifying";
+  nodeId?: string;
+  dependsOn?: string[];
+  reportStatus?: "done" | "blocked";
+  skipReason?: string;
+  usage?: WorkerUsageSnapshot;
+  modifiedFiles?: string[];
+  modifiedFilesCount?: number;
+  changelist?: string;
+  bundleId?: string;
+  bundlePending?: boolean;
+  conflicts?: WorkerMergeConflictInfo[];
+  verifyStatus?: string;
+  verifySummary?: WorkerVerifySummary;
+  phaseHistory?: WorkerPhaseHistoryEntry[];
+  activityLog?: WorkerActivityLogItem[];
   cockpit?: {
     phase?: string;
     activeTool?: { name: string; target: string | null; startedAt: number } | null;
+    phaseHistory?: WorkerPhaseHistoryEntry[];
+    tokPerSec?: number | null;
+    tokPerSecLive?: boolean;
   };
   turn: number;
   maxTurnsHint?: number;
@@ -141,6 +197,110 @@ function fileMtimeSafe(filePath: string): number {
     return fs.statSync(filePath).mtimeMs;
   } catch {
     return -1;
+  }
+}
+
+function parseInprocActivity(rawActivity: string): {
+  phase: "thinking" | "streaming" | "tool";
+  toolName: string | null;
+  target: string | null;
+} {
+  const s = String(rawActivity ?? "").trim();
+  const lower = s.toLowerCase();
+  if (!s || lower === "thinking" || lower === "starting") {
+    return { phase: "thinking", toolName: null, target: null };
+  }
+  if (lower === "streaming") {
+    return { phase: "streaming", toolName: null, target: null };
+  }
+  if (s.startsWith("$ ")) {
+    return { phase: "tool", toolName: "bash", target: s.slice(2).trim() || null };
+  }
+  const spaceIdx = s.indexOf(" ");
+  if (spaceIdx > 0) {
+    const verb = s.slice(0, spaceIdx).trim();
+    const rest = s.slice(spaceIdx + 1).trim();
+    return { phase: "tool", toolName: verb, target: rest || null };
+  }
+  return { phase: "tool", toolName: s, target: null };
+}
+
+function normalizeUsageSnapshot(raw: unknown): WorkerUsageSnapshot | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const u = raw as Record<string, unknown>;
+  const out: WorkerUsageSnapshot = {};
+  if (typeof u.cost === "number" && Number.isFinite(u.cost)) out.cost = u.cost;
+  if (typeof u.contextPercent === "number" && Number.isFinite(u.contextPercent)) {
+    out.contextPercent = u.contextPercent;
+  }
+  if (typeof u.contextTokens === "number" && Number.isFinite(u.contextTokens)) {
+    out.contextTokens = u.contextTokens;
+  }
+  if (typeof u.contextWindow === "number" && Number.isFinite(u.contextWindow)) {
+    out.contextWindow = u.contextWindow;
+  }
+  if (typeof u.outputTokens === "number" && Number.isFinite(u.outputTokens)) {
+    out.outputTokens = u.outputTokens;
+  }
+  if (typeof u.tokPerSec === "number" && Number.isFinite(u.tokPerSec)) {
+    out.tokPerSec = u.tokPerSec;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function recordWorkerPhaseTransition(
+  rec: WorkerRecord,
+  phase: "thinking" | "streaming" | "tool" | "blocked",
+  toolName: string | null,
+  target: string | null,
+  now: number,
+): void {
+  const hist = rec.phaseHistory ?? (rec.phaseHistory = []);
+  const last = hist[hist.length - 1];
+  const samePhase =
+    last &&
+    last.endedAt === null &&
+    last.phase === phase &&
+    (last.toolName ?? null) === (toolName ?? null);
+  if (!samePhase) {
+    if (last && last.endedAt === null) {
+      last.endedAt = Math.max(last.startedAt, now);
+    }
+    hist.push({
+      phase,
+      startedAt: now,
+      endedAt: null,
+      ...(toolName ? { toolName } : {}),
+    });
+    if (hist.length > 48) hist.splice(0, hist.length - 48);
+  }
+
+  const log = rec.activityLog ?? (rec.activityLog = []);
+  const prevLog = log[log.length - 1];
+  const sameLog =
+    prevLog &&
+    prevLog.turn === rec.turn &&
+    prevLog.phase === phase &&
+    (prevLog.tool ?? null) === (toolName ?? null) &&
+    (prevLog.target ?? null) === (target ?? null);
+  if (!sameLog) {
+    log.push({
+      at: now,
+      turn: rec.turn,
+      phase,
+      ...(toolName ? { tool: toolName } : {}),
+      ...(target ? { target: target.slice(0, 120) } : {}),
+    });
+    if (log.length > 32) log.splice(0, log.length - 32);
+  }
+}
+
+function closeOpenWorkerPhase(rec: WorkerRecord, endAt: number): void {
+  const hist = rec.phaseHistory;
+  if (!hist || hist.length === 0) return;
+  const last = hist[hist.length - 1];
+  if (last && last.endedAt === null) {
+    last.endedAt = Math.max(last.startedAt, endAt);
   }
 }
 
@@ -590,7 +750,10 @@ export class HarnessStore {
       const baseTerm = roleCfg?.terminal ?? role;
       const customName = typeof spec?.name === "string" && spec.name.trim() ? spec.name.trim() : undefined;
       const specId = typeof spec?.id === "string" && spec.id.trim() ? spec.id.trim() : undefined;
-      const hasDeps = Array.isArray(spec?.dependsOn) && spec.dependsOn.length > 0;
+      const deps = Array.isArray(spec?.dependsOn)
+        ? spec.dependsOn.filter((d): d is string => typeof d === "string" && Boolean(d.trim())).map((d) => d.trim())
+        : [];
+      const hasDeps = deps.length > 0;
       const title =
         typeof spec?.title === "string" && spec.title.trim()
           ? spec.title.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 40)
@@ -621,6 +784,8 @@ export class HarnessStore {
         role,
         termName,
         ...(title ? { title } : {}),
+        ...(specId ? { nodeId: specId } : {}),
+        ...(hasDeps ? { dependsOn: deps } : {}),
         address: isV2Call ? `inproc:${specId || termName}` : null,
         writable,
         tier: tierId,
@@ -656,21 +821,31 @@ export class HarnessStore {
 
     const d = details as {
       phase?: unknown;
+      verifyStatus?: unknown;
       terminals?: Array<{
+        id?: string;
         role?: string;
         terminal?: string;
         address?: string;
         title?: string;
         runtime?: string;
         isolation?: string;
+        dependsOn?: string[];
         status?: string;
         activity?: string;
         turn?: number;
         startedAt?: number;
         finishedAt?: number;
+        usage?: unknown;
+        modifiedFilesCount?: number;
       }>;
     };
     if (!Array.isArray(d.terminals)) return false;
+
+    const batchVerifyStatus =
+      typeof d.verifyStatus === "string" && d.verifyStatus.trim()
+        ? d.verifyStatus.trim().slice(0, 140)
+        : undefined;
 
     const now = Date.now();
     let changed = false;
@@ -684,6 +859,14 @@ export class HarnessStore {
       }
       if (!rec) continue;
       this.startedDispatchCallIds.add(callId);
+      if (typeof t.id === "string" && t.id.trim() && rec.nodeId !== t.id.trim()) {
+        rec.nodeId = t.id.trim();
+        changed = true;
+      }
+      if (Array.isArray(t.dependsOn) && t.dependsOn.length > 0 && !rec.dependsOn) {
+        rec.dependsOn = t.dependsOn.filter((x): x is string => typeof x === "string" && Boolean(x.trim()));
+        changed = true;
+      }
       if (typeof t.terminal === "string" && t.terminal !== rec.termName) {
         rec.termName = t.terminal;
         changed = true;
@@ -720,6 +903,23 @@ export class HarnessStore {
         rec.turn = t.turn;
         changed = true;
       }
+      const nextUsage = normalizeUsageSnapshot(t.usage);
+      if (nextUsage) {
+        const prevUsage = rec.usage;
+        if (
+          !prevUsage ||
+          prevUsage.cost !== nextUsage.cost ||
+          prevUsage.contextPercent !== nextUsage.contextPercent ||
+          prevUsage.tokPerSec !== nextUsage.tokPerSec
+        ) {
+          rec.usage = { ...prevUsage, ...nextUsage };
+          changed = true;
+        }
+      }
+      if (typeof t.modifiedFilesCount === "number" && t.modifiedFilesCount !== rec.modifiedFilesCount) {
+        rec.modifiedFilesCount = t.modifiedFilesCount;
+        changed = true;
+      }
       if (typeof t.status === "string") {
         if (t.status === "pending") {
           if (rec.status !== "working") {
@@ -743,18 +943,45 @@ export class HarnessStore {
             delete rec.dagState;
             changed = true;
           }
+          if (rec.verifyStatus !== undefined) {
+            delete rec.verifyStatus;
+            changed = true;
+          }
           if (typeof t.activity === "string" && t.activity) {
+            const parsed = parseInprocActivity(t.activity);
             const nextCockpit =
-              t.activity === "thinking" || t.activity === "starting"
-                ? { phase: "thinking", activeTool: null }
-                : t.activity === "streaming"
-                  ? { phase: "streaming", activeTool: null }
-                  : { phase: "tool", activeTool: { name: t.activity, target: null, startedAt: now } };
+              parsed.phase === "thinking"
+                ? {
+                    phase: "thinking",
+                    activeTool: null,
+                    ...(rec.usage?.tokPerSec ? { tokPerSec: rec.usage.tokPerSec, tokPerSecLive: true } : {}),
+                  }
+                : parsed.phase === "streaming"
+                  ? {
+                      phase: "streaming",
+                      activeTool: null,
+                      ...(rec.usage?.tokPerSec ? { tokPerSec: rec.usage.tokPerSec, tokPerSecLive: true } : {}),
+                    }
+                  : {
+                      phase: "tool",
+                      activeTool: { name: parsed.toolName || t.activity, target: parsed.target, startedAt: now },
+                      ...(rec.usage?.tokPerSec ? { tokPerSec: rec.usage.tokPerSec, tokPerSecLive: true } : {}),
+                    };
             const prevPhase = rec.cockpit?.phase;
             const prevTool = rec.cockpit?.activeTool?.name ?? null;
+            const prevTarget = rec.cockpit?.activeTool?.target ?? null;
             const nextTool = nextCockpit.activeTool?.name ?? null;
-            if (prevPhase !== nextCockpit.phase || prevTool !== nextTool) {
-              rec.cockpit = nextCockpit;
+            const nextTarget = nextCockpit.activeTool?.target ?? null;
+            if (prevPhase !== nextCockpit.phase || prevTool !== nextTool || prevTarget !== nextTarget) {
+              recordWorkerPhaseTransition(rec, parsed.phase, nextTool, nextTarget, now);
+              rec.cockpit = {
+                ...nextCockpit,
+                ...(rec.phaseHistory ? { phaseHistory: rec.phaseHistory } : {}),
+              };
+              changed = true;
+            } else if (rec.cockpit && rec.usage?.tokPerSec && rec.cockpit.tokPerSec !== rec.usage.tokPerSec) {
+              rec.cockpit.tokPerSec = rec.usage.tokPerSec;
+              rec.cockpit.tokPerSecLive = true;
               changed = true;
             }
           }
@@ -767,8 +994,22 @@ export class HarnessStore {
             rec.dagState = "verifying";
             changed = true;
           }
-          if (rec.cockpit?.phase !== "tool" || rec.cockpit?.activeTool?.name !== "verify/merge") {
-            rec.cockpit = { phase: "tool", activeTool: { name: "verify/merge", target: null, startedAt: now } };
+          if (batchVerifyStatus && rec.verifyStatus !== batchVerifyStatus) {
+            rec.verifyStatus = batchVerifyStatus;
+            changed = true;
+          }
+          const verifyTarget = batchVerifyStatus ?? null;
+          if (
+            rec.cockpit?.phase !== "tool" ||
+            rec.cockpit?.activeTool?.name !== "verify/merge" ||
+            (rec.cockpit?.activeTool?.target ?? null) !== verifyTarget
+          ) {
+            recordWorkerPhaseTransition(rec, "tool", "verify/merge", verifyTarget, now);
+            rec.cockpit = {
+              phase: "tool",
+              activeTool: { name: "verify/merge", target: verifyTarget, startedAt: now },
+              ...(rec.phaseHistory ? { phaseHistory: rec.phaseHistory } : {}),
+            };
             changed = true;
           }
         } else if (t.status === "completed") {
@@ -780,11 +1021,16 @@ export class HarnessStore {
             delete rec.dagState;
             changed = true;
           }
+          if (rec.verifyStatus !== undefined) {
+            delete rec.verifyStatus;
+            changed = true;
+          }
           if (rec.cockpit !== undefined) {
             delete rec.cockpit;
             changed = true;
           }
           const fin = typeof t.finishedAt === "number" ? t.finishedAt : now;
+          closeOpenWorkerPhase(rec, fin);
           const dur = Math.max(0, fin - rec.startedAt);
           if (rec.finishedAt !== fin) {
             rec.finishedAt = fin;
@@ -803,13 +1049,19 @@ export class HarnessStore {
             delete rec.dagState;
             changed = true;
           }
+          recordWorkerPhaseTransition(rec, "blocked", null, null, now);
         } else if (t.status === "failed" || t.status === "skipped") {
-          if (rec.status !== "error") {
-            rec.status = "error";
+          const nextStatus: WorkerStatus = t.status === "skipped" ? "skipped" : "error";
+          if (rec.status !== nextStatus) {
+            rec.status = nextStatus;
             changed = true;
           }
           if (rec.dagState !== undefined) {
             delete rec.dagState;
+            changed = true;
+          }
+          if (rec.verifyStatus !== undefined) {
+            delete rec.verifyStatus;
             changed = true;
           }
           if (rec.cockpit !== undefined) {
@@ -817,6 +1069,7 @@ export class HarnessStore {
             changed = true;
           }
           const fin = typeof t.finishedAt === "number" ? t.finishedAt : now;
+          closeOpenWorkerPhase(rec, fin);
           const dur = Math.max(0, fin - rec.startedAt);
           if (rec.finishedAt !== fin) {
             rec.finishedAt = fin;
@@ -836,11 +1089,16 @@ export class HarnessStore {
             delete rec.dagState;
             changed = true;
           }
+          if (rec.verifyStatus !== undefined) {
+            delete rec.verifyStatus;
+            changed = true;
+          }
           if (rec.cockpit !== undefined) {
             delete rec.cockpit;
             changed = true;
           }
           const fin = typeof t.finishedAt === "number" ? t.finishedAt : now;
+          closeOpenWorkerPhase(rec, fin);
           const dur = Math.max(0, fin - rec.startedAt);
           if (rec.finishedAt !== fin) {
             rec.finishedAt = fin;
@@ -926,6 +1184,59 @@ export class HarnessStore {
       ? (detailsObj.workers as Array<Record<string, unknown>>)
       : [detailsObj];
 
+    const batchChangelist =
+      typeof detailsObj.changelist === "string" && detailsObj.changelist.trim()
+        ? detailsObj.changelist.trim()
+        : undefined;
+    const batchBundleId =
+      typeof detailsObj.bundleId === "string" && detailsObj.bundleId.trim()
+        ? detailsObj.bundleId.trim()
+        : undefined;
+    const batchFlushError =
+      typeof detailsObj.flushError === "string" && detailsObj.flushError.trim()
+        ? detailsObj.flushError.trim()
+        : undefined;
+    const batchConflicts: WorkerMergeConflictInfo[] | undefined = Array.isArray(detailsObj.conflicts)
+      ? (detailsObj.conflicts as Array<Record<string, unknown>>)
+          .map((c) => {
+            const relPath =
+              typeof c?.relPath === "string"
+                ? c.relPath
+                : typeof c?.file === "string"
+                  ? c.file
+                  : "";
+            if (!relPath) return null;
+            return {
+              relPath,
+              ...(Array.isArray(c.workers)
+                ? { workers: c.workers.filter((x): x is string => typeof x === "string") }
+                : {}),
+              ...(typeof c.summary === "string" ? { summary: c.summary.slice(0, 200) } : {}),
+            } as WorkerMergeConflictInfo;
+          })
+          .filter((x): x is WorkerMergeConflictInfo => Boolean(x))
+      : undefined;
+    const batchVerifySummary: WorkerVerifySummary | undefined = (() => {
+      if (!Array.isArray(detailsObj.verify) || detailsObj.verify.length === 0) return undefined;
+      const list = detailsObj.verify as Array<Record<string, unknown>>;
+      const failed = list.find((v) => v && v.passed === false);
+      const totalRepairs = list.reduce(
+        (acc, v) => acc + (typeof v?.repairTurnsUsed === "number" ? v.repairTurnsUsed : 0),
+        0,
+      );
+      if (failed) {
+        return {
+          passed: false,
+          repairTurnsUsed: totalRepairs,
+          ...(typeof failed.failedCommand === "string" ? { failedCommand: failed.failedCommand } : {}),
+          ...(typeof failed.failureOutput === "string"
+            ? { failureOutput: failed.failureOutput.slice(0, 1200) }
+            : {}),
+        };
+      }
+      return { passed: true, repairTurnsUsed: totalRepairs };
+    })();
+
     const reports: string[] = [];
     const writableWorkers: Array<{ termName: string; address: string | null; status: WorkerStatus }> = [];
 
@@ -960,6 +1271,10 @@ export class HarnessStore {
         this.workers.push(rec);
       }
 
+      if (typeof w.id === "string" && w.id.trim()) rec.nodeId = w.id.trim();
+      if (Array.isArray(w.dependsOn) && w.dependsOn.length > 0) {
+        rec.dependsOn = w.dependsOn.filter((x): x is string => typeof x === "string" && Boolean(x.trim()));
+      }
       if (typeof w.terminal === "string") rec.termName = w.terminal;
       if (typeof w.title === "string" && w.title.trim()) rec.title = w.title.trim().slice(0, 40);
       if (typeof w.address === "string") rec.address = w.address;
@@ -976,8 +1291,32 @@ export class HarnessStore {
         if (w.isolation === "overlay" || w.isolation === "none") {
           rec.isolation = w.isolation;
         }
+        const finalUsage = normalizeUsageSnapshot(w.usage);
+        if (finalUsage) {
+          rec.usage = { ...rec.usage, ...finalUsage };
+        }
+        if (Array.isArray(w.modifiedFiles) && w.modifiedFiles.length > 0) {
+          rec.modifiedFiles = w.modifiedFiles
+            .filter((f): f is string => typeof f === "string" && Boolean(f.trim()))
+            .slice(0, 40);
+          rec.modifiedFilesCount = rec.modifiedFiles.length;
+        }
+        if (w.reportStatus === "blocked" || w.reportStatus === "done") {
+          rec.reportStatus = w.reportStatus;
+        }
+        if (typeof w.skipReason === "string" && w.skipReason.trim()) {
+          rec.skipReason = w.skipReason.trim().slice(0, 200);
+        }
+        if (batchChangelist) rec.changelist = batchChangelist;
+        if (batchBundleId) {
+          rec.bundleId = batchBundleId;
+          rec.bundlePending = Boolean(batchFlushError);
+        }
+        if (batchConflicts && batchConflicts.length > 0) rec.conflicts = batchConflicts;
+        if (batchVerifySummary) rec.verifySummary = batchVerifySummary;
       }
       delete rec.dagState;
+      delete rec.verifyStatus;
       delete rec.cockpit;
 
       const rawStatus = typeof w.status === "string" ? w.status : "completed";
@@ -987,17 +1326,20 @@ export class HarnessStore {
         rec.livePane = true;
       } else {
         rec.status =
-          rawStatus === "failed" || rawStatus === "error" || rawStatus === "skipped"
-            ? "error"
-            : rawStatus === "timeout"
-              ? "timeout"
-              : rawStatus === "aborted"
-                ? "aborted"
-                : "completed";
+          rawStatus === "skipped"
+            ? "skipped"
+            : rawStatus === "failed" || rawStatus === "error"
+              ? "error"
+              : rawStatus === "timeout"
+                ? "timeout"
+                : rawStatus === "aborted"
+                  ? "aborted"
+                  : "completed";
         if (typeof w.startedAt === "number") {
           rec.startedAt = w.startedAt;
         }
         rec.finishedAt = typeof w.finishedAt === "number" ? w.finishedAt : now;
+        closeOpenWorkerPhase(rec, rec.finishedAt);
         rec.durationMs =
           typeof w.durationMs === "number"
             ? w.durationMs

@@ -985,12 +985,20 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
       }
       if (cmd.type === "dispatch_role") {
         const isAsync = cmd.waitMode === "async";
-        const waitInstruction = isAsync ? "传 wait: false 异步派发，不要阻塞等待回报" : "传 wait: true 同步等待回报";
+        const hints: string[] = [
+          isAsync ? "wait: false 异步派发，不要阻塞等待回报" : "wait: true 同步等待回报",
+        ];
+        if (cmd.runtime && cmd.runtime !== "auto") {
+          hints.push(`runtime: "${cmd.runtime}"`);
+        }
+        if (cmd.isolation) {
+          hints.push(`isolation: "${cmd.isolation}"`);
+        }
         const filesSection =
           cmd.contextFiles && cmd.contextFiles.length > 0
             ? `\n\n重点关联文件：\n${cmd.contextFiles.map((f) => `- ${f}`).join("\n")}`
             : "";
-        const promptText = `请使用 herdr_dispatch 派发角色 "${cmd.roleId}"（${waitInstruction}）执行以下任务：\n\n${cmd.task}${filesSection}`;
+        const promptText = `请使用 herdr_dispatch 派发角色 "${cmd.roleId}"（传 ${hints.join("，")}）执行以下任务：\n\n${cmd.task}${filesSection}`;
         if (cmd.mode === "draft") {
           ctx.ui.setEditorText(promptText);
           ctx.ui.notify(`已填入派发草稿: ${cmd.roleId}`, "info");
@@ -1001,6 +1009,25 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
         await pi.sendUserMessage(promptText, busy ? { deliverAs: "followUp" } : undefined);
         ctx.ui.notify(busy ? `已队列派发请求: ${cmd.roleId}` : `已发起派发: ${cmd.roleId}`, "info");
         setCmdAck(cmd, busy ? "queued" : "ok", busy ? "Queued after current turn" : `Dispatched ${cmd.roleId}`);
+        return;
+      }
+      if (cmd.type === "apply_bundle") {
+        const clPart = cmd.changelist ? ` ${cmd.changelist}` : "";
+        const line = `/workers apply ${cmd.bundleId}${clPart}`;
+        const busy = isWorking || (typeof ctx.isIdle === "function" && !ctx.isIdle());
+        await pi.sendUserMessage(line, {
+          expandPromptTemplates: true,
+          ...(busy ? { deliverAs: "followUp" } : {}),
+        });
+        ctx.ui.notify(
+          busy ? `已队列恢复包落盘: ${cmd.bundleId}` : `正在应用恢复包: ${cmd.bundleId}`,
+          "info",
+        );
+        setCmdAck(
+          cmd,
+          busy ? "queued" : "ok",
+          busy ? `Queued bundle apply ${cmd.bundleId}` : `Applying bundle ${cmd.bundleId}`,
+        );
         return;
       }
       if (cmd.type === "quote_to_main") {
