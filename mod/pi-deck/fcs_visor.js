@@ -3719,49 +3719,5 @@ export function renderMonolithicFcsVisor({
               ),
           ),
       )
-      // ═══ Bottom 2.5px Tri-Color Phase Spectrum Prism Rim ══════════════════
-      .child(
-        (() => {
-          const hasSpectrum = Boolean(
-            phaseSpectrum?.hasData &&
-              Array.isArray(phaseSpectrum.segments) &&
-              phaseSpectrum.segments.length > 0,
-          );
-          const prismBreath = standbyBreathSpec(motion, "prismRim");
-          return h_flex()
-            .id("deck-turn-phase-spectrum")
-            .w_full()
-            .h(2.5)
-            .gap(1)
-            .bg("#040507")
-            .overflow_hidden()
-            .when(hasSpectrum, (el) =>
-              el
-                .opacity(isWorking || isAlertWave ? 1.0 : 0.48)
-                .when(!isWorking && !isAlertWave && Boolean(prismBreath), (r) =>
-                  r.loop("opacity", prismBreath),
-                )
-                .children(
-                  phaseSpectrum.segments.map((seg) =>
-                    div()
-                      .h_full()
-                      .w(`${seg.pct}%`)
-                      .bg(withAlpha(segColor(seg.key), isWorking ? "ee" : "cc")),
-                  ),
-                ),
-            )
-            .when(!hasSpectrum && Boolean(prismBreath), (el) =>
-              el
-                .justify_center()
-                .child(
-                  div()
-                    .w("56%")
-                    .h_full()
-                    .bg(withAlpha(activeColor, "70"))
-                    .loop("opacity", prismBreath),
-                ),
-            );
-        })(),
-      ),
   });
 }
