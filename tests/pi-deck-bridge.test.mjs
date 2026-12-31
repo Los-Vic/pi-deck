@@ -22,6 +22,9 @@ const piTuiStubUrl =
   encodeURIComponent(
     "export const visibleWidth = (s) => { const clean = String(s).replace(/\\x1b\\[[0-9;]*m/g, ''); let w = 0; for (const ch of clean) { w += ch.charCodeAt(0) > 0x2e80 ? 2 : 1; } return w; };\n" +
     "export const truncateToWidth = (s, w, ell = '…') => { const clean = String(s); if (visibleWidth(clean) <= w) return clean; let out = ''; for (const ch of clean) { if (visibleWidth(out + ch) > Math.max(0, w - visibleWidth(ell))) break; out += ch; } return out + (w >= visibleWidth(ell) ? ell : ''); };\n" +
+    "export const parseColor = (hex) => { const h = String(hex).replace(/^#/, ''); const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h; if (!/^[0-9a-fA-F]{6}$/.test(full)) throw new Error(`Invalid color: ${hex}`); const n = parseInt(full, 16); return { kind: 'rgb', r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 }; };\n" +
+    "export const mixColors = (a, b, t = 0.5) => { const u = Math.max(0, Math.min(1, Number(t) || 0)); return { kind: 'rgb', r: Math.round((a?.r ?? 0) + ((b?.r ?? 0) - (a?.r ?? 0)) * u), g: Math.round((a?.g ?? 0) + ((b?.g ?? 0) - (a?.g ?? 0)) * u), b: Math.round((a?.b ?? 0) + ((b?.b ?? 0) - (a?.b ?? 0)) * u) }; };\n" +
+    "export const matchesKey = (data, key) => (key === 'escape' ? data === '\\x1b' || data === '\\x1b[27u' : data === key);\n" +
     "export class Text { constructor(text = '') { this.text = text; } setText(t) { this.text = t; } render() { return String(this.text).split('\\n'); } invalidate() {} }\n",
   );
 const piAgentStubUrl =
