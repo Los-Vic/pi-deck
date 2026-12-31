@@ -132,6 +132,13 @@ export class DeckPaneHeader {
         }
       })
       .on_click(() => run("pane.focus", { pane }))
+      .child(
+        div()
+          .w(2)
+          .h(10)
+          .flex_none()
+          .bg(p.focused ? (t.accent || "#e35d3c") : "#ffffff24"),
+      )
       .when(Boolean(pic), (el) =>
         el.child(
           div()

@@ -4,6 +4,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
+  agents,
   keys,
   machines,
   openOverlay,
@@ -27,9 +28,11 @@ import {
   renderKeycap,
   renderOpticalLensShell,
   renderLensActionButton,
-  wrapHoverLens,
+  wrapLazyHoverLens,
 } from "./lens_primitives.js";
 import { motionPolicy, standbyBreathSpec } from "./deck_model.js";
+
+const _chromeHoverState = { activeId: null };
 
 function stopProp(_e, cx) {
   cx?.stop_propagation?.();
@@ -332,20 +335,23 @@ function microToggleKeycap(t, pal, narrow, anchor = "top_right") {
     .w(20)
     .justify_center();
 
-  return wrapHoverLens({
+  return wrapLazyHoverLens({
+    owner: _chromeHoverState,
+    stateKey: "activeId",
     id: "deck-sidebar-toggle-lens",
     anchor,
     openDelay: 220,
     closeDelay: 180,
     trigger,
-    content: buildCompactActionLens(t, pal, {
-      id: "deck-toggle-lens-btn",
-      eyebrow: "VIEW // SIDEBAR",
-      title: label,
-      badge: narrow ? "RAIL" : mode.toUpperCase(),
-      actionLabel: narrow ? "EXPAND" : mode === "hide" ? "HIDE" : "FOLD",
-      onAction: toggleSidebar,
-    }),
+    buildContent: () =>
+      buildCompactActionLens(t, pal, {
+        id: "deck-toggle-lens-btn",
+        eyebrow: "VIEW // SIDEBAR",
+        title: label,
+        badge: narrow ? "RAIL" : mode.toUpperCase(),
+        actionLabel: narrow ? "EXPAND" : mode === "hide" ? "HIDE" : "FOLD",
+        onAction: toggleSidebar,
+      }),
   });
 }
 
@@ -380,20 +386,23 @@ export function renderSidebarSearch(t, mac, width) {
     ],
   });
 
-  return wrapHoverLens({
+  return wrapLazyHoverLens({
+    owner: _chromeHoverState,
+    stateKey: "activeId",
     id: "deck-sidebar-search-lens",
     anchor: "top_right",
     openDelay: 200,
     closeDelay: 180,
     trigger,
-    content: buildCompactActionLens(t, pal, {
-      id: "deck-search-lens-open",
-      eyebrow: "COMMAND // PALETTE",
-      title: "Quick search & run",
-      badge: fullHint,
-      actionLabel: "OPEN",
-      onAction: () => run("app.palette"),
-    }),
+    buildContent: () =>
+      buildCompactActionLens(t, pal, {
+        id: "deck-search-lens-open",
+        eyebrow: "COMMAND // PALETTE",
+        title: "Quick search & run",
+        badge: fullHint,
+        actionLabel: "OPEN",
+        onAction: () => run("app.palette"),
+      }),
   });
 }
 
@@ -439,23 +448,26 @@ export function renderSidebarTop(t, narrow, mac, width) {
     onClick: () => run("app.settings"),
     children: [
       (() => {
-        const mp = motionPolicy(shared("pi-deck.motion"));
-        const dotLoop =
-          info.anyWorking && !info.anyBlocked
-            ? mp.ambient
-              ? { from: 0.35, to: 1.0, period: 1100, easing: "ease-in-out" }
-              : standbyBreathSpec(mp, "footerDot")
-            : !info.anyBlocked
-              ? standbyBreathSpec(mp, "footerDot")
-              : mp.ambient
-                ? { from: 0.3, to: 1.0, period: 700, easing: "ease-in-out" }
-                : null;
+        const agentList = typeof agents === "function" ? agents() : [];
+        const hasWorkingAgent =
+          Array.isArray(agentList) &&
+          agentList.some((a) => a?.status === "working" || a?.status === "running");
+        const dotCol = hasWorkingAgent
+          ? t.working || t.accent || "#e35d3c"
+          : withAlpha(t.accent || "#e35d3c", "55");
         return div()
           .size(4.5)
           .flex_none()
           .rounded_full()
-          .bg(info.dotCol)
-          .when(Boolean(dotLoop), (dot) => dot.loop("opacity", dotLoop));
+          .bg(dotCol)
+          .when(hasWorkingAgent, (dot) =>
+            dot.loop("opacity", {
+              from: 0.35,
+              to: 1.0,
+              period: 1100,
+              easing: "ease-in-out",
+            }),
+          );
       })(),
       div()
         .flex_none()
@@ -478,13 +490,15 @@ export function renderSidebarTop(t, narrow, mac, width) {
     ],
   });
 
-  const brandWithLens = wrapHoverLens({
+  const brandWithLens = wrapLazyHoverLens({
+    owner: _chromeHoverState,
+    stateKey: "activeId",
     id: "deck-sidebar-brand-lens",
     anchor: "top_left",
     openDelay: 140,
     closeDelay: 220,
     trigger: brandKeycap,
-    content: buildSystemLens(t, pal, info, titleText),
+    buildContent: () => buildSystemLens(t, pal, info, titleText),
   });
 
   return shell
@@ -538,20 +552,23 @@ export function renderSidebarFooter(t, narrow) {
     .w(narrow ? 18 : 20)
     .justify_center();
 
-  const settingsWithLens = wrapHoverLens({
+  const settingsWithLens = wrapLazyHoverLens({
+    owner: _chromeHoverState,
+    stateKey: "activeId",
     id: "deck-sidebar-settings-lens",
     anchor: narrow ? "bottom_left" : "bottom_right",
     openDelay: 200,
     closeDelay: 200,
     trigger: settingsTrigger,
-    content: buildCompactActionLens(t, pal, {
-      id: "deck-settings-lens-open",
-      eyebrow: info.hasUpdate ? "SYSTEM // UPDATE" : "SYSTEM // PREFS",
-      title: info.hasUpdate ? "Update ready · Settings" : "Deck & Herdr settings",
-      badge: info.hasUpdate ? "NEW" : null,
-      actionLabel: "OPEN",
-      onAction: () => run("app.settings"),
-    }),
+    buildContent: () =>
+      buildCompactActionLens(t, pal, {
+        id: "deck-settings-lens-open",
+        eyebrow: info.hasUpdate ? "SYSTEM // UPDATE" : "SYSTEM // PREFS",
+        title: info.hasUpdate ? "Update ready · Settings" : "Deck & Herdr settings",
+        badge: info.hasUpdate ? "NEW" : null,
+        actionLabel: "OPEN",
+        onAction: () => run("app.settings"),
+      }),
   });
 
   const shell = h_flex()
@@ -584,13 +601,15 @@ export function renderSidebarFooter(t, narrow) {
       .justify_center()
       .gap(2)
       .child(
-        wrapHoverLens({
+        wrapLazyHoverLens({
+          owner: _chromeHoverState,
+          stateKey: "activeId",
           id: "deck-sidebar-machines-rail-lens",
           anchor: "bottom_left",
           openDelay: 160,
           closeDelay: 220,
           trigger: railHost,
-          content: buildMachinesLens(t, pal, info),
+          buildContent: () => buildMachinesLens(t, pal, info),
         }),
       )
       .child(settingsWithLens);
@@ -628,13 +647,15 @@ export function renderSidebarFooter(t, narrow) {
     .items_center()
     .justify_between()
     .child(
-      wrapHoverLens({
+      wrapLazyHoverLens({
+        owner: _chromeHoverState,
+        stateKey: "activeId",
         id: "deck-sidebar-machines-lens",
         anchor: "bottom_left",
         openDelay: 160,
         closeDelay: 220,
         trigger: machineTrigger,
-        content: buildMachinesLens(t, pal, info),
+        buildContent: () => buildMachinesLens(t, pal, info),
       }),
     )
     .child(settingsWithLens);

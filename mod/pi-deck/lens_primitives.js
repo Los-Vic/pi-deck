@@ -412,6 +412,65 @@ export function wrapHoverLens({
 }
 
 /**
+ * Lazy HoverCard wrapper that defers building `content` until the trigger is
+ * hovered. Keeps the active lens id sticky on `over === false` so moving from
+ * the trigger into the floating card never tears it down, and switching from A
+ * to B only triggers a single repaint.
+ */
+export function wrapLazyHoverLens({
+  owner,
+  stateKey = "_activeHoverLensId",
+  id,
+  trigger,
+  buildContent,
+  anchor = "top_left",
+  openDelay = 120,
+  closeDelay = 220,
+  onHover,
+  hoverHighlight = false,
+} = {}) {
+  const applyHoverHighlight = (el) => {
+    if (!hoverHighlight || typeof el?.hover !== "function") return el;
+    const bgCol = typeof hoverHighlight === "string" ? hoverHighlight : "#ffffff0d";
+    return el.hover((h) => h.bg(bgCol));
+  };
+  if (!owner || typeof buildContent !== "function") {
+    return wrapHoverLens({
+      id,
+      anchor,
+      openDelay,
+      closeDelay,
+      trigger: applyHoverHighlight(trigger),
+      content: typeof buildContent === "function" ? buildContent() : undefined,
+    });
+  }
+  const isActive = owner[stateKey] === id;
+  const highlightedTrigger = applyHoverHighlight(trigger);
+  const wiredTrigger =
+    typeof highlightedTrigger?.on_hover === "function"
+      ? highlightedTrigger.on_hover((over, cx) => {
+          if (owner.closed) return;
+          if (over === true && owner[stateKey] !== id) {
+            owner[stateKey] = id;
+            cx?.notify?.();
+          }
+          if (typeof onHover === "function") {
+            onHover(over, cx);
+          }
+        })
+      : highlightedTrigger;
+
+  return wrapHoverLens({
+    id,
+    anchor,
+    openDelay,
+    closeDelay,
+    trigger: wiredTrigger,
+    content: isActive ? buildContent() : div(),
+  });
+}
+
+/**
  * Native GPUI Popover wrapper for click-opened Optical Lenses.
  *
  * Controlled vs uncontrolled: in gpui-base, calling `.open(bool)` puts the
@@ -445,6 +504,41 @@ export function wrapPopoverLens({
   }
 
   return el.trigger(trigger).content(content);
+}
+
+/**
+ * Controlled lazy Popover wrapper that only builds `content` while open.
+ */
+export function wrapLazyPopoverLens({
+  owner,
+  stateKey = "_activePopoverId",
+  id,
+  trigger,
+  buildContent,
+  anchor = "bottom_right",
+  overlayClosable = true,
+} = {}) {
+  const isOpen = Boolean(owner && owner[stateKey] === id);
+  return wrapPopoverLens({
+    id,
+    trigger,
+    anchor,
+    overlayClosable,
+    open: isOpen,
+    onOpenChange: (nextOpen, cx) => {
+      if (!owner || owner.closed) return;
+      const next = nextOpen
+        ? id
+        : owner[stateKey] === id
+          ? null
+          : owner[stateKey];
+      if (next !== owner[stateKey]) {
+        owner[stateKey] = next;
+        cx?.notify?.();
+      }
+    },
+    content: isOpen && typeof buildContent === "function" ? buildContent() : div(),
+  });
 }
 
 /**

@@ -18,7 +18,7 @@ import {
   renderKeycap,
   renderOpticalLensShell,
   renderLensActionButton,
-  wrapHoverLens,
+  wrapLazyHoverLens,
 } from "./lens_primitives.js";
 import {
   roleVisual,
@@ -113,8 +113,10 @@ function renderMetricPill(label, col, bgCol = "#0c0f15") {
 }
 
 /**
- * Lazy-on-hover wrapper around `wrapHoverLens` so optical lens trees are
- * only built when their trigger is hovered (`deck._hoveredHarnessLens === id`).
+ * Lazy-on-hover wrapper around `wrapLazyHoverLens` so optical lens trees are
+ * only built when their trigger is hovered, sharing the global
+ * `deck._activeHoverLensId` slot across bays without redundant `over === false`
+ * repaints.
  */
 function wrapLazyHarnessLens(
   deck,
@@ -128,29 +130,19 @@ function wrapLazyHarnessLens(
     wrapTrigger = false,
   },
 ) {
-  const hovered = !deck || deck._hoveredHarnessLens === id;
-  let wiredTrigger = trigger;
-  if (deck && trigger) {
-    const onHover = (isHovered, cx) => {
-      if (deck.closed) return;
-      const prev = deck._hoveredHarnessLens;
-      const next = isHovered ? id : prev === id ? null : prev;
-      if (next !== prev) {
-        deck._hoveredHarnessLens = next;
-        cx.notify();
-      }
-    };
-    wiredTrigger = wrapTrigger
-      ? div().id(`${id}-hit`).w_full().on_hover(onHover).child(trigger)
-      : trigger.on_hover(onHover);
-  }
-  return wrapHoverLens({
+  const wiredTrigger =
+    deck && trigger && wrapTrigger
+      ? div().id(`${id}-hit`).w_full().child(trigger)
+      : trigger;
+  return wrapLazyHoverLens({
+    owner: deck,
+    stateKey: "_activeHoverLensId",
     id,
+    trigger: wiredTrigger,
+    buildContent,
     anchor,
     openDelay,
     closeDelay,
-    trigger: wiredTrigger,
-    content: hovered ? buildContent() : div(),
   });
 }
 
@@ -502,6 +494,7 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
       .relative()
       .overflow_hidden()
       .cursor_pointer()
+      .hover((h) => h.bg(withAlpha(roleCol, "12")))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         deck.openRoleDispatchModal(roleId, deck.targetId);
@@ -529,22 +522,46 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
         }),
       )
       // Subtle pulsing top live bar inside chamfered top armor cap
-      .when(hasLive && mp.ambient, (el) =>
+      .when(hasLive && mp.ambient, (el) => {
+        const scanW = 34;
+        return el
+          .child(
+            div()
+              .id(`deck-role-rail-${roleId}`)
+              .absolute()
+              .top(0)
+              .left("11%")
+              .right(1)
+              .h(2)
+              .bg(activeCol)
+              .loop("opacity", {
+                from: 0.4,
+                to: 1.0,
+                period: isBlocked ? 700 : 1200,
+                easing: "ease-in-out",
+              }),
+          )
+          .child(
+            div()
+              .absolute()
+              .top(0)
+              .left(-scanW)
+              .w(scanW)
+              .h(1.5)
+              .bg(withAlpha(roleCol, "dd"))
+              .loop("left", { from: -scanW, to: 112, period: 1150, easing: "linear" }),
+          );
+      })
+      // Top-right warm-up reticle dot when live or settled
+      .when(hasLive || stats.settled > 0, (el) =>
         el.child(
           div()
-            .id(`deck-role-rail-${roleId}`)
             .absolute()
-            .top(0)
-            .left("11%")
-            .right(1)
-            .h(2)
-            .bg(activeCol)
-            .loop("opacity", {
-              from: 0.4,
-              to: 1.0,
-              period: isBlocked ? 700 : 1200,
-              easing: "ease-in-out",
-            }),
+            .top(6.5)
+            .right(18)
+            .size(2.5)
+            .rounded_full()
+            .bg(hasLive ? roleCol : withAlpha(roleCol, "66")),
         ),
       )
       // Top-right crisp mechanical corner launch glyph `+┐`
@@ -1003,7 +1020,7 @@ function renderPodGridRows({
 }
 
 /**
- * Row 2: Tactile 14px Unit Magazine Block (`▮▮▮▯▮▮▮▮✕▮`) wrapped in HoverCard Optical Lens.
+ * Row 2: Tactile 14px Unit Magazine Block (`▮▮▮▯▮▮▮▮✕▮`) linked to HUD Reticle Readout Bar.
  */
 function renderMagazineBlock({
   deck,
@@ -1011,7 +1028,6 @@ function renderMagazineBlock({
   maxDurMs,
   allWorkers,
   mainTouched,
-  now,
   t,
   pal,
 }) {
@@ -1021,17 +1037,26 @@ function renderMagazineBlock({
   const isSkipped = w.status === "skipped";
   const isOk = (w.status === "completed" || w.status === "done") && !isBlockedReport;
   const isFailed = !isOk && !isSkipped && !isBlockedReport;
+  const isReticleLocked = deck?._harnessReticleKey === key;
 
   const durMs = typeof w.durationMs === "number" && w.durationMs > 0 ? w.durationMs : 0;
   const durRatio = maxDurMs > 0 ? Math.max(0.18, Math.min(1, durMs / maxDurMs)) : 0.45;
 
-  const bodyBg = isBlockedReport
-    ? withAlpha(t.blocked, "38")
-    : isFailed
-      ? withAlpha(t.ansi1, "44")
-      : isSkipped
-        ? "#07090d"
-        : "#111c1a";
+  const bodyBg = isReticleLocked
+    ? isBlockedReport
+      ? withAlpha(t.blocked, "5c")
+      : isFailed
+        ? withAlpha(t.ansi1, "6a")
+        : isSkipped
+          ? "#131720"
+          : "#1c2d29"
+    : isBlockedReport
+      ? withAlpha(t.blocked, "38")
+      : isFailed
+        ? withAlpha(t.ansi1, "44")
+        : isSkipped
+          ? "#07090d"
+          : "#111c1a";
   const hoverBorder = isBlockedReport
     ? t.blocked
     : isFailed
@@ -1039,26 +1064,19 @@ function renderMagazineBlock({
       : isSkipped
         ? pal.steel
         : t.ansi2;
-  const borderCol = isBlockedReport
-    ? withAlpha(t.blocked, "88")
-    : isFailed
-      ? withAlpha(t.ansi1, "99")
-      : isSkipped
-        ? "#ffffff22"
-        : "#ffffff18";
+  const borderCol = isReticleLocked
+    ? isBlockedReport || isFailed
+      ? hoverBorder
+      : "#f4f2ecaa"
+    : isBlockedReport
+      ? withAlpha(t.blocked, "88")
+      : isFailed
+        ? withAlpha(t.ansi1, "99")
+        : isSkipped
+          ? "#ffffff22"
+          : "#ffffff18";
 
-  const buildLens = () =>
-    renderWorkerOpticalLens({
-      deck,
-      w,
-      allWorkers,
-      mainTouched,
-      now,
-      t,
-      pal,
-    });
-
-  const block = div()
+  return div()
     .id(`deck-settled-${key}`)
     .relative()
     .w(15)
@@ -1073,10 +1091,19 @@ function renderMagazineBlock({
     .items_center()
     .justify_center()
     .hover((h) => h.border_color(hoverBorder).bg(isFailed ? withAlpha(t.ansi1, "66") : isBlockedReport ? withAlpha(t.blocked, "55") : "#192925"))
+    .on_hover((over, cx) => {
+      if (over === true && deck._harnessReticleKey !== key) {
+        deck._harnessReticleKey = key;
+        cx.notify();
+      }
+    })
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click(() => deck.openWorkerDossier(w, allWorkers, mainTouched))
-    // Top 2px role-color rail
+    // Top 2px role-color rail (overridden by bright white reticle cap when locked)
     .child(div().absolute().top(0).left(0).right(0).h(2).bg(isSkipped ? withAlpha(roleCol, "55") : roleCol))
+    .when(isReticleLocked, (el) =>
+      el.child(div().absolute().top(0).left(0).right(0).h(2).bg("#f4f2ec")),
+    )
     // Subtle 1px specular sheen & bottom shadow edge
     .when(!isSkipped, (el) =>
       el
@@ -1128,13 +1155,98 @@ function renderMagazineBlock({
           .bg("#4f5662"),
       ),
     );
+}
 
-  return wrapLazyHarnessLens(deck, {
-    id: `deck-mag-lens-${key}`,
-    anchor: "top_left",
-    trigger: block,
-    buildContent: buildLens,
-  });
+/**
+ * Compact 20px HUD Optical Reticle Readout Bar directly below the Unit Magazine strip.
+ */
+function renderMagazineReticleBar({ deck, settledWorkers, t, pal }) {
+  const reticleKey = deck._harnessReticleKey;
+  const target = reticleKey
+    ? settledWorkers.find((w) => workerPodKey(w) === reticleKey) || null
+    : null;
+
+  if (!target) {
+    return h_flex()
+      .relative()
+      .w_full()
+      .h(20)
+      .pl(8)
+      .pr(6)
+      .items_center()
+      .bg("#07090d")
+      .border_1()
+      .border_color("#ffffff16")
+      .overflow_hidden()
+      .child(div().absolute().top(0).bottom(0).left(0).w(2).bg(withAlpha(pal.steel, "88")))
+      .child(
+        div()
+          .w_full()
+          .min_w(0)
+          .font_family(monoFont())
+          .text_size(8)
+          .text_color("#94a3b8")
+          .truncate()
+          .child(`⊹ MAGAZINE READY // ${settledWorkers.length} SETTLED · CLICK CELL FOR DOSSIER`),
+      );
+  }
+
+  const isBlockedReport = target.reportStatus === "blocked";
+  const isSkipped = target.status === "skipped";
+  const isOk = (target.status === "completed" || target.status === "done") && !isBlockedReport;
+  const statusCol = isBlockedReport
+    ? t.blocked
+    : isOk
+      ? t.ansi2
+      : isSkipped
+        ? pal.steel
+        : t.ansi1;
+  const statusLabel = isBlockedReport
+    ? "BLK RPT"
+    : isOk
+      ? "DONE"
+      : isSkipped
+        ? "SKIPPED"
+        : String(target.status || "FAILED").toUpperCase();
+  const roleShort = resolveRoleShortCode(target.role);
+  const titleText = clampText(
+    String(target.title || target.taskPreview || target.name || rawWorkerCallsign(target) || "WORKER")
+      .replace(/\s+/g, " ")
+      .trim(),
+    44,
+  );
+  const durMs = typeof target.durationMs === "number" && target.durationMs > 0 ? target.durationMs : 0;
+  const durLabel =
+    target.status === "timeout"
+      ? "T/O"
+      : target.status === "aborted"
+        ? "ABT"
+        : isSkipped
+          ? "SKIP"
+          : formatDuration(durMs);
+
+  return h_flex()
+    .relative()
+    .w_full()
+    .h(20)
+    .pl(8)
+    .pr(6)
+    .items_center()
+    .bg("#07090d")
+    .border_1()
+    .border_color(withAlpha(statusCol, "44"))
+    .overflow_hidden()
+    .child(div().absolute().top(0).bottom(0).left(0).w(2).bg(statusCol))
+    .child(
+      div()
+        .w_full()
+        .min_w(0)
+        .font_family(monoFont())
+        .text_size(8)
+        .text_color("#f4f2ec")
+        .truncate()
+        .child(`⊹ ${roleShort} ${titleText} · ${statusLabel} · ${durLabel} · [CLICK DOSSIER]`),
+    );
 }
 
 function renderBatchMetaStrip(deck, workers, t, pal) {
@@ -1370,7 +1482,7 @@ function renderInChamberSequencer(deck, workers, now, t, pal, mp) {
                   .bg(headerAccent),
               ),
             )
-            .when(mp.ambient && Boolean(deck.seqTrackWidth) && deck.seqTrackWidth > 44, (el) => {
+            .when(hasLive && mp.ambient && Boolean(deck.seqTrackWidth) && deck.seqTrackWidth > 44, (el) => {
               const beamPeak = withAlpha(hasLive ? headerAccent : t.accent, hasLive ? "20" : "10");
               const halfBeam = Math.max(8, Math.round(beamW / 2));
               return el.child(
@@ -1839,10 +1951,11 @@ export function renderHarnessOpticalBay({
 
   const hasActionKeys = Boolean(abortSwarmKey || seqToggleKey || purgeKey);
   const compactBayHeader = chamberWidth < 250 || (hasActionKeys && chamberWidth < 270);
-  const bay2Active = wingLive || wingBlocked;
+  const hasActiveOrBlocked = liveWorkers.length > 0 || blockedWorkers.length > 0;
+  const bay2Active = wingLive || wingBlocked || hasActiveOrBlocked;
   const bay2ActiveCol = wingBlocked ? t.blocked : wingLive ? t.working : t.accent;
   const bay2Pulse =
-    bay2Active && mp.ambient
+    hasActiveOrBlocked && mp.ambient
       ? {
           from: 0.3,
           to: 1.0,
@@ -2006,31 +2119,43 @@ export function renderHarnessOpticalBay({
         const seq = renderInChamberSequencer(deck, workers, now, t, pal, mp);
         return seq ? el.child(seq) : el;
       })
-      // Row 2: Dedicated tactile Unit Magazine Strip (controls moved cleanly into Bay 02 header)
+      // Row 2: Dedicated tactile Unit Magazine Strip + HUD Reticle Readout Bar
       .when(hasRow2, (el) =>
         el.child(
-          h_flex()
+          v_flex()
             .w_full()
-            .min_h(18)
             .pt(6)
+            .gap(4)
             .border_t(1)
             .border_color("#ffffff0e")
-            .items_center()
-            .gap(4)
-            .flex_wrap()
-            .children(
-              settledWorkers.map((w) =>
-                renderMagazineBlock({
-                  deck,
-                  w,
-                  maxDurMs: maxSettledDurMs,
-                  allWorkers: workers,
-                  mainTouched: tel?.touched ?? null,
-                  now,
-                  t,
-                  pal,
-                }),
-              ),
+            .child(
+              h_flex()
+                .w_full()
+                .min_h(18)
+                .items_center()
+                .gap(4)
+                .flex_wrap()
+                .children(
+                  settledWorkers.map((w) =>
+                    renderMagazineBlock({
+                      deck,
+                      w,
+                      maxDurMs: maxSettledDurMs,
+                      allWorkers: workers,
+                      mainTouched: tel?.touched ?? null,
+                      t,
+                      pal,
+                    }),
+                  ),
+                ),
+            )
+            .child(
+              renderMagazineReticleBar({
+                deck,
+                settledWorkers,
+                t,
+                pal,
+              }),
             ),
         ),
       )

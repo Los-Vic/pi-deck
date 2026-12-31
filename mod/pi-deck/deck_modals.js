@@ -153,6 +153,73 @@ function hasSelectedContextFile(selected, relPath) {
   return false;
 }
 
+function resolveWorkerModalTopColor(status, t) {
+  const s = String(status ?? "").toLowerCase();
+  if (s === "blocked") return t.working || "#d99b52";
+  if (s === "error" || s === "failed" || s === "timeout") return t.ansi1 || "#e05252";
+  if (s === "done" || s === "completed") return t.ansi2 || "#7fa882";
+  if (s === "working" || s === "running") return t.ansi6 || t.accent || "#e35d3c";
+  return t.accent || "#e35d3c";
+}
+
+function modalTopRailNodes(accentCol) {
+  return [
+    div()
+      .absolute()
+      .top(0)
+      .left(0)
+      .right(0)
+      .h(1.5)
+      .bg(withAlpha(accentCol, "88")),
+    div()
+      .absolute()
+      .top(0)
+      .left("28%")
+      .right("28%")
+      .h(1.5)
+      .bg(accentCol),
+    div()
+      .absolute()
+      .top(8)
+      .left(0)
+      .w(2)
+      .h(12)
+      .bg(accentCol),
+  ];
+}
+
+function renderSplitDollar(text, size, color) {
+  const raw = String(text ?? "");
+  const m = raw.match(/^(\$?\d+)(\.\d+)$/);
+  if (!m) {
+    return div()
+      .font_family(monoFont())
+      .text_size(size)
+      .font_bold()
+      .text_color(color)
+      .truncate()
+      .child(raw);
+  }
+  return h_flex()
+    .items_baseline()
+    .gap(0.5)
+    .font_family(monoFont())
+    .child(
+      div()
+        .text_size(size)
+        .font_bold()
+        .text_color(color)
+        .child(m[1]),
+    )
+    .child(
+      div()
+        .text_size(Math.max(8, size - 2))
+        .font_bold()
+        .text_color(withAlpha(color, "88"))
+        .child(m[2]),
+    );
+}
+
 export function renderWorkerModalView(deck, t) {
   const w = deck.worker ?? {};
   const rv = roleVisual(w.role);
@@ -353,10 +420,12 @@ export function renderWorkerModalView(deck, t) {
   return v_flex()
     .id("deck-worker-modal")
     .track_focus(deck.modalFocus)
+    .relative()
     .size_full()
     .min_h(0)
     .bg(t.background)
     .text_color(t.foreground)
+    .overflow_hidden()
     .on_key_down((e, cx) => {
       if (e.key === "escape") {
         cx.stop_propagation();
@@ -1908,7 +1977,8 @@ export function renderWorkerModalView(deck, t) {
               ),
           );
         }),
-    );
+    )
+    .children(modalTopRailNodes(resolveWorkerModalTopColor(w.status, t)));
 }
 
 export function renderDiffModalView(deck, t) {
@@ -1944,10 +2014,12 @@ export function renderDiffModalView(deck, t) {
   return v_flex()
     .id("deck-diff-modal")
     .track_focus(deck.modalFocus)
+    .relative()
     .size_full()
     .min_h(0)
     .bg(t.background)
     .text_color(t.foreground)
+    .overflow_hidden()
     .on_key_down((e, cx) => {
       if (e.key === "escape") {
         cx.stop_propagation();
@@ -2058,7 +2130,8 @@ export function renderDiffModalView(deck, t) {
               .child(deck.diffLoading ? "Loading diff…" : "No diff content available."),
           ),
         ),
-    );
+    )
+    .children(modalTopRailNodes(t.accent || "#e35d3c"));
 }
 
 export function renderTitleModalView(deck, t) {
@@ -2677,14 +2750,16 @@ export function renderLedgerModalView(deck, t) {
           .child(label),
       )
       .child(
-        div()
-          .relative()
-          .font_family(monoFont())
-          .text_size(16)
-          .font_bold()
-          .text_color(col)
-          .truncate()
-          .child(value),
+        typeof value === "string"
+          ? div()
+              .relative()
+              .font_family(monoFont())
+              .text_size(16)
+              .font_bold()
+              .text_color(col)
+              .truncate()
+              .child(value)
+          : div().relative().min_w(0).child(value),
       )
       .child(
         div()
@@ -2905,7 +2980,7 @@ export function renderLedgerModalView(deck, t) {
         .child(
           kpiCard(
             "TOTAL BURN",
-            formatCost(summary.totalCost) || "$0.00",
+            renderSplitDollar(formatCost(summary.totalCost) || "$0.00", 16, t.foreground || "#eef0f4"),
             `Main ${formatCost(summary.mainCost) || "$0.00"} · Sub ${formatCost(summary.subCost) || "$0.00"}`,
             t.accent,
           ),
@@ -3077,5 +3152,6 @@ export function renderLedgerModalView(deck, t) {
             )
             .child(Scrollbar.vertical("ledger-recent-scroll").absolute().inset_0()),
         ),
-    );
+    )
+    .children(modalTopRailNodes(t.working || "#d99b52"));
 }

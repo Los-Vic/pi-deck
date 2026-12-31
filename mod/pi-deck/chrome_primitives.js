@@ -139,6 +139,35 @@ export function withAlpha(color, alphaHex) {
   return s;
 }
 
+function scaleAlphaHex(color, factor = 0.85) {
+  if (typeof color !== "string") return color;
+  const s = color.trim();
+  if (s.startsWith("#") && s.length === 9) {
+    const a = parseInt(s.slice(7, 9), 16);
+    if (!Number.isFinite(a)) return s;
+    const next = Math.max(0, Math.min(255, Math.round(a * factor)));
+    return `${s.slice(0, 7)}${next.toString(16).padStart(2, "0")}`;
+  }
+  if (s.startsWith("#") && s.length === 7) {
+    const next = Math.max(0, Math.min(255, Math.round(255 * factor)));
+    return `${s}${next.toString(16).padStart(2, "0")}`;
+  }
+  return s;
+}
+
+function resolveRailLoop(leftRailPulse, isActive) {
+  if (!isActive || !leftRailPulse) return null;
+  if (typeof leftRailPulse === "object") {
+    return {
+      from: leftRailPulse.from ?? 0.45,
+      to: leftRailPulse.to ?? 1.0,
+      period: leftRailPulse.period ?? 1300,
+      easing: leftRailPulse.easing ?? "ease-in-out",
+    };
+  }
+  return { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" };
+}
+
 export function textureTint(color, alphaHex = "08") {
   return withAlpha(color, alphaHex);
 }
@@ -364,7 +393,10 @@ export function renderChamferFrame({
   topWashCol = null,
   topWashStop = 0.28,
   quiet = false,
+  active = true,
+  engaged,
 }) {
+  const isActive = typeof engaged === "boolean" ? engaged : active !== false;
   if (!globalThis.window?.paint_path) {
     return div()
       .absolute()
@@ -484,17 +516,7 @@ export function renderChamferFrame({
       el.child(globalThis.window.paint_path(cornerTopLeft, accentCol).absolute().inset_0()),
     )
     .when(Boolean(leftEmitterRail), (el) => {
-      const railLoop =
-        leftRailPulse && typeof leftRailPulse === "object"
-          ? {
-              from: leftRailPulse.from ?? 0.45,
-              to: leftRailPulse.to ?? 1.0,
-              period: leftRailPulse.period ?? 1300,
-              easing: leftRailPulse.easing ?? "ease-in-out",
-            }
-          : leftRailPulse
-            ? { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }
-            : null;
+      const railLoop = resolveRailLoop(leftRailPulse, isActive && !quiet);
       return el.child(
         globalThis.window
           .paint_path(leftEmitterRail, leftRailCol)
@@ -544,7 +566,10 @@ export function renderCarbonCockpitFrame({
   slashCol = null,
   topWashCol = null,
   topWashStop = 0.28,
+  active = true,
+  engaged,
 }) {
+  const isActive = typeof engaged === "boolean" ? engaged : active !== false;
   if (!globalThis.window?.paint_path) {
     return div()
       .absolute()
@@ -781,17 +806,7 @@ export function renderCarbonCockpitFrame({
       el.child(globalThis.window.paint_path(bevelTopRight, accentCol).absolute().inset_0()),
     )
     .when(Boolean(leftEmitterRail), (el) => {
-      const railLoop =
-        leftRailPulse && typeof leftRailPulse === "object"
-          ? {
-              from: leftRailPulse.from ?? 0.45,
-              to: leftRailPulse.to ?? 1.0,
-              period: leftRailPulse.period ?? 1300,
-              easing: leftRailPulse.easing ?? "ease-in-out",
-            }
-          : leftRailPulse
-            ? { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }
-            : null;
+      const railLoop = resolveRailLoop(leftRailPulse, isActive);
       return el.child(
         globalThis.window
           .paint_path(leftEmitterRail, leftRailCol)
@@ -821,8 +836,25 @@ export function renderBayArmorFrame({
   accentCol = null,
   leftRailCol = null,
   leftRailPulse = false,
-  active = false,
+  active = true,
+  engaged,
+  alertMode = null,
+  t = null,
 } = {}) {
+  const isAlertIntercept = alertMode === "intercept";
+  const isAlertOverdrive = alertMode === "overdrive";
+  const isAlert = isAlertIntercept || isAlertOverdrive;
+  const alertAccentCol = isAlertOverdrive
+    ? t?.ansi1 || "#e05252"
+    : isAlertIntercept
+      ? t?.working || "#d99b52"
+      : null;
+  const alertBorderCol = isAlertOverdrive
+    ? withAlpha(alertAccentCol, "96")
+    : isAlertIntercept
+      ? withAlpha(alertAccentCol, "8c")
+      : null;
+  const isActive = isAlert ? true : typeof engaged === "boolean" ? engaged : active !== false;
   const mode = variant === "neural" || variant === "workspace" ? variant : "harness";
 
   const defaults =
@@ -836,7 +868,11 @@ export function renderBayArmorFrame({
   const resolvedCutY = Number.isFinite(cutY) ? cutY : defaults.cutY;
   const resolvedFillFrom = fillFrom || defaults.fillFrom;
   const resolvedFillTo = fillTo === undefined ? defaults.fillTo : fillTo;
-  const resolvedBorderCol = borderCol || "#ffffff1c";
+  const baseBorderCol = borderCol || "#ffffff1c";
+  const resolvedBorderCol = alertBorderCol || (isActive ? baseBorderCol : scaleAlphaHex(baseBorderCol, 0.85));
+  const resolvedAccentCol = alertAccentCol || accentCol;
+  const resolvedLeftRailCol = alertAccentCol || leftRailCol;
+  const dimTex = (hex) => (isActive ? hex : scaleAlphaHex(hex, 0.85));
 
   if (!globalThis.window?.paint_path) {
     return div()
@@ -868,20 +904,20 @@ export function renderBayArmorFrame({
   const textureBgs = [];
   if (polyFill) {
     if (mode === "harness") {
-      if (Background?.checkerboard) textureBgs.push(getCachedCheckerboard("#00000046", 4));
+      if (Background?.checkerboard) textureBgs.push(getCachedCheckerboard(dimTex("#00000046"), 4));
       if (Background?.pattern_slash) {
-        textureBgs.push(getCachedPatternSlash("#ffffff0a", 1.2, 8));
-        textureBgs.push(getCachedPatternSlash("#0000002e", 1.0, 4));
+        textureBgs.push(getCachedPatternSlash(dimTex("#ffffff0a"), 1.2, 8));
+        textureBgs.push(getCachedPatternSlash(dimTex("#0000002e"), 1.0, 4));
       }
     } else if (mode === "neural") {
-      if (Background?.checkerboard) textureBgs.push(getCachedCheckerboard("#ffffff07", 2));
-      if (Background?.pattern_slash) textureBgs.push(getCachedPatternSlash("#0000002c", 1.0, 5));
+      if (Background?.checkerboard) textureBgs.push(getCachedCheckerboard(dimTex("#ffffff07"), 2));
+      if (Background?.pattern_slash) textureBgs.push(getCachedPatternSlash(dimTex("#0000002c"), 1.0, 5));
     } else {
       if (Background?.pattern_slash) {
-        textureBgs.push(getCachedPatternSlash("#ffffff09", 2.0, 11));
-        textureBgs.push(getCachedPatternSlash("#00000036", 1.4, 11));
+        textureBgs.push(getCachedPatternSlash(dimTex("#ffffff09"), 2.0, 11));
+        textureBgs.push(getCachedPatternSlash(dimTex("#00000036"), 1.4, 11));
       }
-      if (Background?.checkerboard) textureBgs.push(getCachedCheckerboard("#00000028", 5));
+      if (Background?.checkerboard) textureBgs.push(getCachedCheckerboard(dimTex("#00000028"), 5));
     }
   }
 
@@ -897,13 +933,13 @@ export function renderBayArmorFrame({
       pctPt(77.0, 26.0),
       pctPt(64.0, 12.0),
     ]);
-    const wedgeBg = accentCol ? withAlpha(accentCol, active ? "1c" : "0c") : "#ffffff0a";
+    const wedgeBg = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "1c" : "0c") : dimTex("#ffffff0a");
     const wedgeEdge = buildStrokePath(
       [pctPt(64.0, yTop), pctPt(64.0, 12.0), pctPt(77.0, 26.0), pctPt(xRight, 26.0)],
       1.4,
       false,
     );
-    const wedgeEdgeCol = accentCol ? withAlpha(accentCol, active ? "68" : "34") : "#ffffff1c";
+    const wedgeEdgeCol = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "68" : "34") : dimTex("#ffffff1c");
     const wedgeCompanion = buildStrokePath(
       [pctPt(62.8, yTop), pctPt(62.8, 12.8), pctPt(76.2, 27.6), pctPt(xRight, 27.6)],
       0.85,
@@ -917,17 +953,17 @@ export function renderBayArmorFrame({
       verts[4],
       verts[5],
     ]);
-    const counterBg = accentCol ? withAlpha(accentCol, active ? "18" : "09") : "#ffffff08";
+    const counterBg = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "18" : "09") : dimTex("#ffffff08");
     const counterEdge = buildStrokePath(
       [pctPt(xLeft, 76.0), pctPt(19.0, 76.0), pctPt(28.0, yBottom)],
       1.1,
       false,
     );
-    const counterEdgeCol = accentCol ? withAlpha(accentCol, active ? "5c" : "2a") : "#ffffff18";
+    const counterEdgeCol = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "5c" : "2a") : dimTex("#ffffff18");
 
     if (wedge) liveryLayers.push([wedge, wedgeBg]);
     if (wedgeEdge) liveryLayers.push([wedgeEdge, wedgeEdgeCol]);
-    if (wedgeCompanion) liveryLayers.push([wedgeCompanion, "#ffffff0b"]);
+    if (wedgeCompanion) liveryLayers.push([wedgeCompanion, dimTex("#ffffff0b")]);
     if (counter) liveryLayers.push([counter, counterBg]);
     if (counterEdge) liveryLayers.push([counterEdge, counterEdgeCol]);
   } else if (mode === "neural") {
@@ -941,14 +977,14 @@ export function renderBayArmorFrame({
       pctPt(64.0, 72.0),
       pctPt(74.0, 52.0),
     ]);
-    const collarBg = accentCol ? withAlpha(accentCol, active ? "1a" : "0a") : "#7d9c910c";
+    const collarBg = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "1a" : "0a") : dimTex("#7d9c910c");
     // Dual stepped optical telemetry traces
     const trace1 = buildStrokePath(
       [pctPt(58.0, 22.0), pctPt(72.0, 22.0), pctPt(78.0, 38.0), pctPt(xRight - 1.0, 38.0)],
       1.3,
       false,
     );
-    const trace1Col = accentCol ? withAlpha(accentCol, active ? "60" : "2c") : "#7d9c9132";
+    const trace1Col = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "60" : "2c") : dimTex("#7d9c9132");
     const trace2 = buildStrokePath(
       [pctPt(60.0, 27.5), pctPt(70.5, 27.5), pctPt(76.5, 43.5), pctPt(xRight - 1.0, 43.5)],
       0.8,
@@ -961,11 +997,11 @@ export function renderBayArmorFrame({
       pctPt(3.2, 66.0),
       pctPt(xLeft, 72.0),
     ]);
-    const indexBandBg = accentCol ? withAlpha(accentCol, active ? "1c" : "0a") : "#7d9c910c";
+    const indexBandBg = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "1c" : "0a") : dimTex("#7d9c910c");
 
     if (collar) liveryLayers.push([collar, collarBg]);
     if (trace1) liveryLayers.push([trace1, trace1Col]);
-    if (trace2) liveryLayers.push([trace2, "#ffffff14"]);
+    if (trace2) liveryLayers.push([trace2, dimTex("#ffffff14")]);
     if (indexBand) liveryLayers.push([indexBand, indexBandBg]);
   } else {
     // Lower-left to bottom-center angled cargo hull fascia
@@ -976,13 +1012,13 @@ export function renderBayArmorFrame({
       verts[4],
       verts[5],
     ]);
-    const fasciaBg = accentCol ? withAlpha(accentCol, active ? "1a" : "0a") : "#d8d2c60c";
+    const fasciaBg = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "1a" : "0a") : dimTex("#d8d2c60c");
     const fasciaEdge = buildStrokePath(
       [pctPt(xLeft, 74.0), pctPt(24.0, 74.0), pctPt(52.0, yBottom)],
       1.4,
       false,
     );
-    const fasciaEdgeCol = accentCol ? withAlpha(accentCol, active ? "5e" : "2a") : "#d8d2c624";
+    const fasciaEdgeCol = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "5e" : "2a") : dimTex("#d8d2c624");
     const fasciaCompanion = buildStrokePath(
       [pctPt(xLeft, 76.2), pctPt(23.0, 76.2), pctPt(49.2, yBottom)],
       0.8,
@@ -997,17 +1033,17 @@ export function renderBayArmorFrame({
       pctPt(82.5, 14.0),
       pctPt(76.0, 4.5),
     ]);
-    const tabBg = accentCol ? withAlpha(accentCol, active ? "16" : "09") : "#d8d2c609";
+    const tabBg = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "16" : "09") : dimTex("#d8d2c609");
     const tabEdge = buildStrokePath(
       [pctPt(76.0, yTop), pctPt(76.0, 4.5), pctPt(82.5, 14.0), pctPt(xRight, 14.0)],
       1.1,
       false,
     );
-    const tabEdgeCol = accentCol ? withAlpha(accentCol, active ? "52" : "24") : "#d8d2c61e";
+    const tabEdgeCol = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "52" : "24") : dimTex("#d8d2c61e");
 
     if (fascia) liveryLayers.push([fascia, fasciaBg]);
     if (fasciaEdge) liveryLayers.push([fasciaEdge, fasciaEdgeCol]);
-    if (fasciaCompanion) liveryLayers.push([fasciaCompanion, "#ffffff0c"]);
+    if (fasciaCompanion) liveryLayers.push([fasciaCompanion, dimTex("#ffffff0c")]);
     if (tab) liveryLayers.push([tab, tabBg]);
     if (tabEdge) liveryLayers.push([tabEdge, tabEdgeCol]);
   }
@@ -1016,10 +1052,10 @@ export function renderBayArmorFrame({
   const polyStroke = buildStrokePath(verts, defaults.strokeW, true);
   const topCatchBevel = buildStrokePath([verts[0], verts[1]], 1.0, false);
   const topCatchBevelBg = Background?.linear_gradient
-    ? getCachedLinearGradient(90, "#ffffff20", "#ffffff05", "oklab")
-    : "#ffffff20";
-  const bevelTopRight = accentCol ? buildStrokePath([verts[1], verts[2]], 1.6, false) : null;
-  const bevelTopRightCol = accentCol ? withAlpha(accentCol, active ? "d8" : "58") : null;
+    ? getCachedLinearGradient(90, dimTex("#ffffff20"), dimTex("#ffffff05"), "oklab")
+    : dimTex("#ffffff20");
+  const bevelTopRight = resolvedAccentCol ? buildStrokePath([verts[1], verts[2]], 1.6, false) : null;
+  const bevelTopRightCol = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "d8" : "58") : null;
 
   const darkGroovePolylines = [
     [
@@ -1043,7 +1079,7 @@ export function renderBayArmorFrame({
     const chamferYScale = Math.max(0.4, Math.min(2.4, resolvedCutY / 2.6));
     const tickDx = 1.5;
     const tickDy = 0.85 * chamferYScale;
-    const companionTick = accentCol
+    const companionTick = resolvedAccentCol
       ? buildStrokePath(
           [
             pctPt(Math.max(ix, chamferX1 - tickDx + resolvedCutX * 0.08), chamferY1 + tickDy + resolvedCutY * 0.08),
@@ -1053,7 +1089,7 @@ export function renderBayArmorFrame({
           false,
         )
       : null;
-    if (companionTick) accentSeamLayers.push([companionTick, withAlpha(accentCol, active ? "99" : "44")]);
+    if (companionTick) accentSeamLayers.push([companionTick, withAlpha(resolvedAccentCol, isActive ? "99" : "44")]);
     // Horizontal recessed bus seam groove near y=34% (right side x=66%..97%)
     darkGroovePolylines.push([pctPt(66.0, 34.0), pctPt(97.0, 34.0)]);
     highlightPolylines.push([pctPt(66.0, 35.2), pctPt(97.0, 35.2)]);
@@ -1066,7 +1102,7 @@ export function renderBayArmorFrame({
   const darkGrooves = buildBatchedStrokePath(darkGroovePolylines, 1.05, false);
   const highlightStrokes = buildBatchedStrokePath(highlightPolylines, 0.7, false);
 
-  const leftEmitterRail = leftRailCol
+  const leftEmitterRail = resolvedLeftRailCol
     ? buildStrokePath([verts[4], verts[5], verts[0]], 1.6, false)
     : null;
   const fastenerCol = withAlpha(resolvedBorderCol, "66");
@@ -1110,7 +1146,7 @@ export function renderBayArmorFrame({
       el.child(globalThis.window.paint_path(topCatchBevel, topCatchBevelBg).absolute().inset_0()),
     )
     .when(Boolean(highlightStrokes), (el) =>
-      el.child(globalThis.window.paint_path(highlightStrokes, "#ffffff12").absolute().inset_0()),
+      el.child(globalThis.window.paint_path(highlightStrokes, dimTex("#ffffff12")).absolute().inset_0()),
     );
 
   for (const [path, paint] of accentSeamLayers) {
@@ -1122,20 +1158,10 @@ export function renderBayArmorFrame({
       el.child(globalThis.window.paint_path(bevelTopRight, bevelTopRightCol).absolute().inset_0()),
     )
     .when(Boolean(leftEmitterRail), (el) => {
-      const railLoop =
-        leftRailPulse && typeof leftRailPulse === "object"
-          ? {
-              from: leftRailPulse.from ?? 0.45,
-              to: leftRailPulse.to ?? 1.0,
-              period: leftRailPulse.period ?? 1300,
-              easing: leftRailPulse.easing ?? "ease-in-out",
-            }
-          : leftRailPulse
-            ? { from: 0.45, to: 1.0, period: 1300, easing: "ease-in-out" }
-            : null;
+      const railLoop = resolveRailLoop(leftRailPulse, isActive);
       return el.child(
         globalThis.window
-          .paint_path(leftEmitterRail, leftRailCol)
+          .paint_path(leftEmitterRail, resolvedLeftRailCol)
           .absolute()
           .inset_0()
           .when(Boolean(railLoop), (r) => r.loop("opacity", railLoop)),

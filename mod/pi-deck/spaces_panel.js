@@ -37,12 +37,13 @@ import {
   renderKeycap,
   renderOpticalLensShell,
   renderLensActionButton,
-  wrapHoverLens,
+  wrapLazyHoverLens,
 } from "./lens_primitives.js";
 import { renderSectorCartridgeShell } from "./mecha_shapes.js";
 import { motionPolicy, standbyBreathSpec } from "./deck_model.js";
 
 const canPaint = typeof PathBuilder?.stroke === "function";
+const _spacesHeaderHoverState = { activeId: null };
 
 const RAIL_CELL = 32;
 const FALLBACK = 60000;
@@ -233,6 +234,7 @@ export class DeckSpaceList {
     this.lensHoveredId = null;
     this.lastLensId = null;
     this.hoveredNewSlot = null;
+    this._activeSpaceLensId = null;
     this.activeAt = -1;
     this.machines = [];
     this.machinesLoaded = false;
@@ -684,6 +686,8 @@ export class DeckSpaceList {
     const eyebrow = `${hostTag} // ${statusTag}`;
     const badge = tabCount > 0 ? `${tabCount}T` : w.active ? "ON" : null;
     const showDetails =
+      this._activeSpaceLensId === `deck-space-lens-${w.id}` ||
+      this._activeSpaceLensId === `deck-space-rail-lens-${w.id}` ||
       this.hoveredId === w.id ||
       this.lensHoveredId === w.id ||
       this.lastLensId === w.id;
@@ -1022,6 +1026,7 @@ export class DeckSpaceList {
     const isDragTarget =
       this.pressed !== null && this.over === w.id && this.pressed !== w.id;
     const isHovered = this.hoveredId === w.id;
+    const slotLabel = `S${String(slotNum).padStart(2, "0")}`;
 
     const cartridge = h_flex()
       .id(`deck-space-${w.id}`)
@@ -1052,14 +1057,6 @@ export class DeckSpaceList {
         })(),
       )
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.45))
-      .on_hover((over, cx) => {
-        const next = over ? w.id : this.hoveredId === w.id ? null : this.hoveredId;
-        if (over) this.lastLensId = w.id;
-        if (next !== this.hoveredId) {
-          this.hoveredId = next;
-          cx.notify();
-        }
-      })
       .on_mouse_down("left", () => {
         this.pressed = w.id;
         this.over = w.id;
@@ -1104,6 +1101,18 @@ export class DeckSpaceList {
             .when(fromIndex > i, (line) => line.left(0))
             .when(fromIndex < i, (line) => line.right(0)),
         ),
+      )
+      // Subtle sector index micro-badge inside top-left chamfer shoulder
+      .child(
+        div()
+          .absolute()
+          .top(2)
+          .left(7)
+          .font_family(monoFont())
+          .text_size(6.5)
+          .line_height(1)
+          .text_color(on ? withAlpha(fill, "b0") : "#ffffff2c")
+          .child(slotLabel),
       )
       // Minimal content inside cartridge: optional branch icon for linked worktree + concise space name
       .when(Boolean(tree), (el) =>
@@ -1162,30 +1171,53 @@ export class DeckSpaceList {
               b.child(div().w(6).h(2).bg(t.ansi3 || "#d6a363")),
             ),
         ),
+      )
+      // Active space bottom bus-bar center hotspot highlight
+      .when(on, (el) =>
+        el.child(
+          div()
+            .absolute()
+            .bottom(0)
+            .left("30%")
+            .right("30%")
+            .h(1.5)
+            .bg(withAlpha(fill, "ee")),
+        ),
       );
 
     return div()
       .flex_1()
       .min_w(0)
       .child(
-        wrapHoverLens({
+        wrapLazyHoverLens({
+          owner: this,
+          stateKey: "_activeSpaceLensId",
           id: `deck-space-lens-${w.id}`,
           anchor: "top_left",
           openDelay: 150,
           closeDelay: 420,
           trigger: cartridge,
-          content: this.buildSpaceLens({
-            w,
-            g,
-            t,
-            pal,
-            fill,
-            activity,
-            sp,
-            ps,
-            tabCount,
-            rawPath,
-          }),
+          onHover: (over, cx) => {
+            const next = over ? w.id : this.hoveredId === w.id ? null : this.hoveredId;
+            if (over) this.lastLensId = w.id;
+            if (next !== this.hoveredId) {
+              this.hoveredId = next;
+              cx.notify();
+            }
+          },
+          buildContent: () =>
+            this.buildSpaceLens({
+              w,
+              g,
+              t,
+              pal,
+              fill,
+              activity,
+              sp,
+              ps,
+              tabCount,
+              rawPath,
+            }),
         }),
       );
   }
@@ -1219,14 +1251,6 @@ export class DeckSpaceList {
           .border_color("#ffffff40")
           .child(div().absolute().top(0).bottom(0).left(0).w(2).bg(fill)),
       )
-      .on_hover((over, cx) => {
-        const next = over ? w.id : this.hoveredId === w.id ? null : this.hoveredId;
-        if (over) this.lastLensId = w.id;
-        if (next !== this.hoveredId) {
-          this.hoveredId = next;
-          cx.notify();
-        }
-      })
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
         this.menu(w);
@@ -1267,24 +1291,30 @@ export class DeckSpaceList {
       });
 
     return railCell(
-      wrapHoverLens({
+      wrapLazyHoverLens({
+        owner: this,
+        stateKey: "_activeSpaceLensId",
         id: `deck-space-rail-lens-${w.id}`,
         anchor: "top_left",
         openDelay: 140,
         closeDelay: 420,
         trigger,
-        content: this.buildSpaceLens({
-          w,
-          g,
-          t,
-          pal,
-          fill,
-          activity,
-          sp,
-          ps,
-          tabCount,
-          rawPath,
-        }),
+        onHover: (over) => {
+          if (over) this.lastLensId = w.id;
+        },
+        buildContent: () =>
+          this.buildSpaceLens({
+            w,
+            g,
+            t,
+            pal,
+            fill,
+            activity,
+            sp,
+            ps,
+            tabCount,
+            rawPath,
+          }),
       }),
     );
   }
@@ -1319,17 +1349,6 @@ export class DeckSpaceList {
           canPaint,
         }),
       )
-      .on_hover((over, cx) => {
-        const next = over
-          ? slotKey
-          : this.hoveredNewSlot === slotKey
-            ? null
-            : this.hoveredNewSlot;
-        if (next !== this.hoveredNewSlot) {
-          this.hoveredNewSlot = next;
-          cx.notify();
-        }
-      })
       .on_mouse_down("left", stopProp)
       .on_click((_e, cx) => {
         cx?.stop_propagation?.();
@@ -1342,31 +1361,45 @@ export class DeckSpaceList {
           .text_color(isHovered ? pal.ink : t.muted),
       );
 
-    return wrapHoverLens({
+    return wrapLazyHoverLens({
+      owner: this,
+      stateKey: "_activeSpaceLensId",
       id: `deck-space-new-lens-${slotKey}`,
       anchor: "top_right",
       openDelay: 180,
       closeDelay: 180,
       trigger,
-      content: renderOpticalLensShell({
-        width: 220,
-        accentCol: t.accent,
-        eyebrow: machineName ? `${machineName.toUpperCase()} // SPACE` : "LOCAL // SPACE",
-        title: machineName ? `New space on ${machineName}` : "Create new space",
-        t,
-        pal,
-        footer: [
-          renderLensActionButton({
-            id: `deck-space-new-lens-btn-${slotKey}`,
-            label: "+ NEW SPACE",
-            primary: true,
-            accentCol: t.accent,
-            t,
-            pal,
-            onClick: create,
-          }),
-        ],
-      }),
+      onHover: (over, cx) => {
+        const next = over
+          ? slotKey
+          : this.hoveredNewSlot === slotKey
+            ? null
+            : this.hoveredNewSlot;
+        if (next !== this.hoveredNewSlot) {
+          this.hoveredNewSlot = next;
+          cx.notify();
+        }
+      },
+      buildContent: () =>
+        renderOpticalLensShell({
+          width: 220,
+          accentCol: t.accent,
+          eyebrow: machineName ? `${machineName.toUpperCase()} // SPACE` : "LOCAL // SPACE",
+          title: machineName ? `New space on ${machineName}` : "Create new space",
+          t,
+          pal,
+          footer: [
+            renderLensActionButton({
+              id: `deck-space-new-lens-btn-${slotKey}`,
+              label: "+ NEW SPACE",
+              primary: true,
+              accentCol: t.accent,
+              t,
+              pal,
+              onClick: create,
+            }),
+          ],
+        }),
     });
   }
 
@@ -1613,49 +1646,54 @@ export class DeckSpaceList {
         );
 
       const headEl = collapsed
-        ? wrapHoverLens({
+        ? wrapLazyHoverLens({
+            owner: this,
+            stateKey: "_activeSpaceLensId",
             id: `deck-machine-rail-lens-${m ?? "local"}`,
             anchor: "top_left",
             openDelay: 180,
             closeDelay: 180,
             trigger: head,
-            content: renderOpticalLensShell({
-              width: 240,
-              accentCol: connected ? t.ansi2 || "#7fa882" : t.blocked,
-              eyebrow: login ? "HOST // AUTH" : "HOST // MACHINE",
-              title: m ? m.toUpperCase() : "LOCAL HOST",
-              badge: connected ? "ON" : (machine?.state ?? "ASLEEP").toUpperCase(),
-              t,
-              pal,
-              body: login
-                ? [
-                    div()
-                      .font_family(monoFont())
-                      .text_size(9)
-                      .text_color(t.blocked)
-                      .child(login),
-                  ]
-                : [],
-              footer: login
-                ? [
-                    renderLensActionButton({
-                      id: `deck-machine-rail-settings-${m}`,
-                      label: "SETTINGS",
-                      primary: true,
-                      accentCol: t.accent,
-                      t,
-                      pal,
-                      onClick: () => run("app.settings", { section: "machines" }),
-                    }),
-                  ]
-                : [],
-            }),
+            buildContent: () =>
+              renderOpticalLensShell({
+                width: 240,
+                accentCol: connected ? t.ansi2 || "#7fa882" : t.blocked,
+                eyebrow: login ? "HOST // AUTH" : "HOST // MACHINE",
+                title: m ? m.toUpperCase() : "LOCAL HOST",
+                badge: connected ? "ON" : (machine?.state ?? "ASLEEP").toUpperCase(),
+                t,
+                pal,
+                body: login
+                  ? [
+                      div()
+                        .font_family(monoFont())
+                        .text_size(9)
+                        .text_color(t.blocked)
+                        .child(login),
+                    ]
+                  : [],
+                footer: login
+                  ? [
+                      renderLensActionButton({
+                        id: `deck-machine-rail-settings-${m}`,
+                        label: "SETTINGS",
+                        primary: true,
+                        accentCol: t.accent,
+                        t,
+                        pal,
+                        onClick: () => run("app.settings", { section: "machines" }),
+                      }),
+                    ]
+                  : [],
+              }),
           })
         : head;
 
       const empty = collapsed
         ? railCell(
-            wrapHoverLens({
+            wrapLazyHoverLens({
+              owner: this,
+              stateKey: "_activeSpaceLensId",
               id: `deck-machine-empty-lens-${m ?? "local"}`,
               anchor: "top_left",
               openDelay: 180,
@@ -1670,25 +1708,26 @@ export class DeckSpaceList {
               })
                 .w(24)
                 .justify_center(),
-              content: renderOpticalLensShell({
-                width: 210,
-                accentCol: t.accent,
-                eyebrow: "SPACE // NEW",
-                title: `New on ${m ?? "local"}`,
-                t,
-                pal,
-                footer: [
-                  renderLensActionButton({
-                    id: `deck-machine-empty-btn-${m ?? "local"}`,
-                    label: "+ NEW SPACE",
-                    primary: true,
-                    accentCol: t.accent,
-                    t,
-                    pal,
-                    onClick: () => run("space.new", { machine: m ?? "" }),
-                  }),
-                ],
-              }),
+              buildContent: () =>
+                renderOpticalLensShell({
+                  width: 210,
+                  accentCol: t.accent,
+                  eyebrow: "SPACE // NEW",
+                  title: `New on ${m ?? "local"}`,
+                  t,
+                  pal,
+                  footer: [
+                    renderLensActionButton({
+                      id: `deck-machine-empty-btn-${m ?? "local"}`,
+                      label: "+ NEW SPACE",
+                      primary: true,
+                      accentCol: t.accent,
+                      t,
+                      pal,
+                      onClick: () => run("space.new", { machine: m ?? "" }),
+                    }),
+                  ],
+                }),
             }),
           )
         : h_flex()
@@ -1865,31 +1904,34 @@ export function renderSpacesSectionHeader({ count: _count, narrow, t }) {
       .items_center()
       .justify_center()
       .child(
-        wrapHoverLens({
+        wrapLazyHoverLens({
+          owner: _spacesHeaderHoverState,
+          stateKey: "activeId",
           id: "deck-new-space-rail-lens",
           anchor: "top_left",
           openDelay: 180,
           closeDelay: 180,
           trigger: railNew,
-          content: renderOpticalLensShell({
-            width: 210,
-            accentCol: t.accent,
-            eyebrow: "SPACE // ACTION",
-            title: "Create new space",
-            t,
-            pal,
-            footer: [
-              renderLensActionButton({
-                id: "deck-new-space-rail-lens-btn",
-                label: "+ NEW SPACE",
-                primary: true,
-                accentCol: t.accent,
-                t,
-                pal,
-                onClick: () => run("space.new"),
-              }),
-            ],
-          }),
+          buildContent: () =>
+            renderOpticalLensShell({
+              width: 210,
+              accentCol: t.accent,
+              eyebrow: "SPACE // ACTION",
+              title: "Create new space",
+              t,
+              pal,
+              footer: [
+                renderLensActionButton({
+                  id: "deck-new-space-rail-lens-btn",
+                  label: "+ NEW SPACE",
+                  primary: true,
+                  accentCol: t.accent,
+                  t,
+                  pal,
+                  onClick: () => run("space.new"),
+                }),
+              ],
+            }),
         }),
       );
   }

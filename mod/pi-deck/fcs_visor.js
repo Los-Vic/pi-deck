@@ -19,7 +19,7 @@ import {
   renderRecessedGlass,
   renderOpticalLensShell,
   renderLensActionButton,
-  wrapHoverLens,
+  wrapLazyHoverLens,
 } from "./lens_primitives.js";
 import {
   formatTokPerSec,
@@ -1066,7 +1066,7 @@ function renderTxSpeedMountainChannel({
         )
         .when(series.hasSignal && lastPt !== null, (el) => {
           const probeBreath =
-            isLive && isWorking && motion.ambient
+            isLive && (isWorking || isAlert) && motion.ambient
               ? { from: 0.2, to: 0.95, period: 900, easing: "ease-in-out" }
               : null;
           return el.child(
@@ -1307,7 +1307,7 @@ function renderPhaseLogicAnalyzerChannel({
     )
     .when(trace.hasSignal, (el) => {
       const probeBreath =
-        isWorking && motion.ambient
+        (isWorking || isAlert) && motion.ambient
           ? { from: 0.2, to: 0.95, period: 900, easing: "ease-in-out" }
           : null;
       return el.child(
@@ -1456,6 +1456,7 @@ export function renderMonolithicFcsVisor({
   sessionStartedAt = null,
   now = Date.now(),
   isWorking = false,
+  tacticalAlert = null,
   visorWidth = 260,
   t,
   pal: palProp = null,
@@ -1567,7 +1568,15 @@ export function renderMonolithicFcsVisor({
     now - resolvedCompaction.lastCompactedAt <= 2800;
   const isCompactState = isCompactActive || recentlyCompacted;
 
-  const alertCol = t.blocked || t.ansi1;
+  const alertCol = t.blocked || t.ansi1 || "#e05252";
+  const interceptCol = t.working || t.ansi3 || "#d99b52";
+  const isInterceptAlert = tacticalAlert === "intercept";
+  const isOverdriveAlert = tacticalAlert === "overdrive";
+  const tacticalAccentCol = isOverdriveAlert
+    ? alertCol
+    : isInterceptAlert
+      ? interceptCol
+      : null;
   const resolvedStatus = isCompactActive
     ? "COMPACTING"
     : statusLabel ||
@@ -1586,6 +1595,22 @@ export function renderMonolithicFcsVisor({
               : "NOMINAL");
 
   const activeColor = isCompactActive ? t.working : color || pal.cool;
+  const cockpitPhase = String(resolvedCockpit?.phase || "").toLowerCase();
+  const isBlocked = Boolean(resolvedCockpit?.pendingAsk || cockpitPhase === "blocked");
+  const isPhaseLocked = Boolean(isWorking || isBlocked || isCompactActive);
+  const phaseChromaticCol = !isPhaseLocked
+    ? "#cbd5e1"
+    : isBlocked
+      ? alertCol
+      : isCompactActive
+        ? "#e2e8f0"
+        : cockpitPhase === "thinking"
+          ? t.accent || "#e35d3c"
+          : cockpitPhase === "tool"
+            ? pal.cool || t.ansi6 || "#6cc4d4"
+            : cockpitPhase === "streaming"
+              ? t.working || t.ansi3 || "#d99b52"
+              : activeColor;
   const isCritTone =
     hasPct && (isCompactionDisabled ? clampedPct >= 80 : isOverGate || clampedPct >= gatePct);
   const isElevTone =
@@ -1641,14 +1666,20 @@ export function renderMonolithicFcsVisor({
         ? Math.max(0, Math.min(100, 100 - clampedPct))
         : null;
 
-  const gyroGeo = buildMonumentalGyroGeometry({
-    pct: hasPct ? clampedPct : null,
-    compactAtPct: effectiveGatePct,
-    toCompactPct: headroomFillPct,
-    visorWidth: bucketW,
-    tier1H,
-    tapeClearPx,
-  });
+  const pctKey = hasPct ? Math.round(clampedPct * 10) : "null";
+  const gateKey = effectiveGatePct != null ? Math.round(effectiveGatePct * 10) : "none";
+  const headroomKey = headroomFillPct != null ? Math.round(headroomFillPct * 10) : "none";
+  const geoKey = `gyroGeo|${pctKey}|${gateKey}|${headroomKey}|${bucketW}|${tier1H}|${tapeClearPx}`;
+  const gyroGeo = getCachedGyroEntry(geoKey, () =>
+    buildMonumentalGyroGeometry({
+      pct: hasPct ? clampedPct : null,
+      compactAtPct: effectiveGatePct,
+      toCompactPct: headroomFillPct,
+      visorWidth: bucketW,
+      tier1H,
+      tapeClearPx,
+    }),
+  );
   const staticPaths = canPaint
     ? buildMonumentalGyroStaticPaths({
         compactAtPct: effectiveGatePct,
@@ -1682,27 +1713,34 @@ export function renderMonolithicFcsVisor({
       ? buildStrokePath(gyroGeo.needle.pts, 1.9, false)
       : null;
 
+  const isAwake = Boolean(isWorking || isCritTone);
+  const auxDividerCol = isAwake ? "#ffffff10" : "#ffffff0c";
+  const auxBorderCol = isAwake ? "#ffffff12" : "#ffffff0e";
+
   const tickTint = (pctVal) => {
-    if (pctVal === 75 || pctVal === 100) return withAlpha(alertCol, "dc");
-    if (pctVal === 50) return withAlpha("#abb2bf", "cc");
-    return withAlpha(t.muted, "72");
+    if (pctVal === 75 || pctVal === 100) return withAlpha(alertCol, isAwake ? "dc" : "ba");
+    if (pctVal === 50) return withAlpha("#abb2bf", isAwake ? "cc" : "aa");
+    return withAlpha(t.muted, isAwake ? "72" : "5c");
   };
 
   const heroPctParts = formatContextHeroPctParts(hasPct ? clampedPct : null);
-  const cornerCol = withAlpha(activeColor, isWorking ? "b8" : "48");
+  const cornerCol = tacticalAccentCol
+    ? withAlpha(tacticalAccentCol, isOverdriveAlert ? "e6" : "d8")
+    : withAlpha(isPhaseLocked ? phaseChromaticCol : activeColor, isWorking ? "b8" : "48");
   const isAlertWave = Boolean(
-    resolvedCockpit?.pendingAsk ||
-      resolvedCockpit?.phase === "blocked" ||
+    isBlocked ||
       isCompactActive ||
       freshness?.stale,
   );
-  const clawCol = isCompactState
-    ? t.working
-    : isCritTone
-      ? alertCol
-      : isWorking
-        ? t.working
-        : pal.steel;
+  const clawCol = isCompactActive
+    ? "#e2e8f0"
+    : isCompactState
+      ? t.working
+      : isCritTone || isBlocked
+        ? alertCol
+        : isPhaseLocked
+          ? phaseChromaticCol
+          : pal.steel;
 
   // ── 2. Series, Tapes & Quad Micro-Instrument Data ─────────────────────────
   const resolvedToolCalls =
@@ -1834,29 +1872,17 @@ export function renderMonolithicFcsVisor({
     anchor = "top_left",
     openDelay = 120,
     closeDelay = 220,
-  }) => {
-    const hovered = !deck || deck._hoveredVisorLens === id;
-    const wiredTrigger =
-      deck && typeof trigger?.on_hover === "function"
-        ? trigger.on_hover((over, cx) => {
-            if (deck.closed) return;
-            const prev = deck._hoveredVisorLens ?? null;
-            const next = over ? id : prev === id ? null : prev;
-            if (next !== prev) {
-              deck._hoveredVisorLens = next;
-              cx.notify();
-            }
-          })
-        : trigger;
-    return wrapHoverLens({
+  }) =>
+    wrapLazyHoverLens({
+      owner: deck,
+      stateKey: "_activeHoverLensId",
       id,
+      trigger,
+      buildContent,
       anchor,
       openDelay,
       closeDelay,
-      trigger: wiredTrigger,
-      content: hovered ? buildContent() : div(),
     });
-  };
 
   const buildCtxLens = () => {
     const ctxToneCol = isCritTone ? alertCol : isElevTone ? t.working : pal.cool;
@@ -2357,11 +2383,13 @@ export function renderMonolithicFcsVisor({
   return renderRecessedGlass({
     id: "deck-monolithic-visor",
     bg: MONOLITH_SURFACE.glassBg,
-    borderCol: isAlertWave
-      ? withAlpha(alertCol, "66")
-      : isWorking
-        ? withAlpha(activeColor, "4a")
-        : MONOLITH_SURFACE.glassBorder,
+    borderCol: tacticalAccentCol
+      ? withAlpha(tacticalAccentCol, isOverdriveAlert ? "a8" : "94")
+      : isAlertWave
+        ? withAlpha(alertCol, "66")
+        : isPhaseLocked
+          ? withAlpha(phaseChromaticCol, "4a")
+          : MONOLITH_SURFACE.glassBorder,
     child: v_flex()
       .relative()
       .w_full()
@@ -2388,19 +2416,21 @@ export function renderMonolithicFcsVisor({
                 .child(
                   svg("mods/pi-deck/icons/gyro-outer-orbit.svg")
                     .size(outerOrbitSize)
-                    .text_color(isWorking ? activeColor : "#94a3b8")
+                    .text_color(isPhaseLocked ? phaseChromaticCol : "#94a3b8")
                     .when(Boolean(outerOrbitSpin), (s) => s.spin(outerOrbitSpin)),
                 );
             })(),
           )
           // Hairline Aerospace HUD Optical Field (0.75px L-brackets, '+' crosshairs, horizontal sightlines)
           .when(Boolean(canPaint && opticalFieldPaths), (el) => {
-            const fieldCol = isAlertWave
-              ? withAlpha(alertCol, "48")
-              : isWorking
-                ? withAlpha(activeColor, "38")
-                : "#ffffff20";
-            const crossBreath = standbyBreathSpec(motion, "crosshairTick");
+            const fieldCol = tacticalAccentCol
+              ? withAlpha(tacticalAccentCol, isOverdriveAlert ? "66" : "58")
+              : isAlertWave
+                ? withAlpha(alertCol, "48")
+                : isPhaseLocked
+                  ? withAlpha(phaseChromaticCol, "38")
+                  : "#ffffff20";
+            const crossBreath = isAwake ? standbyBreathSpec(motion, "crosshairTick") : null;
             return el.child(
               div()
                 .absolute()
@@ -2412,7 +2442,10 @@ export function renderMonolithicFcsVisor({
                 )
                 .children(
                   opticalFieldPaths.sightlinePaths.map((p) =>
-                    globalThis.window.paint_path(p, "#ffffff1a").absolute().inset_0(),
+                    globalThis.window
+                      .paint_path(p, isAwake ? "#ffffff1a" : "#ffffff14")
+                      .absolute()
+                      .inset_0(),
                   ),
                 )
                 .when(Boolean(opticalFieldPaths.topWitnessPath), (sub) =>
@@ -2426,7 +2459,7 @@ export function renderMonolithicFcsVisor({
                 .when(Boolean(opticalFieldPaths.bottomBaselinePath), (sub) =>
                   sub.child(
                     globalThis.window
-                      .paint_path(opticalFieldPaths.bottomBaselinePath, "#ffffff1c")
+                      .paint_path(opticalFieldPaths.bottomBaselinePath, isAwake ? "#ffffff1c" : "#ffffff16")
                       .absolute()
                       .inset_0(),
                   ),
@@ -2436,13 +2469,13 @@ export function renderMonolithicFcsVisor({
                     .absolute()
                     .inset_0()
                     .opacity(isWorking ? 0.45 : 0.28)
-                    .when(!isWorking && Boolean(crossBreath), (c) =>
+                    .when(Boolean(crossBreath), (c) =>
                       c.loop("opacity", crossBreath),
                     )
                     .children(
                       opticalFieldPaths.crosshairPaths.map((p) =>
                         globalThis.window
-                          .paint_path(p, isWorking ? activeColor : "#cbd5e1")
+                          .paint_path(p, isPhaseLocked ? phaseChromaticCol : "#cbd5e1")
                           .absolute()
                           .inset_0(),
                       ),
@@ -2450,12 +2483,12 @@ export function renderMonolithicFcsVisor({
                 ),
             );
           })
-          // Subtle 1px optical vernier scanline slowly sweeping the visor chamber (FULL mode)
-          .when(Boolean(standbySweepSpec(motion, "scanline", 10, tier1H - 28)), (el) => {
+          // Subtle 1px optical vernier scanline slowly sweeping the visor chamber (awake / alert only)
+          .when(isAwake && Boolean(standbySweepSpec(motion, "scanline", 10, tier1H - 28)), (el) => {
             const scanSpec = standbySweepSpec(motion, "scanline", 10, tier1H - 28);
             const scanEdge = "#00000000";
-            const scanPeak = isWorking
-              ? withAlpha(activeColor, "2c")
+            const scanPeak = isPhaseLocked
+              ? withAlpha(phaseChromaticCol, "2c")
               : "#cbd5e11c";
             return el.child(
               h_flex()
@@ -2515,7 +2548,7 @@ export function renderMonolithicFcsVisor({
           .child(
             (() => {
               const innerReticleSize = Math.round(gyroGeo.outerR * 1.44);
-              const innerSpin = standbySpinMs(motion, "innerReticle", isWorking);
+              const innerSpin = isAwake ? standbySpinMs(motion, "innerReticle", isWorking) : null;
               const reticleBreath = isWorking
                 ? motion.ambient
                   ? { from: 0.14, to: 0.3, period: 2200, easing: "ease-in-out" }
@@ -2533,7 +2566,7 @@ export function renderMonolithicFcsVisor({
                 .child(
                   svg("mods/pi-deck/icons/gyro-inner-reticle.svg")
                     .size(innerReticleSize)
-                    .text_color(isWorking ? activeColor : "#cbd5e1")
+                    .text_color(isPhaseLocked ? phaseChromaticCol : "#cbd5e1")
                     .when(Boolean(innerSpin), (s) => s.spin(innerSpin)),
                 );
             })(),
@@ -2572,8 +2605,14 @@ export function renderMonolithicFcsVisor({
                             }
                           : idleGlowSpec;
                       return renderOpticalGlow(t, {
-                        tone: isCompactState ? "cool" : isCritTone ? "alert" : "accent",
-                        opacity: isWorking
+                        tone: isBlocked || isOverdriveAlert
+                          ? "alert"
+                          : isCompactActive || cockpitPhase === "tool" || isCompactState
+                            ? "cool"
+                            : isCritTone
+                              ? "alert"
+                              : "accent",
+                        opacity: isPhaseLocked
                           ? 0.36
                           : activeGlowSpec
                             ? activeGlowSpec.to
@@ -2593,9 +2632,11 @@ export function renderMonolithicFcsVisor({
                           globalThis.window
                             .paint_path(
                               staticPaths.compassOuterPath,
-                              isWorking
-                                ? withAlpha(activeColor, "54")
-                                : "#ffffff20",
+                              isPhaseLocked
+                                ? withAlpha(phaseChromaticCol, "54")
+                                : isCritTone
+                                  ? withAlpha(alertCol, "44")
+                                  : "#ffffff1a",
                             )
                             .absolute()
                             .inset_0(),
@@ -2604,7 +2645,7 @@ export function renderMonolithicFcsVisor({
                       .when(Boolean(staticPaths.compassSubPath), (sub) =>
                         sub.child(
                           globalThis.window
-                            .paint_path(staticPaths.compassSubPath, "#ffffff10")
+                            .paint_path(staticPaths.compassSubPath, isAwake ? "#ffffff10" : "#ffffff0c")
                             .absolute()
                             .inset_0(),
                         ),
@@ -2614,7 +2655,7 @@ export function renderMonolithicFcsVisor({
                           globalThis.window
                             .paint_path(
                               staticPaths.compassMinorTickPath,
-                              withAlpha("#ffffff", isWorking ? "26" : "17"),
+                              withAlpha("#ffffff", isWorking ? "26" : isCritTone ? "22" : "13"),
                             )
                             .absolute()
                             .inset_0(),
@@ -2625,7 +2666,7 @@ export function renderMonolithicFcsVisor({
                           globalThis.window
                             .paint_path(
                               staticPaths.compassMajorTickPath,
-                              withAlpha("#cbd5e1", isWorking ? "7a" : "46"),
+                              withAlpha("#cbd5e1", isWorking ? "7a" : isCritTone ? "68" : "3a"),
                             )
                             .absolute()
                             .inset_0(),
@@ -2668,7 +2709,7 @@ export function renderMonolithicFcsVisor({
                       .when(Boolean(staticPaths.bezelArcPath), (sub) =>
                         sub.child(
                           globalThis.window
-                            .paint_path(staticPaths.bezelArcPath, "#ffffff23")
+                            .paint_path(staticPaths.bezelArcPath, isAwake ? "#ffffff23" : "#ffffff1c")
                             .absolute()
                             .inset_0(),
                         ),
@@ -2676,7 +2717,7 @@ export function renderMonolithicFcsVisor({
                       .when(Boolean(staticPaths.innerLensPath), (sub) =>
                         sub.child(
                           globalThis.window
-                            .paint_path(staticPaths.innerLensPath, "#ffffff10")
+                            .paint_path(staticPaths.innerLensPath, isAwake ? "#ffffff10" : "#ffffff0c")
                             .absolute()
                             .inset_0(),
                         ),
@@ -2693,7 +2734,7 @@ export function renderMonolithicFcsVisor({
                       .when(Boolean(staticPaths.segmentSocketStrokePath), (sub) =>
                         sub.child(
                           globalThis.window
-                            .paint_path(staticPaths.segmentSocketStrokePath, "#ffffff14")
+                            .paint_path(staticPaths.segmentSocketStrokePath, isAwake ? "#ffffff14" : "#ffffff10")
                             .absolute()
                             .inset_0(),
                         ),
@@ -2809,7 +2850,7 @@ export function renderMonolithicFcsVisor({
                       .when(Boolean(staticPaths.minorTickPath), (sub) =>
                         sub.child(
                           globalThis.window
-                            .paint_path(staticPaths.minorTickPath, withAlpha(t.muted, "38"))
+                            .paint_path(staticPaths.minorTickPath, withAlpha(t.muted, isAwake ? "38" : "2e"))
                             .absolute()
                             .inset_0(),
                         ),
@@ -2834,12 +2875,18 @@ export function renderMonolithicFcsVisor({
                       )
                       .when(Boolean(needleGlowPath), (sub) => {
                         const needleBreath =
-                          isWorking && motion.ambient
+                          isPhaseLocked && motion.ambient
                             ? { from: 0.45, to: 1.0, period: 1100, easing: "ease-in-out" }
                             : standbyBreathSpec(motion, "needleGlow");
                         return sub.child(
                           globalThis.window
-                            .paint_path(needleGlowPath, withAlpha(activeColor, isWorking ? "78" : "88"))
+                            .paint_path(
+                              needleGlowPath,
+                              withAlpha(
+                                isPhaseLocked ? phaseChromaticCol : activeColor,
+                                isPhaseLocked ? "88" : "78",
+                              ),
+                            )
                             .absolute()
                             .inset_0()
                             .when(Boolean(needleBreath), (g) => g.loop("opacity", needleBreath)),
@@ -2848,7 +2895,10 @@ export function renderMonolithicFcsVisor({
                       .when(Boolean(needleCorePath), (sub) =>
                         sub.child(
                           globalThis.window
-                            .paint_path(needleCorePath, "#ffffff")
+                            .paint_path(
+                              needleCorePath,
+                              isPhaseLocked ? phaseChromaticCol : "#ffffff",
+                            )
                             .absolute()
                             .inset_0(),
                         ),
@@ -2901,10 +2951,10 @@ export function renderMonolithicFcsVisor({
                               div()
                                 .mb(2.5)
                                 .font_family(monoFont())
-                                .text_size(isNarrow ? 12 : 14.5)
+                                .text_size(isNarrow ? 10.5 : 12.5)
                                 .line_height(1.0)
                                 .font_bold()
-                                .text_color(withAlpha(heroPctColor, "bb"))
+                                .text_color(withAlpha(heroPctColor, "99"))
                                 .child(heroPctParts.decText),
                             ),
                           )
@@ -2914,10 +2964,10 @@ export function renderMonolithicFcsVisor({
                                 .mb(3)
                                 .ml(0.5)
                                 .font_family(monoFont())
-                                .text_size(10.5)
+                                .text_size(isNarrow ? 8.5 : 9)
                                 .line_height(1.0)
                                 .font_bold()
-                                .text_color("#7e8694")
+                                .text_color(withAlpha("#94a3b8", "78"))
                                 .child(heroPctParts.unitText),
                             ),
                           ),
@@ -2979,7 +3029,8 @@ export function renderMonolithicFcsVisor({
                             .id("deck-visor-hit-ctx")
                             .w_full()
                             .h_full()
-                            .cursor_pointer(),
+                            .cursor_pointer()
+                            .hover((h) => h.bg("#ffffff06")),
                           buildContent: buildCtxLens,
                         }),
                       ),
@@ -3002,20 +3053,26 @@ export function renderMonolithicFcsVisor({
                   : rawPhase === "THINKING"
                     ? "THINK"
                     : rawPhase;
-              const chinCol =
-                rawPhase === "BLOCKED"
-                  ? alertCol
-                  : isCompactActive || rawPhase === "STREAMING" || rawPhase === "TOOL"
+              const chinCol = isPhaseLocked
+                ? phaseChromaticCol
+                : tacticalAccentCol
+                  ? tacticalAccentCol
+                  : isCompactState
                     ? t.working
-                    : isWorking
-                      ? activeColor
-                      : pal.cool;
+                    : pal.cool;
+              const chinBorderCol = tacticalAccentCol
+                ? withAlpha(tacticalAccentCol, isOverdriveAlert ? "88" : "7a")
+                : isAlertWave
+                  ? withAlpha(alertCol, "55")
+                  : isPhaseLocked
+                    ? withAlpha(chinCol, "66")
+                    : "#ffffff18";
               const chinLedLoop =
-                (isWorking || isAlertWave) && motion.ambient
+                (isPhaseLocked || isAlertWave || Boolean(tacticalAccentCol)) && motion.ambient
                   ? {
                       from: 0.25,
                       to: 1.0,
-                      period: isAlertWave ? 680 : 950,
+                      period: isInterceptAlert || isOverdriveAlert || isAlertWave ? 680 : 950,
                       easing: "ease-in-out",
                     }
                   : null;
@@ -3039,13 +3096,7 @@ export function renderMonolithicFcsVisor({
                     .justify_center()
                     .bg("#04060ae6")
                     .border_1()
-                    .border_color(
-                      isAlertWave
-                        ? withAlpha(alertCol, "55")
-                        : isWorking
-                          ? withAlpha(chinCol, "44")
-                          : "#ffffff18",
-                    )
+                    .border_color(chinBorderCol)
                     .child(
                       div()
                         .size(3.5)
@@ -3061,7 +3112,11 @@ export function renderMonolithicFcsVisor({
                         .text_size(7.5)
                         .font_bold()
                         .line_height(1)
-                        .text_color(isWorking || isAlertWave ? chinCol : "#9ca3b0")
+                        .text_color(
+                          isPhaseLocked || isAlertWave || Boolean(tacticalAccentCol)
+                            ? chinCol
+                            : "#9ca3b0",
+                        )
                         .child(chinPhaseText),
                     )
                     .child(
@@ -3115,6 +3170,7 @@ export function renderMonolithicFcsVisor({
                     .w_full()
                     .h_full()
                     .cursor_pointer()
+                    .hover((h) => h.bg("#ffffff08"))
                     .child(
                       renderFighterHudTape({
                         side: "left",
@@ -3137,7 +3193,7 @@ export function renderMonolithicFcsVisor({
                         showFillBar: false,
                         canPaint,
                         dim: !isWorking && !isAlertWave,
-                        vernierSpec: standbySweepSpec(motion, "tapeLeft", 6, tier1H - 60),
+                        vernierSpec: isAwake ? standbySweepSpec(motion, "tapeLeft", 6, tier1H - 60) : null,
                         vernierCol: pal.steel,
                       }),
                     ),
@@ -3162,6 +3218,7 @@ export function renderMonolithicFcsVisor({
                     .w_full()
                     .h_full()
                     .cursor_pointer()
+                    .hover((h) => h.bg("#ffffff08"))
                     .child(
                       renderFighterHudTape({
                         side: "right",
@@ -3176,7 +3233,7 @@ export function renderMonolithicFcsVisor({
                         showFillBar: true,
                         canPaint,
                         dim: !isWorking && !isAlertWave && cachePct === null,
-                        vernierSpec: standbySweepSpec(motion, "tapeRight", 6, tier1H - 60),
+                        vernierSpec: isAwake ? standbySweepSpec(motion, "tapeRight", 6, tier1H - 60) : null,
                         vernierCol: pal.cool,
                       }),
                     ),
@@ -3193,7 +3250,7 @@ export function renderMonolithicFcsVisor({
           .pt(8)
           .pb(0)
           .border_t(1)
-          .border_color("#ffffff10")
+          .border_color(auxDividerCol)
           // ═══ TIER 2 · Dual Recessed Telemetry Sub-Chambers (`h 76`) ═══════
           .child(
             h_flex()
@@ -3270,7 +3327,7 @@ export function renderMonolithicFcsVisor({
                                 series: txRateSeries,
                                 isLive: speedLive,
                                 isWorking,
-                                isAlert: isAlertWave,
+                                isAlert: isAlertWave || isCritTone,
                                 canPaint,
                                 motion,
                                 t,
@@ -3367,7 +3424,7 @@ export function renderMonolithicFcsVisor({
                                   heightPx: tier2WaveH,
                                   trace: phaseLogicTrace,
                                   isWorking,
-                                  isAlert: isAlertWave,
+                                  isAlert: isAlertWave || isCritTone,
                                   canPaint,
                                   motion,
                                   t,
@@ -3528,7 +3585,7 @@ export function renderMonolithicFcsVisor({
               .mt(10)
               .bg("#06080d")
               .border_1()
-              .border_color("#ffffff12")
+              .border_color(auxBorderCol)
               // Cell 1 · COST
               .child(
                 div()
@@ -3542,6 +3599,7 @@ export function renderMonolithicFcsVisor({
                       trigger: v_flex()
                         .id("deck-burn-ledger")
                         .relative()
+                        .overflow_hidden()
                         .w_full()
                         .h_full()
                         .py(5)
@@ -3560,6 +3618,15 @@ export function renderMonolithicFcsVisor({
                         })
                         .child(
                           div()
+                            .absolute()
+                            .top(0)
+                            .left("36%")
+                            .right("36%")
+                            .h(1)
+                            .bg(withAlpha(t.working || "#d99b52", isAwake ? "96" : "48")),
+                        )
+                        .child(
+                          div()
                             .font_family(monoFont())
                             .text_size(7.5)
                             .font_bold()
@@ -3574,15 +3641,45 @@ export function renderMonolithicFcsVisor({
                             .items_center()
                             .justify_center()
                             .child(
-                              div()
-                                .min_w(0)
-                                .font_family(monoFont())
-                                .text_size(isNarrow ? 9 : 10)
-                                .font_bold()
-                                .line_height(1)
-                                .text_color(resolvedCostNum > 0 ? pal.ink : "#68707d")
-                                .truncate()
-                                .child(costShortDisplay),
+                              (() => {
+                                const baseSize = isNarrow ? 9 : 10;
+                                const baseCol = resolvedCostNum > 0 ? pal.ink : "#68707d";
+                                const costMatch = String(costShortDisplay ?? "").match(
+                                  /^(\$?\d+)(\.\d+)$/,
+                                );
+                                if (costMatch) {
+                                  return h_flex()
+                                    .min_w(0)
+                                    .items_baseline()
+                                    .child(
+                                      div()
+                                        .font_family(monoFont())
+                                        .text_size(baseSize)
+                                        .font_bold()
+                                        .line_height(1)
+                                        .text_color(baseCol)
+                                        .child(costMatch[1]),
+                                    )
+                                    .child(
+                                      div()
+                                        .font_family(monoFont())
+                                        .text_size(baseSize - 1.5)
+                                        .font_bold()
+                                        .line_height(1)
+                                        .text_color(withAlpha(baseCol, "88"))
+                                        .child(costMatch[2]),
+                                    );
+                                }
+                                return div()
+                                  .min_w(0)
+                                  .font_family(monoFont())
+                                  .text_size(baseSize)
+                                  .font_bold()
+                                  .line_height(1)
+                                  .text_color(baseCol)
+                                  .truncate()
+                                  .child(costShortDisplay);
+                              })(),
                             )
                             .child(
                               renderMiniCostHistogram({
@@ -3617,13 +3714,15 @@ export function renderMonolithicFcsVisor({
                   .min_w(0)
                   .h_full()
                   .border_l(1)
-                  .border_color("#ffffff10")
+                  .border_color(auxDividerCol)
                   .child(
                     wrapLazyLens({
                       id: "deck-visor-lens-cache",
                       anchor: "top_left",
                       trigger: v_flex()
                         .id("deck-ttft-matrix-cell")
+                        .relative()
+                        .overflow_hidden()
                         .w_full()
                         .h_full()
                         .py(5)
@@ -3633,6 +3732,23 @@ export function renderMonolithicFcsVisor({
                         .justify_center()
                         .cursor_pointer()
                         .hover((h) => h.bg("#ffffff08"))
+                        .child(
+                          div()
+                            .absolute()
+                            .top(0)
+                            .left("36%")
+                            .right("36%")
+                            .h(1)
+                            .bg(
+                              ttftMs === null || ttftCells.tone === "dim"
+                                ? "#ffffff1c"
+                                : ttftCells.tone === "cool"
+                                  ? t.ansi2 || "#4ade80"
+                                  : ttftCells.tone === "steel"
+                                    ? t.working || "#d99b52"
+                                    : alertCol,
+                            ),
+                        )
                         .child(
                           div()
                             .font_family(monoFont())
@@ -3686,13 +3802,15 @@ export function renderMonolithicFcsVisor({
                   .min_w(0)
                   .h_full()
                   .border_l(1)
-                  .border_color("#ffffff10")
+                  .border_color(auxDividerCol)
                   .child(
                     wrapLazyLens({
                       id: "deck-visor-lens-tools",
                       anchor: "top_left",
                       trigger: v_flex()
                         .id("deck-tool-firepower-cell")
+                        .relative()
+                        .overflow_hidden()
                         .w_full()
                         .h_full()
                         .py(5)
@@ -3702,6 +3820,21 @@ export function renderMonolithicFcsVisor({
                         .justify_center()
                         .cursor_pointer()
                         .hover((h) => h.bg("#ffffff08"))
+                        .child(
+                          div()
+                            .absolute()
+                            .top(0)
+                            .left("36%")
+                            .right("36%")
+                            .h(1)
+                            .bg(
+                              resolvedToolErrors > 0
+                                ? alertCol
+                                : isAwake
+                                  ? withAlpha(pal.cool, "80")
+                                  : "#ffffff1c",
+                            ),
+                        )
                         .child(
                           div()
                             .font_family(monoFont())
@@ -3772,13 +3905,15 @@ export function renderMonolithicFcsVisor({
                   .min_w(0)
                   .h_full()
                   .border_l(1)
-                  .border_color("#ffffff10")
+                  .border_color(auxDividerCol)
                   .child(
                     wrapLazyLens({
                       id: "deck-visor-lens-turn",
                       anchor: "top_left",
                       trigger: v_flex()
                         .id("deck-turn-chrono-cell")
+                        .relative()
+                        .overflow_hidden()
                         .w_full()
                         .h_full()
                         .py(5)
@@ -3788,6 +3923,15 @@ export function renderMonolithicFcsVisor({
                         .justify_center()
                         .cursor_pointer()
                         .hover((h) => h.bg("#ffffff08"))
+                        .child(
+                          div()
+                            .absolute()
+                            .top(0)
+                            .left("36%")
+                            .right("36%")
+                            .h(1)
+                            .bg(isWorking ? withAlpha(phaseChromaticCol, "cc") : "#ffffff1c"),
+                        )
                         .child(
                           div()
                             .font_family(monoFont())

@@ -168,8 +168,8 @@ import {
   renderRecessedGlass,
   renderOpticalLensShell,
   renderLensActionButton,
-  wrapHoverLens,
-  wrapPopoverLens,
+  wrapLazyHoverLens,
+  wrapLazyPopoverLens,
   renderDiffBarcode,
 } from "./lens_primitives.js";
 import {
@@ -189,8 +189,38 @@ const CONFIRM_KILL_MS = 3500;
 const MAX_READ_SUBAGENTS = 24;
 const TELEMETRY_RETRY_DELAYS_MS = [250, 600, 1500, 3000];
 
+function renderChassisBusConnector({ active = false, accentCol = "#e35d3c" } = {}) {
+  const busCol = active ? withAlpha(accentCol, "55") : "#ffffff16";
+  const rivetCol = active ? withAlpha(accentCol, "3a") : "#ffffff12";
+  return div()
+    .relative()
+    .w_full()
+    .h(10)
+    .flex_none()
+    // Left primary vertical bus aligned to Bay index badge center axis
+    .child(div().absolute().left(21).top(0).bottom(0).w(1.5).bg(busCol))
+    // Centered horizontal micro-tick across the bus axis
+    .child(div().absolute().left(18).top(4.5).w(7).h(1).bg(busCol))
+    // Right restrained auxiliary rivet line
+    .child(div().absolute().right(21).top(2).w(1).h(6).bg(rivetCol));
+}
+
 const rowHeight = (size) => Math.ceil(size * 1.8);
 const charWidth = (size) => size * 0.64;
+
+let _chassisCornerAccentPath = undefined;
+function getChassisCornerAccentPath(canPaint) {
+  if (!canPaint || !globalThis.window?.paint_path) return null;
+  if (_chassisCornerAccentPath === undefined) {
+    _chassisCornerAccentPath = PathBuilder.fill()
+      .move_to("100%", "0%")
+      .line_to("100%", "100%")
+      .line_to("0%", "100%")
+      .close()
+      .build();
+  }
+  return _chassisCornerAccentPath;
+}
 
 function telemetryDir() {
   return `${home().replace(/\\/g, "/")}/.pi/agent/herdr-telemetry`;
@@ -648,6 +678,16 @@ export default class PiDeck extends View {
     this.hoveredAgent = null;
     this.hoveredTouchedKey = null;
     this.lastHoveredTouchedKey = null;
+    this._activeHoverLensId = null;
+    this._activePopoverId = null;
+    this._treemapCache = null;
+    this._agentGroupsCache = null;
+    this._workersMergeCache = null;
+    this._touchedMergeCache = null;
+    this._skillsBayExpanded = false;
+    this._workspaceReticleKey = null;
+    this._skillsVmCache = null;
+    this._workspaceVmCache = null;
     this.hoveredSettledKey = null;
     this.hoveredRoleId = null;
     this.hoveredSeqId = null;
@@ -1567,6 +1607,9 @@ export default class PiDeck extends View {
           this.hoveredArchiveHeader = false;
           this.hoveredSettledKey = null;
           this.hoveredTouchedKey = null;
+          this._workspaceReticleKey = null;
+          this._activeHoverLensId = null;
+          this._activePopoverId = null;
           this.selectedDiffKey = null;
           this.selectedDiffTitle = "";
           this.selectedDiffAbsPath = null;
@@ -1823,6 +1866,8 @@ export default class PiDeck extends View {
   toggleFold(section, cx) {
     this.hoveredSettledKey = null;
     this.hoveredTouchedKey = null;
+    this._activeHoverLensId = null;
+    this._activePopoverId = null;
     this.hoveredRoleId = null;
     this.hoveredSeqId = null;
     this.hoveredArchiveHeader = false;
@@ -1834,6 +1879,8 @@ export default class PiDeck extends View {
   toggleBreathingDrawer(overrideKey, autoActive, cx) {
     this.hoveredSettledKey = null;
     this.hoveredTouchedKey = null;
+    this._activeHoverLensId = null;
+    this._activePopoverId = null;
     this.hoveredRoleId = null;
     this.hoveredSeqId = null;
     this.hoveredArchiveHeader = false;
@@ -1846,6 +1893,8 @@ export default class PiDeck extends View {
   toggleHarnessWing(hasActiveWorkers, cx) {
     this.hoveredSettledKey = null;
     this.hoveredTouchedKey = null;
+    this._activeHoverLensId = null;
+    this._activePopoverId = null;
     this.hoveredRoleId = null;
     this.hoveredSeqId = null;
     this.hoveredArchiveHeader = false;
@@ -1925,6 +1974,8 @@ export default class PiDeck extends View {
   openWorkerDossier(worker, allWorkers = null, mainTouched = null) {
     this.hoveredSettledKey = null;
     this.hoveredTouchedKey = null;
+    this._activeHoverLensId = null;
+    this._activePopoverId = null;
     this.hoveredRoleId = null;
     this.hoveredSeqId = null;
     this.hoveredArchiveHeader = false;
@@ -2261,6 +2312,9 @@ export default class PiDeck extends View {
   }) {
     this.hoveredSettledKey = null;
     this.hoveredTouchedKey = null;
+    this._workspaceReticleKey = null;
+    this._activeHoverLensId = null;
+    this._activePopoverId = null;
     this.hoveredRoleId = null;
     this.hoveredSeqId = null;
     this.hoveredArchiveHeader = false;
@@ -2520,7 +2574,7 @@ export default class PiDeck extends View {
       .when(Boolean(right), (el) => el.child(right));
   }
 
-  renderSessionCard(tel, workers, _workerCounts, _touchedTotals, now, t) {
+  renderSessionCard(tel, workers, _workerCounts, _touchedTotals, now, t, tacticalAlert = null) {
     const pal = deckPalette(t);
     const ts = this._ts ?? computeResponsiveTypeScale(this.panelWidth);
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
@@ -2662,6 +2716,14 @@ export default class PiDeck extends View {
     const phaseMeta = cockpitPhaseMeta(cockpit, isWorking, liveWorkingSubs);
     const ambientKind = computePhaseAmbientKind(phaseMeta?.key, isWorking, pct);
     const activeToolFrames = phaseFramesSpec(phaseMeta?.key || "tool");
+    const phaseLaserCol =
+      phaseMeta?.key === "thinking"
+        ? (t.accent || "#e35d3c")
+        : phaseMeta?.key === "tool"
+          ? (pal.cool || "#6fa4b8")
+          : phaseMeta?.key === "streaming"
+            ? (t.working || "#e5a64d")
+            : (t.working || t.accent || "#e35d3c");
 
     const isCompacting = Boolean(cockpit?.compaction?.active);
     const isCompactionDisabled = compactionBudget.compactionEnabled === false;
@@ -2895,10 +2957,9 @@ export default class PiDeck extends View {
                 if (thinkingLower === "medium") return 2;
                 return 3;
               })();
-              const thinkingBarCol =
-                thinkingLower === "max" || thinkingLower === "xhigh"
-                  ? (t.ansi3 || t.working)
-                  : t.accent;
+              const thinkingBarCol = isWorking
+                ? phaseLaserCol
+                : (t.accent || "#e35d3c");
 
               const modelKeycap = h_flex()
                 .id("deck-model-identity-keycap")
@@ -2946,12 +3007,31 @@ export default class PiDeck extends View {
                     .gap(1.5)
                     .flex_none()
                     .h(12)
-                    .child(div().w(2.5).h(4).bg(thinkingBarsLit >= 1 ? thinkingBarCol : "#ffffff16"))
-                    .child(div().w(2.5).h(8).bg(thinkingBarsLit >= 2 ? thinkingBarCol : "#ffffff16"))
-                    .child(div().w(2.5).h(12).bg(thinkingBarsLit >= 3 ? thinkingBarCol : "#ffffff16")),
+                    .child(
+                      div()
+                        .w(2.5)
+                        .h(4)
+                        .bg(thinkingBarsLit >= 1 ? thinkingBarCol : "#ffffff1a")
+                        .when(thinkingBarsLit < 1, (b) => b.border_1().border_color("#ffffff12")),
+                    )
+                    .child(
+                      div()
+                        .w(2.5)
+                        .h(8)
+                        .bg(thinkingBarsLit >= 2 ? thinkingBarCol : "#ffffff1a")
+                        .when(thinkingBarsLit < 2, (b) => b.border_1().border_color("#ffffff12")),
+                    )
+                    .child(
+                      div()
+                        .w(2.5)
+                        .h(12)
+                        .bg(thinkingBarsLit >= 3 ? thinkingBarCol : "#ffffff1a")
+                        .when(thinkingBarsLit < 3, (b) => b.border_1().border_color("#ffffff12")),
+                    ),
                 );
 
-              const modelLensContent = renderOpticalLensShell({
+              const buildModelLensContent = () =>
+                renderOpticalLensShell({
                 width: 310,
                 accentCol: pendingAsk ? t.blocked : isWorking ? t.working : t.accent,
                 eyebrow: `${providerName ? String(providerName).toUpperCase() : "MODEL"}${
@@ -3144,7 +3224,8 @@ export default class PiDeck extends View {
                     : "";
 
                 const activeCaptionTier = armedTier || activeTier;
-                const tierPopoverContent = renderOpticalLensShell({
+                const buildTierPopoverContent = () =>
+                  renderOpticalLensShell({
                   width: 256,
                   accentCol: armedTierCmd ? t.working : t.accent,
                   eyebrow: "FIRE CONTROL // MODE",
@@ -3350,11 +3431,13 @@ export default class PiDeck extends View {
                   ],
                 });
 
-                tierDetentEl = wrapPopoverLens({
+                tierDetentEl = wrapLazyPopoverLens({
+                  owner: this,
+                  stateKey: "_activePopoverId",
                   id: "deck-tier-popover",
                   anchor: "bottom_right",
                   trigger: detentTrigger,
-                  content: tierPopoverContent,
+                  buildContent: buildTierPopoverContent,
                 });
               }
 
@@ -3392,13 +3475,15 @@ export default class PiDeck extends View {
                         .flex_1()
                         .min_w(0)
                         .child(
-                          wrapHoverLens({
+                          wrapLazyHoverLens({
+                            owner: this,
+                            stateKey: "_activeHoverLensId",
                             id: "deck-model-identity-lens",
                             anchor: "top_left",
                             openDelay: 120,
                             closeDelay: 220,
                             trigger: modelKeycap,
-                            content: modelLensContent,
+                            buildContent: buildModelLensContent,
                           }),
                         ),
                     )
@@ -3520,6 +3605,7 @@ export default class PiDeck extends View {
               phaseSpectrum,
               now,
               isWorking,
+              tacticalAlert,
               visorWidth: this.cockpitWidth ? Math.max(180, this.cockpitWidth - 26) : 220,
               t,
               ts,
@@ -3551,6 +3637,25 @@ export default class PiDeck extends View {
                     slashCol: "#ffffff06",
                   }),
                 )
+                .when(isWorking && mp.ambient, (el) => {
+                  const laserW = 64;
+                  const laserEnd = Math.max(180, (this.panelWidth || 280) - 24);
+                  return el.child(
+                    div()
+                      .absolute()
+                      .top(0)
+                      .left(-laserW)
+                      .w(laserW)
+                      .h(1.5)
+                      .bg(phaseLaserCol)
+                      .loop("left", {
+                        from: -laserW,
+                        to: laserEnd,
+                        period: 1350,
+                        easing: "linear",
+                      }),
+                  );
+                })
                 .child(
                   h_flex()
                     .relative()
@@ -5216,7 +5321,7 @@ export default class PiDeck extends View {
     });
   }
 
-  buildTouchedFileLoupe(file, t) {
+  buildTouchedFileLoupe(file, t, opts = {}) {
     const pal = deckPalette(t);
     const { name } = splitRelPath(file.displayLabel || file.relPath || file.basename);
     const markColor = file.mark === "N" ? t.ansi2 : file.mark === "D" ? t.ansi1 : t.ansi3;
@@ -5226,7 +5331,10 @@ export default class PiDeck extends View {
       : "MAIN";
     const fullPath = file.relPath || file.displayLabel || name;
     const isPreviewActive =
-      this.hoveredTouchedKey === file.key || this.lastHoveredTouchedKey === file.key;
+      opts.isPreviewActive === true ||
+      this.hoveredTouchedKey === file.key ||
+      this.lastHoveredTouchedKey === file.key ||
+      (opts.lensId && this._activeHoverLensId === opts.lensId);
     if (!isPreviewActive) {
       return div();
     }
@@ -5416,14 +5524,25 @@ export default class PiDeck extends View {
     const pal = deckPalette(t);
     const isHot = currentTurn > 0 && file.lastTurn >= currentTurn;
     const { name } = splitRelPath(file.displayLabel || file.relPath || file.basename);
+    const rawPath = String(file.relPath || file.displayLabel || name || "").replace(/\\/g, "/");
+    const pathParts = rawPath.split("/").filter(Boolean);
+    const fileName = pathParts.length > 0 ? pathParts[pathParts.length - 1] : name;
+    const parentParts = pathParts.length > 1 ? pathParts.slice(0, -1) : [];
+    let dirTail = parentParts.join("/");
+    if (dirTail.length > 18 && parentParts.length > 2) {
+      dirTail = parentParts.slice(-2).join("/");
+    }
+    if (dirTail.length > 20 && parentParts.length > 1) {
+      dirTail = parentParts[parentParts.length - 1];
+    }
     const markColor = file.mark === "N" ? t.ansi2 : file.mark === "D" ? t.ansi1 : t.ansi3;
     const selected = this.selectedDiffKey === file.key;
     const workerCol = file.workerRole ? (t[roleVisual(file.workerRole).colorKey] ?? t.accent) : t.accent;
     const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
-    const isHovered = this.hoveredTouchedKey === file.key;
+    const isHovered = this._workspaceReticleKey === file.key;
     const bladeH = selected ? 18 : isHot || isHovered ? 15 : 10;
 
-    const triggerRow = h_flex()
+    return h_flex()
       .id(`deck-file-${file.key}`)
       .relative()
       .w_full()
@@ -5442,20 +5561,15 @@ export default class PiDeck extends View {
       .when(!selected, (e) =>
         e.hover((s) => s.bg(MONOLITH_SURFACE.keycapBgHover).border_color("#ffffff1c")),
       )
-      .on_hover((over, cx) => {
-        const prev = this.hoveredTouchedKey;
-        const next = over ? file.key : prev === file.key ? null : prev;
-        if (over) this.lastHoveredTouchedKey = file.key;
-        if (next !== prev) {
-          this.hoveredTouchedKey = next;
-          cx.notify();
-        }
-        if (over) {
-          this.maybeHydrateLoupePatch(file, cx);
-        }
-      })
       .when(Boolean(file.absPath), (e) => e.drag_paths([file.absPath]))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_hover((over, cx) => {
+        if (this.closed || !over) return;
+        if (this._workspaceReticleKey !== file.key) {
+          this._workspaceReticleKey = file.key;
+          cx.notify();
+        }
+      })
       .on_click((_e, cx) => this.selectFileDiff(file, cx))
       .child(
         file.byWorker
@@ -5477,14 +5591,30 @@ export default class PiDeck extends View {
               .when(mp.spring, (el) => el.spring("height", { response: 200, damping: 0.82 })),
       )
       .child(
-        div()
-          .flex_1()
+        h_flex()
           .min_w(0)
-          .text_size(11)
-          .font_medium()
-          .text_color(pal.ink)
-          .truncate()
-          .child(name),
+          .flex_1()
+          .items_baseline()
+          .gap(4)
+          .overflow_hidden()
+          .child(
+            div()
+              .flex_none()
+              .text_size(11)
+              .font_medium()
+              .text_color(pal.ink)
+              .child(fileName),
+          )
+          .when(Boolean(dirTail), (el) =>
+            el.child(
+              div()
+                .min_w(0)
+                .text_size(8.5)
+                .text_color("#64748b")
+                .truncate()
+                .child(dirTail),
+            ),
+          ),
       )
       .child(
         renderDiffBarcode({
@@ -5494,20 +5624,6 @@ export default class PiDeck extends View {
           width: 46,
           height: 5,
           t,
-        }),
-      );
-
-    return div()
-      .w_full()
-      .min_w(0)
-      .child(
-        wrapHoverLens({
-          id: `deck-file-lens-${file.key}`,
-          anchor: "top_left",
-          openDelay: 120,
-          closeDelay: 220,
-          trigger: triggerRow.w_full(),
-          content: this.buildTouchedFileLoupe(file, t),
         }),
       );
   }
@@ -5852,7 +5968,8 @@ export default class PiDeck extends View {
             ),
         );
 
-      const lensContent = renderOpticalLensShell({
+      const buildLensContent = () =>
+        renderOpticalLensShell({
         width: 290,
         accentCol: statusTone,
         eyebrow: `${a.address}${item.machine ? ` // ${item.machine}` : ""} · ${ageText}`,
@@ -5994,13 +6111,15 @@ export default class PiDeck extends View {
         .flex_1()
         .min_w(0)
         .child(
-          wrapHoverLens({
+          wrapLazyHoverLens({
+            owner: this,
+            stateKey: "_activeHoverLensId",
             id: `deck-agent-lens-${a.address}`,
             anchor: "top_left",
             openDelay: 120,
             closeDelay: 220,
             trigger: trigger.w_full(),
-            content: lensContent,
+            buildContent: buildLensContent,
           }),
         );
     };
@@ -6009,7 +6128,9 @@ export default class PiDeck extends View {
     const canCollapseOverflow = this.folds.agentsOverflow && ordered.length > 4;
 
     const overflowKeycap = hasOverflow
-      ? wrapHoverLens({
+      ? wrapLazyHoverLens({
+          owner: this,
+          stateKey: "_activeHoverLensId",
           id: "deck-agents-overflow-lens",
           anchor: "top_left",
           openDelay: 120,
@@ -6028,7 +6149,8 @@ export default class PiDeck extends View {
               .text_color(t.muted)
               .child(`+${podParts.overflowIdle.length}`),
           }),
-          content: renderOpticalLensShell({
+          buildContent: () =>
+            renderOpticalLensShell({
             width: 240,
             eyebrow: "AGENTS // OVERFLOW",
             title: `${podParts.overflowIdle.length} idle agent${podParts.overflowIdle.length === 1 ? "" : "s"}`,
@@ -6102,15 +6224,7 @@ export default class PiDeck extends View {
     const unitStamp = rawTarget
       ? (unitMatch ? unitMatch[1] : rawTarget).toUpperCase()
       : "02";
-    const cornerAccentPath =
-      canPaint && globalThis.window?.paint_path
-        ? PathBuilder.fill()
-            .move_to("100%", "0%")
-            .line_to("100%", "100%")
-            .line_to("0%", "100%")
-            .close()
-            .build()
-        : null;
+    const cornerAccentPath = getChassisCornerAccentPath(canPaint);
     const barcodeWidths = [6, 2, 4, 1.5, 5, 2, 8, 2, 4, 1.5];
 
     const compactWorkspaceHeader = (this.panelWidth ?? 296) < 250;
@@ -6282,7 +6396,7 @@ export default class PiDeck extends View {
       : chassis.flex_1().min_h(minHeight);
   }
 
-  renderSkillsCartridgeRack(tel, targetId, t, now = Date.now()) {
+  renderSkillsCartridgeRack(tel, targetId, t, now = Date.now(), tacticalAlert = null) {
     const canPaint = typeof PathBuilder?.stroke === "function";
     const pal = deckPalette(t);
     const stop = (_e, cx) => cx.stop_propagation();
@@ -6291,30 +6405,141 @@ export default class PiDeck extends View {
     const dimSlateCol = "#525a68";
 
     const skills = tel?.skills && typeof tel.skills === "object" ? tel.skills : null;
-    const loaded = Array.isArray(skills?.loaded) ? skills.loaded : [];
+    const rawLoaded = Array.isArray(skills?.loaded) ? skills.loaded : [];
     const available = Array.isArray(skills?.available) ? skills.available : [];
     const availableCount = Number.isFinite(Number(skills?.availableCount))
       ? Math.max(0, Number(skills.availableCount))
       : available.length;
-    const fullCount = Number.isFinite(Number(skills?.fullCount))
-      ? Math.max(0, Number(skills.fullCount))
-      : loaded.filter((s) => s?.status === "full").length;
-    const partialCount = Number.isFinite(Number(skills?.partialCount))
-      ? Math.max(0, Number(skills.partialCount))
-      : loaded.filter((s) => s?.status === "partial").length;
-    const compactedCount = Number.isFinite(Number(skills?.compactedCount))
-      ? Math.max(0, Number(skills.compactedCount))
-      : loaded.filter((s) => s?.status === "compacted").length;
+    const skillsUpdatedAt = skills?.updatedAt ?? tel?.updatedAt ?? "";
+    const skillsVmSig = `${targetId ?? ""}|${skillsUpdatedAt}|${rawLoaded.length}|${availableCount}`;
 
-    const statusRank = { full: 3, partial: 2, compacted: 1 };
-    const loadedStatusByName = new Map();
-    for (const sk of loaded) {
-      if (!sk || !sk.name) continue;
-      const st = sk.status === "partial" || sk.status === "compacted" ? sk.status : "full";
-      const prev = loadedStatusByName.get(sk.name);
-      if (!prev || (statusRank[st] || 0) > (statusRank[prev] || 0)) {
-        loadedStatusByName.set(sk.name, st);
+    let skillsVm;
+    if (this._skillsVmCache && this._skillsVmCache.sig === skillsVmSig) {
+      skillsVm = this._skillsVmCache.vm;
+    } else {
+      const fullCount = Number.isFinite(Number(skills?.fullCount))
+        ? Math.max(0, Number(skills.fullCount))
+        : rawLoaded.filter((s) => s?.status === "full").length;
+      const partialCount = Number.isFinite(Number(skills?.partialCount))
+        ? Math.max(0, Number(skills.partialCount))
+        : rawLoaded.filter((s) => s?.status === "partial").length;
+      const compactedCount = Number.isFinite(Number(skills?.compactedCount))
+        ? Math.max(0, Number(skills.compactedCount))
+        : rawLoaded.filter((s) => s?.status === "compacted").length;
+
+      const statusRank = { full: 3, partial: 2, compacted: 1 };
+      const sortedLoaded = [...rawLoaded].sort((a, b) => {
+        const sa = statusRank[a?.status] || 3;
+        const sb = statusRank[b?.status] || 3;
+        if (sa !== sb) return sb - sa;
+        return String(a?.name || "").localeCompare(String(b?.name || ""));
+      });
+      const loadedStatusByName = new Map();
+      for (const sk of sortedLoaded) {
+        if (!sk || !sk.name) continue;
+        const st = sk.status === "partial" || sk.status === "compacted" ? sk.status : "full";
+        const prev = loadedStatusByName.get(sk.name);
+        if (!prev || (statusRank[st] || 0) > (statusRank[prev] || 0)) {
+          loadedStatusByName.set(sk.name, st);
+        }
       }
+      skillsVm = {
+        fullCount,
+        partialCount,
+        compactedCount,
+        loadedCount: sortedLoaded.length,
+        catalogCount: availableCount,
+        sortedLoaded,
+        loadedStatusByName,
+      };
+      this._skillsVmCache = { sig: skillsVmSig, vm: skillsVm };
+    }
+    const {
+      fullCount,
+      partialCount,
+      compactedCount,
+      loadedCount,
+      catalogCount,
+      sortedLoaded: loaded,
+      loadedStatusByName,
+    } = skillsVm;
+
+    const compactSkillsHeader = (this.panelWidth ?? 296) < 250;
+    if (loadedCount === 0 && !this._skillsBayExpanded) {
+      return v_flex()
+        .id("deck-skills-rack")
+        .relative()
+        .w_full()
+        .h(24)
+        .flex_none()
+        .px(10)
+        .py(4)
+        .justify_center()
+        .overflow_hidden()
+        .cursor_pointer()
+        .hover((s) => s.opacity(0.92))
+        .on_mouse_down("left", stop)
+        .on_click((_ev, cx) => {
+          cx?.stop_propagation?.();
+          this._skillsBayExpanded = true;
+          cx.notify();
+        })
+        .child(
+          renderBayArmorFrame({
+            variant: "neural",
+            bay: "neural",
+            fillFrom: "#10141a",
+            fillTo: "#07090e",
+            borderCol: "#ffffff1c",
+            accentCol: pal.cool,
+            leftRailCol: withAlpha(pal.cool, "48"),
+            active: false,
+            alertMode: tacticalAlert,
+          }),
+        )
+        .child(
+          h_flex()
+            .relative()
+            .w_full()
+            .items_center()
+            .gap(4)
+            // 3×3px mechanical lock indicator dot (cold cyan when loaded, dark steel when empty)
+            .child(
+              div()
+                .size(3)
+                .flex_none()
+                .bg(loadedCount > 0 ? pal.cool : "#ffffff2c"),
+            )
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .child(
+                  renderBayHeader({
+                    id: "deck-skills-collapsed-header",
+                    index: "03",
+                    label: compactSkillsHeader ? "SKILLS" : "NEURAL SKILLS",
+                    active: false,
+                    activeCol: "#5c6472",
+                    right: renderBayStatusPill({
+                      showDot: false,
+                      borderColor: "#ffffff14",
+                      children: [
+                        div().w(1).h(9).flex_none().bg("#ffffff1c"),
+                        div()
+                          .flex_none()
+                          .font_family(monoFont())
+                          .text_size(7)
+                          .font_bold()
+                          .line_height(1)
+                          .text_color("#7d8592")
+                          .child(`0/${catalogCount} STANDBY ▾`),
+                      ],
+                    }),
+                  }),
+                ),
+            ),
+        );
     }
 
     const buildCatalogLens = () => {
@@ -6672,7 +6897,6 @@ export default class PiDeck extends View {
       fullCount > 0 ? cyanCol : partialCount > 0 ? amberCol : "#5c6472";
     const countText = skills ? `${fullCount}/${availableCount}` : "—";
 
-    const compactSkillsHeader = (this.panelWidth ?? 296) < 250;
     const hasLoadedSkills = fullCount > 0 || partialCount > 0;
     const rulerTrigger = renderBayHeader({
       id: "deck-skills-ruler",
@@ -6711,26 +6935,26 @@ export default class PiDeck extends View {
     })
       .cursor_pointer()
       .hover((s) => s.opacity(0.92))
-      .on_hover((over, cx) => {
-        if (this.closed) return;
-        const prev = this._hoveredSkillsLens ?? null;
-        const next = over ? "ruler" : prev === "ruler" ? null : prev;
-        if (next !== prev) {
-          this._hoveredSkillsLens = next;
+      .when(loadedCount === 0 && this._skillsBayExpanded, (hdr) =>
+        hdr.on_mouse_down("left", stop).on_click((_ev, cx) => {
+          cx?.stop_propagation?.();
+          this._skillsBayExpanded = false;
           cx.notify();
-        }
-      });
+        }),
+      );
 
     const rulerEl = div()
       .w_full()
       .child(
-        wrapHoverLens({
+        wrapLazyHoverLens({
+          owner: this,
+          stateKey: "_activeHoverLensId",
           id: "deck-skills-catalog-lens",
           anchor: "top_left",
           openDelay: 120,
           closeDelay: 220,
           trigger: rulerTrigger,
-          content: this._hoveredSkillsLens === "ruler" ? buildCatalogLens() : div(),
+          buildContent: () => buildCatalogLens(),
         }),
       );
 
@@ -6778,15 +7002,6 @@ export default class PiDeck extends View {
         .border_color("#ffffff0e")
         .cursor_pointer()
         .hover((s) => s.bg("#080b12").border_color("#ffffff1c"))
-        .on_hover((over, cx) => {
-          if (this.closed) return;
-          const prev = this._hoveredSkillsLens ?? null;
-          const next = over ? "empty" : prev === "empty" ? null : prev;
-          if (next !== prev) {
-            this._hoveredSkillsLens = next;
-            cx.notify();
-          }
-        })
         .child(reticleCorner(true, true))
         .child(reticleCorner(true, false))
         .child(reticleCorner(false, true))
@@ -6814,13 +7029,15 @@ export default class PiDeck extends View {
       bodyEl = div()
         .w_full()
         .child(
-          wrapHoverLens({
+          wrapLazyHoverLens({
+            owner: this,
+            stateKey: "_activeHoverLensId",
             id: "deck-skills-empty-catalog-lens",
             anchor: "top_left",
             openDelay: 120,
             closeDelay: 220,
             trigger: emptySlotTrigger,
-            content: this._hoveredSkillsLens === "empty" ? buildCatalogLens() : div(),
+            buildContent: () => buildCatalogLens(),
           }),
         );
     } else {
@@ -6893,13 +7110,15 @@ export default class PiDeck extends View {
             ),
           );
 
-        return wrapHoverLens({
+        return wrapLazyHoverLens({
+          owner: this,
+          stateKey: "_activeHoverLensId",
           id: `deck-skill-lens-${chipKey}`,
           anchor: "top_left",
           openDelay: 120,
           closeDelay: 220,
           trigger: chipEl,
-          content: buildSkillDetailLens(sk, chipKey),
+          buildContent: () => buildSkillDetailLens(sk, chipKey),
         });
       });
 
@@ -6927,12 +7146,14 @@ export default class PiDeck extends View {
       .child(
         renderBayArmorFrame({
           variant: "neural",
+          bay: "neural",
           fillFrom: "#10141a",
           fillTo: "#07090e",
           borderCol: hasLoadedSkills ? withAlpha(glyphCol, "58") : "#ffffff1c",
           accentCol: hasLoadedSkills ? glyphCol : pal.cool,
           leftRailCol: hasLoadedSkills ? glyphCol : withAlpha(pal.cool, "48"),
           active: hasLoadedSkills,
+          alertMode: tacticalAlert,
         }),
       )
       .child(
@@ -6945,10 +7166,10 @@ export default class PiDeck extends View {
       );
   }
 
-  renderNeuralSkillsBay(tel, targetId, now, t) {
+  renderNeuralSkillsBay(tel, targetId, now, t, tacticalAlert = null) {
     // Duty-cycle matrix now lives inside Bay 01 (fcs_visor.js).
     // Bay 03 houses the self-contained Neural Skills Cartridge Rack frame.
-    const skillsRackEl = this.renderSkillsCartridgeRack(tel, targetId, t, now);
+    const skillsRackEl = this.renderSkillsCartridgeRack(tel, targetId, t, now, tacticalAlert);
 
     return v_flex()
       .id("deck-neural-bay")
@@ -7237,6 +7458,44 @@ export default class PiDeck extends View {
     const stop = (_e, cx) => cx.stop_propagation();
     const spaceRailRows =
       inlineSpaces && this.spacesList ? this.spacesList.rows(t, true, allSpaces) : [];
+    const tel = targetId ? this.telemetryMap[targetId] ?? null : null;
+    const hasCtxPct =
+      typeof tel?.context?.percent === "number" && Number.isFinite(tel.context.percent);
+    const ctxPct = hasCtxPct ? Math.max(0, Math.min(100, tel.context.percent)) : 0;
+    const ctxCol = hasCtxPct
+      ? (t[computeContextTone(ctxPct)] ?? contextBarColor(ctxPct, t))
+      : pal.steel;
+    const rawPhase = String(tel?.cockpit?.phase || "").toLowerCase();
+    const isBlocked =
+      tel?.status === "blocked" ||
+      tel?.status === "error" ||
+      Boolean(tel?.cockpit?.pendingAsk);
+    const isWorking = !isBlocked && tel?.status === "working";
+    const phaseLabel = isBlocked
+      ? "BLOCKED"
+      : !isWorking
+        ? "IDLE"
+        : rawPhase === "tool"
+          ? "TOOL"
+          : rawPhase === "streaming"
+            ? "STREAM"
+            : rawPhase === "compacting"
+              ? "COMPACT"
+              : "THINK";
+    const phaseCol = isBlocked
+      ? t.blocked
+      : !isWorking
+        ? pal.steel
+        : rawPhase === "tool"
+          ? pal.cool
+          : rawPhase === "streaming"
+            ? t.working
+            : rawPhase === "compacting"
+              ? (t.warning || t.ansi3 || t.working)
+              : t.accent;
+    const liveWorkerCount = Array.isArray(tel?.workers)
+      ? tel.workers.filter((w) => w && (w.status === "working" || w.status === "blocked")).length
+      : 0;
 
     return v_flex()
       .id("pi-deck-rail")
@@ -7258,6 +7517,86 @@ export default class PiDeck extends View {
             .border_b(1)
             .border_color(pal.hairline)
             .children(spaceRailRows),
+        ),
+      )
+      .when(Boolean(targetId), (el) =>
+        el.child(
+          h_flex()
+            .flex_none()
+            .justify_center()
+            .pt(6)
+            .pb(5)
+            .border_b(1)
+            .border_color(pal.hairline)
+            .child(
+              v_flex()
+                .id("deck-rail-avionics-capsule")
+                .items_center()
+                .gap(4)
+                .py(5)
+                .px(3)
+                .bg("#0b0d13")
+                .border_1()
+                .border_color("#ffffff16")
+                .tooltip(
+                  [
+                    phaseLabel,
+                    hasCtxPct ? `CTX ${Math.round(ctxPct)}%` : "CTX --",
+                    liveWorkerCount > 0 ? `${liveWorkerCount} LIVE WORKER${liveWorkerCount > 1 ? "S" : ""}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
+                )
+                .child(
+                  div()
+                    .id("deck-rail-phase-lamp")
+                    .w(5)
+                    .h(5)
+                    .rounded_full()
+                    .bg(phaseCol)
+                    .when((isWorking || isBlocked) && mp.ambient, (d) =>
+                      d.loop("opacity", { from: 0.35, to: 1.0, period: 1100, easing: "ease-in-out" }),
+                    ),
+                )
+                .child(
+                  div()
+                    .w(6)
+                    .h(26)
+                    .relative()
+                    .bg("#ffffff10")
+                    .overflow_hidden()
+                    .child(
+                      div()
+                        .absolute()
+                        .bottom(0)
+                        .left(0)
+                        .right(0)
+                        .h(`${hasCtxPct ? Math.max(4, Math.min(100, Math.round(ctxPct))) : 4}%`)
+                        .bg(ctxCol),
+                    ),
+                )
+                .child(
+                  div()
+                    .font_family(monoFont())
+                    .text_size(8)
+                    .text_color(hasCtxPct ? pal.ink : t.dim)
+                    .child(hasCtxPct ? `${Math.round(ctxPct)}%` : "--"),
+                )
+                .when(liveWorkerCount > 0, (c) =>
+                  c.child(
+                    div()
+                      .px(2)
+                      .bg(withAlpha(t.working, "22"))
+                      .border_1()
+                      .border_color(withAlpha(t.working, "66"))
+                      .font_family(monoFont())
+                      .text_size(7.5)
+                      .font_bold()
+                      .text_color(t.working)
+                      .child(`W${liveWorkerCount}`),
+                  ),
+                ),
+            ),
         ),
       )
       .child(
@@ -7343,6 +7682,8 @@ export default class PiDeck extends View {
   openTitleModal() {
     this.hoveredSettledKey = null;
     this.hoveredTouchedKey = null;
+    this._activeHoverLensId = null;
+    this._activePopoverId = null;
     this.hoveredRoleId = null;
     this.hoveredSeqId = null;
     this.hoveredArchiveHeader = false;
@@ -7379,6 +7720,8 @@ export default class PiDeck extends View {
     if (!item?.name) return;
     this.hoveredSettledKey = null;
     this.hoveredTouchedKey = null;
+    this._activeHoverLensId = null;
+    this._activePopoverId = null;
     this.hoveredRoleId = null;
     this.hoveredSeqId = null;
     this.hoveredArchiveHeader = false;
@@ -7436,6 +7779,8 @@ export default class PiDeck extends View {
     if (!roleId) return;
     this.hoveredSettledKey = null;
     this.hoveredTouchedKey = null;
+    this._activeHoverLensId = null;
+    this._activePopoverId = null;
     this.hoveredRoleId = null;
     this.hoveredSeqId = null;
     this.hoveredArchiveHeader = false;
@@ -7576,6 +7921,9 @@ export default class PiDeck extends View {
   openLedgerModal() {
     this.hoveredSettledKey = null;
     this.hoveredTouchedKey = null;
+    this._workspaceReticleKey = null;
+    this._activeHoverLensId = null;
+    this._activePopoverId = null;
     this.hoveredRoleId = null;
     this.hoveredSeqId = null;
     this.hoveredArchiveHeader = false;
@@ -7750,14 +8098,36 @@ export default class PiDeck extends View {
     const sortMode = shared("agents.sort") === "grouped" ? "grouped" : "priority";
     const liveAgents = this.applyPendingPins(agents());
     this.trackAgentChanges(liveAgents, now);
-    const agentData = buildGlobalAgentGroups({
-      agents: liveAgents,
-      terminals: ctxData.terminals,
-      panes: ctxData.panes,
-      spaces: ctxData.spaces,
+    const agentChangedSig = Object.entries(this.agentChanged)
+      .map(([addr, entry]) => `${addr}:${entry?.s ?? entry?.status ?? ""}:${entry?.at ?? 0}`)
+      .join(",");
+    const agentSig = [
       sortMode,
-      changedMap: this.agentChanged,
-    });
+      liveAgents
+        .map(
+          (a) =>
+            `${a?.address ?? ""}:${a?.status ?? ""}:${a?.title ?? ""}:${a?.pinned ? 1 : 0}:${a?.paneId ?? a?.pane ?? ""}`,
+        )
+        .join("|"),
+      ctxData.focused?.pane ?? ctxData.focused?.terminal ?? "",
+      ctxData.terminals?.length ?? 0,
+      ctxData.spaces?.length ?? 0,
+      agentChangedSig,
+    ].join("||");
+    let agentData;
+    if (this._agentGroupsCache && this._agentGroupsCache.sig === agentSig) {
+      agentData = this._agentGroupsCache.data;
+    } else {
+      agentData = buildGlobalAgentGroups({
+        agents: liveAgents,
+        terminals: ctxData.terminals,
+        panes: ctxData.panes,
+        spaces: ctxData.spaces,
+        sortMode,
+        changedMap: this.agentChanged,
+      });
+      this._agentGroupsCache = { sig: agentSig, data: agentData };
+    }
     if (!checking() && !isFloat) {
       setAgentOrder(agentData.ordered.map((x) => x.agent.address));
     }
@@ -7804,18 +8174,78 @@ export default class PiDeck extends View {
     if (!checking() && targetId && !tel && !this.loadPending) {
       this.scheduleTelemetryRetry(cx);
     }
-    const workers = targetId
-      ? mergeWorkersWithLive({
+    let workers;
+    let workerParts;
+    if (targetId) {
+      const subMap = this.subTelemetryMap && typeof this.subTelemetryMap === "object"
+        ? this.subTelemetryMap
+        : {};
+      const subWorkerSigParts = [];
+      const seenSubAddrs = new Set();
+      if (Array.isArray(tel?.workers)) {
+        for (const w of tel.workers) {
+          const addr = w?.address;
+          if (!addr || seenSubAddrs.has(addr)) continue;
+          seenSubAddrs.add(addr);
+          subWorkerSigParts.push(`${addr}:${subMap[addr]?.updatedAt ?? ""}`);
+        }
+      }
+      for (const [addr, subTel] of Object.entries(subMap)) {
+        if (subTel?.parentAddress === targetId && !seenSubAddrs.has(addr)) {
+          seenSubAddrs.add(addr);
+          subWorkerSigParts.push(`${addr}:${subTel?.updatedAt ?? ""}`);
+        }
+      }
+      const termSig = (Array.isArray(ctxData.terminals) ? ctxData.terminals : [])
+        .map((k) => {
+          const st = typeof k?.status === "object" ? k.status?.state ?? "" : k?.status ?? "";
+          return `${k?.address ?? k?.id ?? ""}:${k?.state ?? ""}:${st}:${k?.title ?? ""}`;
+        })
+        .join("|");
+      const paneSig = (Array.isArray(ctxData.panes) ? ctxData.panes : [])
+        .map((p) => {
+          const st = typeof p?.status === "object" ? p.status?.state ?? "" : p?.status ?? "";
+          return `${p?.terminal ?? p?.id ?? ""}:${st}:${p?.title ?? ""}`;
+        })
+        .join("|");
+      const workersSig = [
+        targetId,
+        tel?.updatedAt ?? "",
+        tel?.workers?.length ?? 0,
+        tel?.harness?.workers?.length ?? 0,
+        tel?.harness?.updatedAt ?? "",
+        subWorkerSigParts.join(","),
+        termSig,
+        paneSig,
+      ].join("||");
+      if (this._workersMergeCache && this._workersMergeCache.sig === workersSig) {
+        workers = this._workersMergeCache.workers;
+        workerParts = this._workersMergeCache.workerParts;
+      } else {
+        workers = mergeWorkersWithLive({
           telemetry: tel,
           orchestratorId: targetId,
           terminals: ctxData.terminals,
           panes: ctxData.panes,
           subTelemetryMap: this.subTelemetryMap,
-        })
-      : [];
-    const workerParts = partitionWorkers(workers);
+        });
+        workerParts = partitionWorkers(workers);
+        this._workersMergeCache = { sig: workersSig, workers, workerParts };
+      }
+    } else {
+      workers = [];
+      workerParts = partitionWorkers(workers);
+    }
     const { live: liveWorkers, settled: settledWorkers, counts: workerCounts } = workerParts;
     const resolvedWorkerCounts = workerCounts;
+    const blockedWorkers = liveWorkers.filter((w) => w?.status === "blocked");
+    const hasIntercept = Boolean(tel?.cockpit?.pendingAsk || blockedWorkers.length > 0);
+    const hasOverdrive = Boolean(
+      (typeof tel?.contextPercent === "number" && tel.contextPercent >= 80) ||
+        (typeof tel?.context?.percent === "number" && tel.context.percent >= 80) ||
+        (resolvedWorkerCounts?.error || 0) > 0,
+    );
+    const tacticalAlert = hasIntercept ? "intercept" : hasOverdrive ? "overdrive" : null;
     const currLiveCount = liveWorkers.length;
     if (this._prevLiveWorkerCount > 0 && currLiveCount === 0 && settledWorkers.length > 0) {
       this.folds = { ...this.folds, harnessSettled: true };
@@ -7835,12 +8265,49 @@ export default class PiDeck extends View {
     this._darkState = darkState;
     this.ensureTickTimer(workerCounts.live > 0 || tel?.status === "working", cx);
 
-    const touchedData = mergeTouchedWithSubagents({
-      mainTouched: tel?.touched ?? null,
-      subTelemetryMap: this.subTelemetryMap,
-      orchestratorId: targetId,
-      workers,
-    });
+    const touchedSubSigParts = [];
+    const seenTouchedAddrs = new Set();
+    const touchedSubMap = this.subTelemetryMap && typeof this.subTelemetryMap === "object"
+      ? this.subTelemetryMap
+      : {};
+    for (const w of workers) {
+      const addr = w?.address ?? "";
+      const key = w?.id ?? addr;
+      const subTel = addr ? touchedSubMap[addr] : null;
+      if (addr) seenTouchedAddrs.add(addr);
+      touchedSubSigParts.push(
+        `${key}:${subTel?.updatedAt ?? ""}:${subTel?.touched?.updatedAt ?? ""}:${subTel?.touched?.files?.length ?? 0}`,
+      );
+    }
+    if (targetId) {
+      for (const [addr, subTel] of Object.entries(touchedSubMap)) {
+        if (subTel?.parentAddress === targetId && !seenTouchedAddrs.has(addr)) {
+          seenTouchedAddrs.add(addr);
+          touchedSubSigParts.push(
+            `${addr}:${subTel?.updatedAt ?? ""}:${subTel?.touched?.updatedAt ?? ""}:${subTel?.touched?.files?.length ?? 0}`,
+          );
+        }
+      }
+    }
+    const touchedSig = [
+      targetId ?? "",
+      tel?.touched?.updatedAt ?? "",
+      tel?.touched?.currentTurn ?? 0,
+      tel?.touched?.files?.length ?? 0,
+      touchedSubSigParts.join(","),
+    ].join("||");
+    let touchedData;
+    if (this._touchedMergeCache && this._touchedMergeCache.sig === touchedSig) {
+      touchedData = this._touchedMergeCache.touchedData;
+    } else {
+      touchedData = mergeTouchedWithSubagents({
+        mainTouched: tel?.touched ?? null,
+        subTelemetryMap: this.subTelemetryMap,
+        orchestratorId: targetId,
+        workers,
+      });
+      this._touchedMergeCache = { sig: touchedSig, touchedData };
+    }
     const touchedFiles = touchedData.files;
     const touchedTotals = touchedData.totals;
     const currentTurn = touchedData.currentTurn;
@@ -7945,7 +8412,9 @@ export default class PiDeck extends View {
             labelLoop = null,
             onClick,
           }) =>
-            wrapHoverLens({
+            wrapLazyHoverLens({
+              owner: this,
+              stateKey: "_activeHoverLensId",
               id: `${id}-lens`,
               anchor: "top_left",
               openDelay: 180,
@@ -7970,7 +8439,8 @@ export default class PiDeck extends View {
                       .when(Boolean(labelLoop), (el) => el.loop("opacity", labelLoop))
                       .child(label),
               }),
-              content: renderOpticalLensShell({
+              buildContent: () =>
+                renderOpticalLensShell({
                 width: 210,
                 accentCol: accentCol || t.accent,
                 eyebrow,
@@ -8213,145 +8683,204 @@ export default class PiDeck extends View {
               )
               // Layer 1B: 22px Fused Signal Rail (auto-hides when single focused agent)
               .when(Boolean(agentsEl), (body) => body.child(agentsEl))
-              // Layer 2: Centerpiece Monolith — COCKPIT Optical Core (no thick ear-tab header)
+              // Layer 2: Unified Mecha Chassis Stack (Bay 01 → Bus → Bay 02 → Bus → Bay 03 → Bus → Bay 04)
               .child(
-                v_flex()
-                  .w_full()
-                  .flex_none()
-                  .gap(0)
-                  // Flush compact badge bar ONLY for non-Pi focused targets
-                  .when(Boolean(nonPiTarget && headerBadgeAddr), (el) =>
-                    el.child(
-                      h_flex()
-                        .w_full()
-                        .h(18)
-                        .px(5)
-                        .gap(4)
-                        .items_center()
-                        .bg(MONOLITH_SURFACE.glassBg)
-                        .border_t(1)
-                        .border_l(1)
-                        .border_r(1)
-                        .border_color(MONOLITH_SURFACE.glassBorder)
-                        .font_family(monoFont())
-                        .text_size(8.5)
-                        .child(
-                          div()
-                            .size(4)
-                            .rounded_full()
-                            .bg(statusBadgeColor(headerBadgeStatus, t)),
-                        )
-                        .child(div().font_bold().text_color(pal.ink).child(headerBadgeAddr))
-                        .child(div().flex_1())
-                        .child(
-                          div()
-                            .font_bold()
-                            .text_color(headerBadgeStatus === "working" ? t.working : pal.steel)
-                            .child(headerBadgeStatus === "working" ? "WORKING" : "IDLE"),
-                        ),
-                    ),
-                  )
-                  // Flush cockpit / focused session card
-                  .when(Boolean(nonPiTarget), (el) =>
-                    el.child(this.renderNonPiCard(nonPiTarget, t)),
-                  )
-                  .when(!nonPiTarget && !targetId, (el) => el.child(this.renderEmptyState(t)))
-                  .when(!nonPiTarget && Boolean(targetId) && Boolean(tel), (e) =>
-                    e.child(this.renderSessionCard(tel, workers, workerCounts, touchedTotals, now, t)),
-                  )
-                  .when(!nonPiTarget && Boolean(targetId) && !tel, (e) =>
-                    e.child(
-                      div()
-                        .p(8)
-                        .bg(MONOLITH_SURFACE.glassBg)
-                        .border_1()
-                        .border_color(MONOLITH_SURFACE.glassBorder)
-                        .font_family(monoFont())
-                        .text_size(10)
-                        .text_color(t.dim)
-                        .child(`Waiting for telemetry from ${targetId}…`),
-                    ),
-                  ),
-              )
-              .when(hasHarnessWing, (el) => {
-                const wingBlocked = resolvedWorkerCounts.blocked > 0;
-                const wingLive = resolvedWorkerCounts.live > 0;
-                const bayAccent = wingBlocked
-                  ? t.blocked
-                  : wingLive
-                    ? t.working
-                    : t.accent;
-                return el.child(
-                  v_flex()
-                    .id("deck-harness-bay-shell")
-                    .relative()
+                (() => {
+                  const busBay1Active =
+                    darkState.mode === "alert" ||
+                    tel?.status === "working" ||
+                    Boolean(tel?.cockpit?.activeTool);
+                  const busBay1Col =
+                    darkState.mode === "alert"
+                      ? t.blocked
+                      : tel?.status === "working"
+                        ? t.working
+                        : t.accent;
+                  const busBay2Active =
+                    resolvedWorkerCounts.blocked > 0 || resolvedWorkerCounts.live > 0;
+                  const busBay2Col =
+                    resolvedWorkerCounts.blocked > 0
+                      ? t.blocked
+                      : resolvedWorkerCounts.live > 0
+                        ? t.working
+                        : t.accent;
+                  const busBay3Active =
+                    Array.isArray(tel?.skills?.loaded) && tel.skills.loaded.length > 0;
+                  const busBay3Col = busBay3Active ? (pal.cool || t.accent) : t.accent;
+
+                  return v_flex()
+                    .id("deck-chassis-stack")
                     .w_full()
                     .flex_none()
-                    .px(12)
-                    .pt(10)
-                    .pb(12)
-                    .overflow_hidden()
+                    .gap(0)
                     .child(
-                      renderBayArmorFrame({
-                        variant: "harness",
-                        fillFrom: "#13151a",
-                        fillTo: "#07090e",
-                        borderCol: wingBlocked
-                          ? withAlpha(t.blocked, "88")
-                          : wingLive
-                            ? withAlpha(t.working, "70")
-                            : "#ffffff1c",
-                        accentCol: bayAccent,
-                        leftRailCol:
-                          wingBlocked || wingLive ? bayAccent : withAlpha(bayAccent, "55"),
-                        leftRailPulse: (wingBlocked || wingLive) && mp.ambient,
-                        active: wingBlocked || wingLive,
-                      }),
-                    )
-                    // NERV armor-lock hazard chevron strip aligned to right(12)
-                    .child(
-                      div()
-                        .absolute()
-                        .top(2.5)
-                        .right(12)
-                        .child(
-                          renderHazardChevronStrip({
-                            width: 28,
-                            height: 3,
-                            col: withAlpha(bayAccent, "b8"),
-                          }),
-                        ),
-                    )
-                    .child(
-                      div()
-                        .relative()
+                      v_flex()
                         .w_full()
-                        .child(
-                          renderHarnessOpticalBay({
-                            deck: this,
-                            tel,
-                            workers,
-                            liveWorkers,
-                            settledWorkers,
-                            resolvedWorkerCounts,
-                            harnessWingOpen,
-                            harnessAutoActive,
-                            now,
-                            t,
-                          }),
+                        .flex_none()
+                        .gap(0)
+                        // Flush compact badge bar ONLY for non-Pi focused targets
+                        .when(Boolean(nonPiTarget && headerBadgeAddr), (el) =>
+                          el.child(
+                            h_flex()
+                              .w_full()
+                              .h(18)
+                              .px(5)
+                              .gap(4)
+                              .items_center()
+                              .bg(MONOLITH_SURFACE.glassBg)
+                              .border_t(1)
+                              .border_l(1)
+                              .border_r(1)
+                              .border_color(MONOLITH_SURFACE.glassBorder)
+                              .font_family(monoFont())
+                              .text_size(8.5)
+                              .child(
+                                div()
+                                  .size(4)
+                                  .rounded_full()
+                                  .bg(statusBadgeColor(headerBadgeStatus, t)),
+                              )
+                              .child(div().font_bold().text_color(pal.ink).child(headerBadgeAddr))
+                              .child(div().flex_1())
+                              .child(
+                                div()
+                                  .font_bold()
+                                  .text_color(headerBadgeStatus === "working" ? t.working : pal.steel)
+                                  .child(headerBadgeStatus === "working" ? "WORKING" : "IDLE"),
+                              ),
+                          ),
+                        )
+                        // Flush cockpit / focused session card
+                        .when(Boolean(nonPiTarget), (el) =>
+                          el.child(this.renderNonPiCard(nonPiTarget, t)),
+                        )
+                        .when(!nonPiTarget && !targetId, (el) => el.child(this.renderEmptyState(t)))
+                        .when(!nonPiTarget && Boolean(targetId) && Boolean(tel), (e) =>
+                          e.child(this.renderSessionCard(tel, workers, workerCounts, touchedTotals, now, t, tacticalAlert)),
+                        )
+                        .when(!nonPiTarget && Boolean(targetId) && !tel, (e) =>
+                          e.child(
+                            div()
+                              .p(8)
+                              .bg(MONOLITH_SURFACE.glassBg)
+                              .border_1()
+                              .border_color(MONOLITH_SURFACE.glassBorder)
+                              .font_family(monoFont())
+                              .text_size(10)
+                              .text_color(t.dim)
+                              .child(`Waiting for telemetry from ${targetId}…`),
+                          ),
                         ),
-                    ),
-                );
-              })
-              .when(Boolean(nonPiTarget && nonPiTarget.children?.length > 0), (el) =>
-                el.child(this.renderNonPiHarness(nonPiTarget.children, t)),
-              )
-              .when(!nonPiTarget && Boolean(targetId), (el) =>
-                el
-                  // Bay 03: NEURAL SKILLS Cartridge Rack
-                  .child(this.renderNeuralSkillsBay(tel, targetId, now, t))
-                  // Bay 04: WORKSPACE (unified clean obsidian bay when empty, armored list + 48px footer when populated)
-                  .child(
+                    )
+                    .when(hasHarnessWing, (el) => {
+                      const wingBlocked = resolvedWorkerCounts.blocked > 0;
+                      const wingLive = resolvedWorkerCounts.live > 0;
+                      const bayAccent = wingBlocked
+                        ? t.blocked
+                        : wingLive
+                          ? t.working
+                          : t.accent;
+                      return el
+                        .child(
+                          renderChassisBusConnector({
+                            active: busBay1Active || busBay2Active,
+                            accentCol: wingBlocked ? t.blocked : wingLive ? t.working : busBay1Col,
+                          }),
+                        )
+                        .child(
+                          v_flex()
+                            .id("deck-harness-bay-shell")
+                            .relative()
+                            .w_full()
+                            .flex_none()
+                            .px(12)
+                            .pt(10)
+                            .pb(12)
+                            .overflow_hidden()
+                            .child(
+                              renderBayArmorFrame({
+                                variant: "harness",
+                                fillFrom: "#13151a",
+                                fillTo: "#07090e",
+                                borderCol: wingBlocked
+                                  ? withAlpha(t.blocked, "88")
+                                  : wingLive
+                                    ? withAlpha(t.working, "70")
+                                    : "#ffffff1c",
+                                accentCol: bayAccent,
+                                leftRailCol:
+                                  wingBlocked || wingLive ? bayAccent : withAlpha(bayAccent, "55"),
+                                leftRailPulse: (wingBlocked || wingLive) && mp.ambient,
+                                active: wingBlocked || wingLive,
+                                alertMode: tacticalAlert,
+                              }),
+                            )
+                            // NERV armor-lock hazard chevron strip aligned to right(12)
+                            .child(
+                              div()
+                                .absolute()
+                                .top(2.5)
+                                .right(12)
+                                .child(
+                                  renderHazardChevronStrip({
+                                    width: 28,
+                                    height: 3,
+                                    col: withAlpha(bayAccent, "b8"),
+                                  }),
+                                ),
+                            )
+                            .child(
+                              div()
+                                .relative()
+                                .w_full()
+                                .child(
+                                  renderHarnessOpticalBay({
+                                    deck: this,
+                                    tel,
+                                    workers,
+                                    liveWorkers,
+                                    settledWorkers,
+                                    resolvedWorkerCounts,
+                                    harnessWingOpen,
+                                    harnessAutoActive,
+                                    now,
+                                    t,
+                                  }),
+                                ),
+                            ),
+                        );
+                    })
+                    .when(Boolean(nonPiTarget && nonPiTarget.children?.length > 0), (el) =>
+                      el
+                        .child(renderChassisBusConnector({ active: false, accentCol: t.accent }))
+                        .child(this.renderNonPiHarness(nonPiTarget.children, t)),
+                    )
+                    .when(!nonPiTarget && Boolean(targetId), (el) =>
+                      el
+                        .child(
+                          renderChassisBusConnector({
+                            active: hasHarnessWing
+                              ? busBay2Active || busBay3Active
+                              : busBay1Active || busBay3Active,
+                            accentCol: hasHarnessWing
+                              ? busBay2Active
+                                ? busBay2Col
+                                : busBay3Col
+                              : busBay1Active
+                                ? busBay1Col
+                                : busBay3Col,
+                          }),
+                        )
+                        // Bay 03: NEURAL SKILLS Cartridge Rack
+                        .child(this.renderNeuralSkillsBay(tel, targetId, now, t, tacticalAlert))
+                        .child(
+                          renderChassisBusConnector({
+                            active: busBay3Active || touchedFiles.length > 0,
+                            accentCol: busBay3Active ? busBay3Col : t.ansi3 || t.accent,
+                          }),
+                        )
+                        // Bay 04: WORKSPACE (unified clean obsidian bay when empty, armored list + 48px footer when populated)
+                        .child(
                     (() => {
                       const touchedAutoActive = touchedFiles.length > 0;
                       const touchedOpen = resolveDrawerOpenState(
@@ -8364,38 +8893,85 @@ export default class PiDeck extends View {
                         });
                       }
 
-                      const touchedActors = extractTouchedActors(touchedFiles);
-                      const activeActor =
-                        touchedActors.some((a) => a.id === this.touchedActorFilter)
-                          ? this.touchedActorFilter
-                          : "all";
-                      const isFiltered = activeActor !== "all";
-                      const filteredTouched = filterTouchedFiles(touchedFiles, activeActor);
-                      const filteredAdded = filteredTouched.reduce(
-                        (sum, f) => sum + Math.max(0, Number(f.added) || 0),
-                        0,
-                      );
-                      const filteredRemoved = filteredTouched.reduce(
-                        (sum, f) => sum + Math.max(0, Number(f.removed) || 0),
-                        0,
-                      );
-                      const totalFilteredChurn = filteredAdded + filteredRemoved;
-                      const maxChurn = Math.max(
-                        1,
-                        ...filteredTouched.map((f) => (Number(f.added) || 0) + (Number(f.removed) || 0)),
-                      );
-                      const hasOverflowFiles = filteredTouched.length > 6;
-                      const visibleRows =
-                        !this.touchedShowAll && hasOverflowFiles
-                          ? filteredTouched.slice(0, 6)
-                          : filteredTouched;
-                      const overflowFiles =
-                        !this.touchedShowAll && hasOverflowFiles
-                          ? filteredTouched.slice(6)
-                          : [];
-                      const treemapRects = computeDiffTreemapRects(filteredTouched, {
-                        maxTiles: 9,
-                      });
+                      const wsVmSig = `${targetId ?? ""}|${tel?.touched?.updatedAt ?? ""}|${touchedFiles.length}|${this.touchedActorFilter ?? "all"}|${this.touchedShowAll ? 1 : 0}`;
+                      let wsVm;
+                      if (this._workspaceVmCache && this._workspaceVmCache.sig === wsVmSig) {
+                        wsVm = this._workspaceVmCache.vm;
+                      } else {
+                        const actors = extractTouchedActors(touchedFiles);
+                        const activeActor =
+                          actors.some((a) => a.id === this.touchedActorFilter)
+                            ? this.touchedActorFilter
+                            : "all";
+                        const isFiltered = activeActor !== "all";
+                        const filteredTouched = filterTouchedFiles(touchedFiles, activeActor);
+                        const filteredAdded = filteredTouched.reduce(
+                          (sum, f) => sum + Math.max(0, Number(f.added) || 0),
+                          0,
+                        );
+                        const filteredRemoved = filteredTouched.reduce(
+                          (sum, f) => sum + Math.max(0, Number(f.removed) || 0),
+                          0,
+                        );
+                        const filteredTotals = {
+                          files: filteredTouched.length,
+                          added: filteredAdded,
+                          removed: filteredRemoved,
+                          churn: filteredAdded + filteredRemoved,
+                        };
+                        const maxChurn = Math.max(
+                          1,
+                          ...filteredTouched.map((f) => (Number(f.added) || 0) + (Number(f.removed) || 0)),
+                        );
+                        const hasOverflowFiles = filteredTouched.length > 5;
+                        const visibleRows =
+                          !this.touchedShowAll && hasOverflowFiles
+                            ? filteredTouched.slice(0, 5)
+                            : filteredTouched;
+                        const overflowFiles =
+                          !this.touchedShowAll && hasOverflowFiles
+                            ? filteredTouched.slice(5)
+                            : [];
+                        wsVm = {
+                          actors,
+                          activeActor,
+                          isFiltered,
+                          filteredTouched,
+                          filteredTotals,
+                          maxChurn,
+                          hasOverflowFiles,
+                          visibleRows,
+                          overflowFiles,
+                        };
+                        this._workspaceVmCache = { sig: wsVmSig, vm: wsVm };
+                      }
+                      const {
+                        actors: touchedActors,
+                        activeActor,
+                        isFiltered,
+                        filteredTouched,
+                        filteredTotals,
+                        maxChurn,
+                        hasOverflowFiles,
+                        visibleRows,
+                        overflowFiles,
+                      } = wsVm;
+                      const filteredAdded = filteredTotals.added;
+                      const filteredRemoved = filteredTotals.removed;
+                      const totalFilteredChurn = filteredTotals.churn;
+                      const maxTreemapTiles = 9;
+                      const treemapKey = `${maxTreemapTiles}|${filteredTouched.length}|${filteredTouched
+                        .map((f) => `${f.key}:${f.added || 0}:${f.removed || 0}:${f.mark || ""}`)
+                        .join(",")}`;
+                      let treemapRects;
+                      if (this._treemapCache && this._treemapCache.key === treemapKey) {
+                        treemapRects = this._treemapCache.rects;
+                      } else {
+                        treemapRects = computeDiffTreemapRects(filteredTouched, {
+                          maxTiles: maxTreemapTiles,
+                        });
+                        this._treemapCache = { key: treemapKey, rects: treemapRects };
+                      }
 
                       const filterTrigger = renderKeycap({
                         id: "deck-touched-filter-keycap",
@@ -8416,7 +8992,8 @@ export default class PiDeck extends View {
                           .child(String(filteredTouched.length)),
                       });
 
-                      const filterPopover = renderOpticalLensShell({
+                      const buildFilterPopover = () =>
+                        renderOpticalLensShell({
                         width: 224,
                         accentCol: isFiltered ? t.accent : pal.steel,
                         eyebrow: "TOUCHED // ACTOR FILTER",
@@ -8496,7 +9073,8 @@ export default class PiDeck extends View {
                             borderCol: withAlpha(t.accent, "48"),
                             accentCol: t.accent,
                             leftRailCol: withAlpha(t.accent, "b0"),
-                            active: true,
+                            active: filteredTouched.length > 0,
+                            alertMode: tacticalAlert,
                           }),
                         )
                         // Unified 18px Bay 04 Header Bar: `04 // WORKSPACE` · actor filter + `<N> FILES +A -R`
@@ -8508,11 +9086,13 @@ export default class PiDeck extends View {
                             active: true,
                             activeCol: t.accent,
                             right: [
-                              wrapPopoverLens({
+                              wrapLazyPopoverLens({
+                                owner: this,
+                                stateKey: "_activePopoverId",
                                 id: "deck-touched-filter-popover",
                                 anchor: "bottom_right",
                                 trigger: filterTrigger,
-                                content: filterPopover,
+                                buildContent: buildFilterPopover,
                               }),
                               renderBayStatusPill({
                                 showDot: false,
@@ -8594,7 +9174,7 @@ export default class PiDeck extends View {
                             ),
                         )
                         .when(touchedOpen, (e) => {
-                          const treemapH = 92;
+                          const treemapH = 78;
                           const treemapInnerH = treemapH - 2;
                           return e.child(
                             v_flex()
@@ -8721,16 +9301,7 @@ export default class PiDeck extends View {
                                             ),
                                         );
 
-                                      return posWrap.child(
-                                        wrapHoverLens({
-                                          id: `deck-treemap-overflow-lens-${rIdx}`,
-                                          anchor: "top_left",
-                                          openDelay: 120,
-                                          closeDelay: 220,
-                                          trigger: ovTrigger,
-                                          content: this.buildTouchedOverflowLoupe(ovFiles, t),
-                                        }),
-                                      );
+                                      return posWrap.child(ovTrigger);
                                     }
 
                                     const f = r.item;
@@ -8742,6 +9313,10 @@ export default class PiDeck extends View {
                                           : t.ansi3;
                                     const isHot = currentTurn > 0 && f.lastTurn >= currentTurn;
                                     const isSelected = this.selectedDiffKey === f.key;
+                                    const isReticleLocked = this._workspaceReticleKey === f.key;
+                                    const totalChurn = Math.max(1, (f.added || 0) + (f.removed || 0));
+                                    const addPct = Math.round(((f.added || 0) / totalChurn) * 100);
+                                    const remPct = 100 - addPct;
                                     const workerCol = f.workerRole
                                       ? (t[roleVisual(f.workerRole).colorKey] ?? t.accent)
                                       : t.accent;
@@ -8750,6 +9325,10 @@ export default class PiDeck extends View {
                                     );
                                     const showName = r.wPct >= 20 && tileH >= 14;
                                     const showPct = r.wPct >= 26 && tileH >= 28;
+                                    const showDiffStats =
+                                      r.wPct >= 36 &&
+                                      r.hPct >= 40 &&
+                                      (f.added > 0 || f.removed > 0);
 
                                     const tileEl = v_flex()
                                       .id(`deck-treemap-${f.key}`)
@@ -8766,28 +9345,38 @@ export default class PiDeck extends View {
                                       .border_color(
                                         isSelected
                                           ? "#eceae4aa"
-                                          : isHot
-                                            ? withAlpha(markColor, "cc")
-                                            : withAlpha(markColor, "52"),
+                                          : isReticleLocked
+                                            ? (markColor || "#f4f2ecaa")
+                                            : isHot
+                                              ? withAlpha(markColor, "cc")
+                                              : withAlpha(markColor, "52"),
                                       )
                                       .hover((s) =>
                                         s
                                           .bg(withAlpha(markColor, "38"))
                                           .border_color(withAlpha(markColor, "ee")),
                                       )
-                                      .on_hover((over, cx) => {
-                                        const prev = this.hoveredTouchedKey;
-                                        const next = over ? f.key : prev === f.key ? null : prev;
-                                        if (over) this.lastHoveredTouchedKey = f.key;
-                                        if (next !== prev) {
-                                          this.hoveredTouchedKey = next;
-                                          cx.notify();
-                                        }
-                                        if (over) this.maybeHydrateLoupePatch(f, cx);
-                                      })
                                       .on_mouse_down("left", stop)
                                       .on_click((_ev, cx) => this.selectFileDiff(f, cx))
-                                      .when(isHot && mp.ambient, (el) =>
+                                      .when(isReticleLocked, (el) =>
+                                        el
+                                          .child(
+                                            div()
+                                              .absolute()
+                                              .inset_0()
+                                              .bg("#ffffff10"),
+                                          )
+                                          .child(
+                                            div()
+                                              .absolute()
+                                              .top(0)
+                                              .left(0)
+                                              .right(0)
+                                              .h(1.5)
+                                              .bg(markColor || "#f4f2ec"),
+                                          ),
+                                      )
+                                      .when(!isReticleLocked && isHot && mp.ambient, (el) =>
                                         el.child(
                                           div()
                                             .absolute()
@@ -8803,6 +9392,26 @@ export default class PiDeck extends View {
                                               easing: "ease-in-out",
                                             }),
                                         ),
+                                      )
+                                      .child(
+                                        h_flex()
+                                          .absolute()
+                                          .bottom(0)
+                                          .left(0)
+                                          .right(0)
+                                          .h(2)
+                                          .child(
+                                            div()
+                                              .w(`${addPct}%`)
+                                              .h_full()
+                                              .bg(t.ansi2 || "#7fa882"),
+                                          )
+                                          .child(
+                                            div()
+                                              .w(`${remPct}%`)
+                                              .h_full()
+                                              .bg(t.ansi1 || "#d65d5a"),
+                                          ),
                                       )
                                       .when(Boolean(f.byWorker), (el) =>
                                         el.child(
@@ -8839,20 +9448,156 @@ export default class PiDeck extends View {
                                             .text_color(withAlpha(markColor, "ee"))
                                             .child(`${Math.round(r.sharePct)}%`),
                                         ),
+                                      )
+                                      .when(showDiffStats, (el) =>
+                                        el.child(
+                                          h_flex()
+                                            .absolute()
+                                            .bottom(4)
+                                            .right(5)
+                                            .gap(3)
+                                            .items_center()
+                                            .when(f.added > 0, (row) =>
+                                              row.child(
+                                                div()
+                                                  .font_family(monoFont())
+                                                  .text_size(7.5)
+                                                  .font_semibold()
+                                                  .line_height(1)
+                                                  .text_color(withAlpha(t.ansi2 || "#7fa882", "b8"))
+                                                  .child(`+${f.added}`),
+                                              ),
+                                            )
+                                            .when(f.removed > 0, (row) =>
+                                              row.child(
+                                                div()
+                                                  .font_family(monoFont())
+                                                  .text_size(7.5)
+                                                  .font_semibold()
+                                                  .line_height(1)
+                                                  .text_color(withAlpha(t.ansi1 || "#d65d5a", "b8"))
+                                                  .child(`-${f.removed}`),
+                                              ),
+                                            ),
+                                        ),
                                       );
 
                                     return posWrap.child(
-                                      wrapHoverLens({
-                                        id: `deck-treemap-lens-${f.key}`,
-                                        anchor: "top_left",
-                                        openDelay: 120,
-                                        closeDelay: 220,
-                                        trigger: tileEl,
-                                        content: this.buildTouchedFileLoupe(f, t),
+                                      tileEl.on_hover((over, cx) => {
+                                        if (this.closed || !over) return;
+                                        if (this._workspaceReticleKey !== f.key) {
+                                          this._workspaceReticleKey = f.key;
+                                          cx.notify();
+                                        }
                                       }),
                                     );
                                   }),
                                 ),
+                            )
+                            .child(
+                              (() => {
+                                const rf = this._workspaceReticleKey
+                                  ? filteredTouched.find((f) => f.key === this._workspaceReticleKey) || null
+                                  : null;
+                                const rfMark = rf ? rf.mark || "M" : null;
+                                const rfColor = rf
+                                  ? rfMark === "N"
+                                    ? t.ansi2
+                                    : rfMark === "D"
+                                      ? t.ansi1
+                                      : t.ansi3
+                                  : "#ffffff22";
+                                const rfPath = rf
+                                  ? rf.relPath || rf.displayLabel || rf.basename || ""
+                                  : "";
+                                const rfAdded = rf ? Math.max(0, Number(rf.added) || 0) : 0;
+                                const rfRemoved = rf ? Math.max(0, Number(rf.removed) || 0) : 0;
+
+                                return h_flex()
+                                  .id("deck-workspace-reticle-bar")
+                                  .w_full()
+                                  .h(20)
+                                  .pr(6)
+                                  .gap(5)
+                                  .items_center()
+                                  .bg("#07090d")
+                                  .border_1()
+                                  .border_color("#ffffff12")
+                                  .overflow_hidden()
+                                  .child(
+                                    div()
+                                      .w(2)
+                                      .h_full()
+                                      .flex_none()
+                                      .bg(rf ? rfColor : "#ffffff22"),
+                                  )
+                                  .when(Boolean(rf), (bar) =>
+                                    bar
+                                      .cursor_pointer()
+                                      .hover((s) => s.bg("#0c1018"))
+                                      .on_mouse_down("left", stop)
+                                      .on_click((_ev, cx) => this.selectFileDiff(rf, cx))
+                                      .child(
+                                        div()
+                                          .flex_none()
+                                          .font_family(monoFont())
+                                          .text_size(8)
+                                          .font_bold()
+                                          .text_color(rfColor)
+                                          .child(`⊹ [${rfMark}]`),
+                                      )
+                                      .child(
+                                        div()
+                                          .flex_1()
+                                          .min_w(0)
+                                          .truncate()
+                                          .font_family(monoFont())
+                                          .text_size(8)
+                                          .text_color("#eceae4")
+                                          .child(rfPath),
+                                      )
+                                      .child(
+                                        div()
+                                          .flex_none()
+                                          .font_family(monoFont())
+                                          .text_size(8)
+                                          .font_bold()
+                                          .text_color(t.ansi2)
+                                          .child(`+${rfAdded}`),
+                                      )
+                                      .child(
+                                        div()
+                                          .flex_none()
+                                          .font_family(monoFont())
+                                          .text_size(8)
+                                          .font_bold()
+                                          .text_color(t.ansi1)
+                                          .child(`-${rfRemoved}`),
+                                      )
+                                      .child(
+                                        div()
+                                          .flex_none()
+                                          .font_family(monoFont())
+                                          .text_size(7.5)
+                                          .font_bold()
+                                          .text_color(t.accent)
+                                          .child("[DIFF]"),
+                                      ),
+                                  )
+                                  .when(!rf, (bar) =>
+                                    bar.child(
+                                      div()
+                                        .w_full()
+                                        .truncate()
+                                        .font_family(monoFont())
+                                        .text_size(8)
+                                        .text_color("#6c7484")
+                                        .child(
+                                          `⊹ RETICLE READY // ${filteredTouched.length} FILES · CLICK FOR DIFF`,
+                                        ),
+                                    ),
+                                  );
+                              })(),
                             )
                             .child(
                               v_flex()
@@ -8915,27 +9660,17 @@ export default class PiDeck extends View {
                                                     .cursor_pointer()
                                             )
                                               .hover((s) => s.opacity(0.85))
+                                              .on_mouse_down("left", stop)
                                               .on_hover((over, cx) => {
-                                                const prev = this.hoveredTouchedKey;
-                                                const next = over ? f.key : prev === f.key ? null : prev;
-                                                if (over) this.lastHoveredTouchedKey = f.key;
-                                                if (next !== prev) {
-                                                  this.hoveredTouchedKey = next;
+                                                if (this.closed || !over) return;
+                                                if (this._workspaceReticleKey !== f.key) {
+                                                  this._workspaceReticleKey = f.key;
                                                   cx.notify();
                                                 }
-                                                if (over) this.maybeHydrateLoupePatch(f, cx);
                                               })
-                                              .on_mouse_down("left", stop)
                                               .on_click((_ev, cx) => this.selectFileDiff(f, cx));
 
-                                            return wrapHoverLens({
-                                              id: `deck-touched-fp-lens-${f.key}`,
-                                              anchor: "top_left",
-                                              openDelay: 120,
-                                              closeDelay: 220,
-                                              trigger: barEl,
-                                              content: this.buildTouchedFileLoupe(f, t),
-                                            });
+                                            return barEl;
                                           }),
                                         ),
                                     )
@@ -8987,7 +9722,7 @@ export default class PiDeck extends View {
                                           .text_size(8)
                                           .font_bold()
                                           .text_color(t.muted)
-                                          .child("▴ TOP 6"),
+                                          .child("▴ TOP 5"),
                                       }),
                                     ),
                                 ),
@@ -9005,6 +9740,8 @@ export default class PiDeck extends View {
                       }),
                     ),
                   ),
+                  );
+                })(),
               ),
           )
           .child(Scrollbar.vertical("deck-main-scroll").absolute().inset_0()),
