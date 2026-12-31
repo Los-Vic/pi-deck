@@ -1727,6 +1727,29 @@ export function resolveCompactionBudget({
   };
 }
 
+export function buildHeadroomFuelCells(pct, count = 12) {
+  const n = Math.max(1, Math.floor(Number.isFinite(count) ? count : 12));
+  const hasPct = typeof pct === "number" && Number.isFinite(pct);
+  const clamped = hasPct ? Math.max(0, Math.min(100, pct)) : 0;
+  const step = 100 / n;
+  const cells = [];
+  for (let i = 0; i < n; i++) {
+    const start = i * step;
+    const end = (i + 1) * step;
+    const fillRatio = hasPct ? Math.max(0, Math.min(1, (clamped - start) / step)) : 0;
+    cells.push({
+      index: i,
+      start,
+      end,
+      lit: fillRatio > 0,
+      fillRatio,
+      full: fillRatio >= 0.99,
+      partial: fillRatio > 0 && fillRatio < 0.99,
+    });
+  }
+  return cells;
+}
+
 export function formatContextHeroPctParts(pct) {
   if (typeof pct !== "number" || !Number.isFinite(pct)) {
     return { intText: "—", decText: "", unitText: "" };

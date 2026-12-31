@@ -614,33 +614,10 @@ export default class PiDeck extends View {
     this.folds = loadFolds();
     this._prevLiveWorkerCount = 0;
     this.spacesList = new DeckSpaceList(cx, !checking());
-    this.mainSteerOpen = false;
-    this.mainSteerDraft = "";
-    this.mainSteerFocused = false;
-    this.mainSteerInput = null;
     this.ledger24hTotal = null;
     this.ledgerLastReadAt = 0;
     this.piSettings = null;
     this.piSettingsLoadedAt = 0;
-    if (!checking()) {
-      this.mainSteerInput = InputState.new({
-        value: "",
-        placeholder: "Steer live session turn...",
-      });
-      this.mainSteerInput.on("change", (_e, cx) => {
-        this.mainSteerDraft = this.mainSteerInput?.value() ?? "";
-        cx.notify();
-      });
-      this.mainSteerInput.on("submit", (_e, cx) => this.submitMainSteer(cx));
-      this.mainSteerInput.on("focus", (_e, cx) => {
-        this.mainSteerFocused = true;
-        cx.notify();
-      });
-      this.mainSteerInput.on("blur", (_e, cx) => {
-        this.mainSteerFocused = false;
-        cx.notify();
-      });
-    }
     this.agentChanged = loadAgentChanged();
     this.pendingPins = new Map();
     this.writingPins = new Set();
@@ -782,9 +759,6 @@ export default class PiDeck extends View {
     this.workerSteerInput?.release();
     this.workerSteerInput = null;
     this.workerSteerOpen = false;
-    this.mainSteerInput?.release();
-    this.mainSteerInput = null;
-    this.mainSteerOpen = false;
     this.spacesList?.dispose();
     this.spacesList = null;
     this.titlebarTabs?.dispose();
@@ -947,29 +921,6 @@ export default class PiDeck extends View {
   abortMainTurn(cx) {
     if (!this.targetId) return;
     this.sendBridgeCommand(this.targetId, { type: "abort_turn" }, cx, "Abort turn failed");
-    cx?.notify();
-  }
-
-  toggleMainSteer(cx) {
-    this.mainSteerOpen = !this.mainSteerOpen;
-    if (this.mainSteerOpen && !checking()) {
-      this.mainSteerInput?.focus?.();
-    }
-    cx?.notify();
-  }
-
-  submitMainSteer(cx) {
-    const text = String(this.mainSteerInput?.value?.() ?? this.mainSteerDraft ?? "").trim();
-    if (!this.targetId || !text) return;
-    this.sendBridgeCommand(
-      this.targetId,
-      { type: "steer_turn", text, deliverAs: "steer" },
-      cx,
-      "Steer session failed",
-    );
-    this.mainSteerDraft = "";
-    this.mainSteerInput?.set_value?.("");
-    this.mainSteerOpen = false;
     cx?.notify();
   }
 
@@ -2951,54 +2902,6 @@ export default class PiDeck extends View {
                     ),
                   ),
               ),
-          )
-          // Row 1.5 (conditional): Live Inline Tactical Steering Bar
-          .when(Boolean(isWorking && this.mainSteerOpen && this.mainSteerInput), (el) =>
-            el.child(
-              h_flex()
-                .id("deck-main-steer-bar")
-                .relative()
-                .w_full()
-                .h(26)
-                .px(6)
-                .gap(5)
-                .items_center()
-                .bg(pal.wellBg)
-                .border_1()
-                .border_color(withAlpha(t.accent, "88"))
-                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .child(
-                  div()
-                    .flex_none()
-                    .font_family(monoFont())
-                    .text_size(9)
-                    .font_bold()
-                    .text_color(t.accent)
-                    .child("⌤"),
-                )
-                .child(
-                  div()
-                    .flex_1()
-                    .min_w(0)
-                    .child(Input.new(this.mainSteerInput).small().appearance(false)),
-                )
-                .child(
-                  div()
-                    .id("deck-main-steer-send")
-                    .flex_none()
-                    .px(5)
-                    .py(1.5)
-                    .bg(t.accent)
-                    .font_family(monoFont())
-                    .text_size(8.5)
-                    .font_bold()
-                    .text_color(pal.inkOnPlate)
-                    .cursor_pointer()
-                    .hover((s) => s.opacity(0.9))
-                    .on_click((_e, cx) => this.submitMainSteer(cx))
-                    .child("SEND"),
-                ),
-            ),
           )
           // Row 2: Full-Width Centered Primary Context HUD Dial
           .child(
@@ -7892,59 +7795,34 @@ export default class PiDeck extends View {
                       .child(div().flex_1())
                       .when(!nonPiTarget && mainWorking && Boolean(targetId), (el) => {
                         const headerCtrlPx = (this.panelWidth ?? 280) < 330 ? 4.5 : 5.5;
-                        return el
-                          .child(
-                            div()
-                              .id("deck-main-steer-btn")
-                              .relative()
-                              .flex_none()
-                              .h(18)
-                              .px(headerCtrlPx)
-                              .mb(2)
-                              .bg(this.mainSteerOpen ? t.accent : withAlpha(t.surface, "ee"))
-                              .border_1()
-                              .border_color(this.mainSteerOpen ? t.accent : withAlpha(t.accent, "88"))
-                              .font_family(monoFont())
-                              .text_size(8.5)
-                              .font_bold()
-                              .text_color(this.mainSteerOpen ? pal.inkOnPlate : pal.ink)
-                              .flex()
-                              .items_center()
-                              .cursor_pointer()
-                              .hover((s) => s.border_color(t.accent))
-                              .tooltip("Inline live steering instruction (steer_turn)")
-                              .on_mouse_down("left", stop)
-                              .on_click((_e, cx) => this.toggleMainSteer(cx))
-                              .child("⌤ STEER"),
-                          )
-                          .child(
-                            div()
-                              .id("deck-main-abort")
-                              .relative()
-                              .flex_none()
-                              .h(18)
-                              .px(headerCtrlPx)
-                              .mb(2)
-                              .bg(t.ansi1 || t.blocked)
-                              .font_family(monoFont())
-                              .text_size(8.5)
-                              .font_weight(800)
-                              .text_color(pal.inkOnPlate)
-                              .flex()
-                              .items_center()
-                              .cursor_pointer()
-                              .hover((s) => s.opacity(0.88))
-                              .tooltip("Soft-abort current main session turn")
-                              .on_mouse_down("left", stop)
-                              .on_click((_e, cx) => this.abortMainTurn(cx))
-                              .child("■ ABORT"),
-                          );
+                        return el.child(
+                          div()
+                            .id("deck-main-abort")
+                            .relative()
+                            .flex_none()
+                            .h(18)
+                            .px(headerCtrlPx)
+                            .mb(2)
+                            .bg(t.ansi1 || t.blocked)
+                            .font_family(monoFont())
+                            .text_size(8.5)
+                            .font_weight(800)
+                            .text_color(pal.inkOnPlate)
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .hover((s) => s.opacity(0.88))
+                            .tooltip("Soft-abort current main session turn")
+                            .on_mouse_down("left", stop)
+                            .on_click((_e, cx) => this.abortMainTurn(cx))
+                            .child("■ ABORT"),
+                        );
                       })
                       .when(Boolean(headerBadgeAddr), (el) => {
                         const headerPanelW = this.panelWidth ?? 280;
                         if (!nonPiTarget && tel) {
                           const isW = tel.status === "working";
-                          if (isW && headerPanelW < 340) return el;
+                          if (isW && headerPanelW < 260) return el;
                           const phaseMeta = cockpitPhaseMeta(tel.cockpit ?? null, isW, workerCounts.working ?? 0);
                           const phaseCol = t[phaseMeta.colorKey] ?? pal.steel;
                           const phaseElapsedMs =

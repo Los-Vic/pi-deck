@@ -24,6 +24,7 @@ import {
   formatContextHeroPctParts,
   buildOscilloscopeWaveform,
   buildMechaTachometerGeometry,
+  buildHeadroomFuelCells,
   DECK_TYPE_SCALE,
   motionPolicy,
   computeScannerRange,
@@ -420,9 +421,7 @@ export function renderContextHeroGauge(
         ? Math.max(0, Math.min(100, 100 - clampedPct))
         : null;
   const hasHeadroomGauge = typeof headroomFillPct === "number" && Number.isFinite(headroomFillPct);
-  const headroomFillFrom = withAlpha(bottomPlateColor, hasPct ? "34" : "18");
-  const headroomFillTo = withAlpha(bottomPlateColor, hasPct ? "14" : "0a");
-  const headroomFillFallback = withAlpha(bottomPlateColor, hasPct ? "24" : "12");
+  const headroomFuelCells = hasHeadroomGauge ? buildHeadroomFuelCells(headroomFillPct, 12) : [];
 
   return v_flex()
     .relative()
@@ -894,104 +893,94 @@ export function renderContextHeroGauge(
             )
             .when(!isCompactActive && Boolean(bottomPlateValue), (el) =>
               el.child(
-                div()
-                  .relative()
+                v_flex()
                   .w_full()
-                  .h(21)
-                  .bg("#040406dc")
-                  .border_1()
-                  .border_color(withAlpha(bottomPlateColor, "62"))
-                  .overflow_hidden()
-                  // Depleting oil/fuel fluid body (100% full at 0 tokens, drains to 0% at CMP)
-                  .when(hasHeadroomGauge && headroomFillPct > 0, (plate) =>
-                    plate.child(
-                      div()
-                        .id("deck-hud-to-cmp-fill")
-                        .absolute()
-                        .top(0)
-                        .bottom(2)
-                        .left(0)
-                        .w(`${headroomFillPct.toFixed(1)}%`)
-                        .overflow_hidden()
-                        .when(canPaint && Boolean(Background?.linear_gradient), (f) =>
-                          f.child(renderGradientOverlay(90, headroomFillFrom, headroomFillTo)),
-                        )
-                        .when(!canPaint || !Background?.linear_gradient, (f) =>
-                          f.bg(headroomFillFallback),
-                        )
-                        .when(headroomFillPct < 99.5, (f) =>
-                          f
-                            .border_r(1)
-                            .border_color(withAlpha(bottomPlateColor, hasPct ? "b8" : "55")),
-                        )
-                        .when(motion.spring, (f) =>
-                          f.spring("width", { response: 320, damping: 0.85 }),
-                        )
-                        .when(!motion.spring && motion.transitions, (f) =>
-                          f.transition("width", { duration: 240, easing: "ease-out" }),
-                        ),
-                    ),
-                  )
-                  // Bottom fluid-level rail (empty track + solid remaining bar)
-                  .when(hasHeadroomGauge, (plate) =>
-                    plate.child(
-                      div()
-                        .absolute()
-                        .left(0)
-                        .right(0)
-                        .bottom(0)
-                        .h(2)
-                        .bg("#ffffff0e")
-                        .overflow_hidden()
-                        .when(headroomFillPct > 0, (track) =>
-                          track.child(
-                            div()
-                              .id("deck-hud-to-cmp-rail")
-                              .h_full()
-                              .w(`${headroomFillPct.toFixed(1)}%`)
-                              .bg(bottomPlateColor)
-                              .when(motion.spring, (b) =>
-                                b.spring("width", { response: 320, damping: 0.85 }),
-                              )
-                              .when(!motion.spring && motion.transitions, (b) =>
-                                b.transition("width", { duration: 240, easing: "ease-out" }),
-                              ),
-                          ),
-                        ),
-                    ),
-                  )
+                  .gap(3.5)
+                  // Header row: TO CMP label + remaining token readout (fully decoupled from bar)
                   .child(
                     h_flex()
-                      .relative()
                       .w_full()
-                      .h_full()
-                      .pb(1)
-                      .items_center()
+                      .min_w(0)
+                      .items_baseline()
                       .justify_between()
+                      .gap(4)
                       .child(
                         h_flex()
-                          .h_full()
+                          .flex_none()
                           .items_center()
-                          .gap(4.5)
-                          .child(div().w(2.5).h_full().flex_none().bg(bottomPlateColor))
+                          .gap(3.5)
+                          .child(div().size(3.5).flex_none().bg(bottomPlateColor))
                           .child(
                             div()
                               .font_family(monoFont())
                               .text_size(7.5)
                               .font_semibold()
-                              .text_color(isOverGate ? alertCol : "#9ba2af")
+                              .text_color(isOverGate ? alertCol : "#8a919e")
                               .child(bottomPlateLabel),
                           ),
                       )
                       .child(
                         div()
-                          .pr(6)
+                          .min_w(0)
+                          .truncate()
                           .font_family(monoFont())
-                          .text_size(9.5)
+                          .text_size(10)
                           .font_bold()
                           .text_color(bottomPlateColor)
                           .child(bottomPlateValue),
                       ),
+                  )
+                  // 12-cell segmented mecha fuel/oil gauge (6+6 banks, drains right-to-left)
+                  .when(hasHeadroomGauge, (box) =>
+                    box.child(
+                      h_flex()
+                        .w_full()
+                        .h(11)
+                        .px(2.5)
+                        .py(2)
+                        .gap(1.5)
+                        .items_center()
+                        .bg("#040406dc")
+                        .border_1()
+                        .border_color(withAlpha(bottomPlateColor, isOverGate ? "78" : "40"))
+                        .children(
+                          headroomFuelCells.map((cell) => {
+                            const isBankSplit = cell.index === 5;
+                            if (cell.full) {
+                              return div()
+                                .flex_1()
+                                .h_full()
+                                .bg(bottomPlateColor)
+                                .when(!hasPct, (c) => c.opacity(0.45))
+                                .when(isBankSplit, (c) => c.mr(1.5));
+                            }
+                            if (cell.partial) {
+                              return div()
+                                .flex_1()
+                                .h_full()
+                                .bg("#14161bcc")
+                                .border_1()
+                                .border_color("#ffffff16")
+                                .overflow_hidden()
+                                .when(isBankSplit, (c) => c.mr(1.5))
+                                .child(
+                                  div()
+                                    .h_full()
+                                    .w(`${Math.max(14, Math.round(cell.fillRatio * 100))}%`)
+                                    .bg(bottomPlateColor)
+                                    .when(!hasPct, (c) => c.opacity(0.45)),
+                                );
+                            }
+                            return div()
+                              .flex_1()
+                              .h_full()
+                              .bg("#14161bcc")
+                              .border_1()
+                              .border_color(isOverGate ? withAlpha(alertCol, "2a") : "#ffffff12")
+                              .when(isBankSplit, (c) => c.mr(1.5));
+                          }),
+                        ),
+                    ),
                   ),
               ),
             ),

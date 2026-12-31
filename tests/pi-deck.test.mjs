@@ -86,6 +86,7 @@ const {
   partitionAgentPods,
   summarizeTurnPhaseSpectrum,
   buildMechaTachometerGeometry,
+  buildHeadroomFuelCells,
 } = await import(modelUrl);
 
 test("safeTerminalFileId sanitizes unsafe filename chars", () => {
@@ -2583,6 +2584,25 @@ test("resolveCompactionBudget computes custom gate, headroom, spillover, and def
   assert.equal(disabled.compactAtPct, null);
   assert.equal(disabled.toCompactPct, null);
   assert.equal(disabled.spilloverTokens, 0);
+});
+
+test("buildHeadroomFuelCells produces full, draining partial, and empty discrete fuel cells", () => {
+  const full = buildHeadroomFuelCells(100, 12);
+  assert.equal(full.length, 12);
+  assert.ok(full.every((c) => c.full && c.lit && !c.partial));
+
+  const mid = buildHeadroomFuelCells(62.5, 12); // 7.5 cells -> 7 full, 1 half, 4 empty
+  assert.equal(mid.filter((c) => c.full).length, 7);
+  assert.equal(mid.filter((c) => c.partial).length, 1);
+  assert.equal(mid[7].partial, true);
+  assert.ok(Math.abs(mid[7].fillRatio - 0.5) < 1e-9);
+  assert.equal(mid.filter((c) => !c.lit).length, 4);
+
+  const empty = buildHeadroomFuelCells(0, 12);
+  assert.ok(empty.every((c) => !c.lit && !c.full && !c.partial && c.fillRatio === 0));
+
+  const invalid = buildHeadroomFuelCells(null, 12);
+  assert.ok(invalid.every((c) => !c.lit && c.fillRatio === 0));
 });
 
 test("formatContextHeroPctParts splits integer, decimal, and unit with immediate non-zero feedback", () => {
