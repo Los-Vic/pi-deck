@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160" fill="none" stroke="currentColor" stroke-linecap="butt">
+  <!-- 4 asymmetric inner tracking arcs (r = 66) -->
+  <path d="M 134.06 42.14 A 66 66 0 0 1 139.82 107.89" stroke-width="0.85" stroke-opacity="0.85"/>
+  <path d="M 114.97 135.97 A 66 66 0 0 1 45.03 135.97" stroke-width="0.7" stroke-opacity="0.52"/>
+  <path d="M 20.18 107.89 A 66 66 0 0 1 27.99 39.37" stroke-width="0.85" stroke-opacity="0.85"/>
+  <path d="M 53.15 19.71 A 66 66 0 0 1 114.97 24.03" stroke-width="0.75" stroke-opacity="0.68"/>
+  <!-- Fine inner aperture sight brackets (r = 54) -->
+  <path d="M 131.36 63.31 A 54 54 0 0 1 131.36 96.69" stroke-width="0.6" stroke-opacity="0.48"/>
+  <path d="M 28.64 96.69 A 54 54 0 0 1 28.64 63.31" stroke-width="0.6" stroke-opacity="0.48"/>
+  <!-- 4 micro radial optical witness ticks -->
+  <line x1="146.00" y1="80.00" x2="151.50" y2="80.00" stroke-width="0.9" stroke-opacity="0.9"/>
+  <line x1="14.00" y1="80.00" x2="8.50" y2="80.00" stroke-width="0.9" stroke-opacity="0.9"/>
+  <line x1="80.00" y1="14.00" x2="80.00" y2="8.00" stroke-width="0.9" stroke-opacity="0.92"/>
+  <line x1="80.00" y1="146.00" x2="80.00" y2="151.50" stroke-width="0.75" stroke-opacity="0.6"/>
+  <!-- Micro tracking lock pips (0 / 180 / 270 deg) -->
+  <polygon points="80.0,15.5 77.6,10.5 82.4,10.5" fill="currentColor" stroke="none" fill-opacity="0.9"/>
+  <rect x="132.5" y="78.8" width="2.4" height="2.4" fill="currentColor" stroke="none" fill-opacity="0.8"/>
+  <rect x="25.1" y="78.8" width="2.4" height="2.4" fill="currentColor" stroke="none" fill-opacity="0.8"/>
+  <!-- Subtle 45 deg micro witness dots -->
+  <line x1="126.67" y1="33.33" x2="129.50" y2="30.50" stroke-width="0.7" stroke-opacity="0.55"/>
+  <line x1="33.33" y1="126.67" x2="30.50" y2="129.50" stroke-width="0.7" stroke-opacity="0.55"/>
+  <line x1="33.33" y1="33.33" x2="30.50" y2="30.50" stroke-width="0.7" stroke-opacity="0.55"/>
+  <line x1="126.67" y1="126.67" x2="129.50" y2="129.50" stroke-width="0.7" stroke-opacity="0.55"/>
+</svg>

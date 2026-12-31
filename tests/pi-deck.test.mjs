@@ -63,6 +63,7 @@ const {
   motionPolicy,
   standbyBreathSpec,
   standbySpinMs,
+  standbySweepSpec,
   phaseFramesSpec,
   buildMechaRelayFrames,
   buildMonolithicFcsSeamGeometry,
@@ -1997,7 +1998,7 @@ test("standbyBreathSpec and standbySpinMs stratify FULL, SUBTLE, and OFF persist
   const subtleMp = motionPolicy("subtle");
   const offMp = motionPolicy("off");
 
-  // FULL enables all 12 persistent standby channels with strict LoopPolicy keys
+  // FULL enables all 14 persistent standby channels with strict LoopPolicy keys
   const fullKinds = [
     "gyroGlow",
     "reticleBreath",
@@ -2011,6 +2012,8 @@ test("standbyBreathSpec and standbySpinMs stratify FULL, SUBTLE, and OFF persist
     "motionKey",
     "rulerWidth",
     "rulerOpacity",
+    "crosshairTick",
+    "chinLed",
   ];
   for (const kind of fullKinds) {
     const spec = standbyBreathSpec(fullMp, kind);
@@ -2030,9 +2033,11 @@ test("standbyBreathSpec and standbySpinMs stratify FULL, SUBTLE, and OFF persist
   assert.equal(standbyBreathSpec(subtleMp, "prismRim"), null);
   assert.equal(standbyBreathSpec(subtleMp, "rulerWidth"), null);
   assert.equal(standbyBreathSpec(subtleMp, "rulerOpacity"), null);
+  assert.equal(standbyBreathSpec(subtleMp, "crosshairTick"), null);
   assert.ok(standbyBreathSpec(subtleMp, "leftRail"));
   assert.ok(standbyBreathSpec(subtleMp, "spaceBus"));
   assert.ok(standbyBreathSpec(subtleMp, "motionKey"));
+  assert.ok(standbyBreathSpec(subtleMp, "chinLed"));
 
   // OFF disables every channel completely
   for (const kind of fullKinds) {
@@ -2040,13 +2045,33 @@ test("standbyBreathSpec and standbySpinMs stratify FULL, SUBTLE, and OFF persist
   }
   assert.equal(standbyBreathSpec(fullMp, "unknownKind"), null);
 
-  // Reticle spin: FULL spins slowly when idle and faster when working; SUBTLE spins only when working; OFF never spins
+  // Dual-speed orbital spins: FULL spins outerOrbit (56s) + innerReticle (22s) when idle;
+  // SUBTLE spins only when working; OFF never spins
+  assert.equal(standbySpinMs(fullMp, "outerOrbit", false), 56000);
+  assert.equal(standbySpinMs(fullMp, "outerOrbit", true), 16000);
+  assert.equal(standbySpinMs(fullMp, "innerReticle", false), 22000);
+  assert.equal(standbySpinMs(fullMp, "innerReticle", true), 8000);
+  assert.equal(standbySpinMs(subtleMp, "outerOrbit", false), null);
+  assert.equal(standbySpinMs(subtleMp, "outerOrbit", true), 24000);
+  assert.equal(standbySpinMs(subtleMp, "innerReticle", false), null);
+  assert.equal(standbySpinMs(subtleMp, "innerReticle", true), 14000);
+  assert.equal(standbySpinMs(offMp, "outerOrbit", true), null);
+  assert.equal(standbySpinMs(offMp, "innerReticle", true), null);
   assert.equal(standbySpinMs(fullMp, "reticle", false), 30000);
   assert.equal(standbySpinMs(fullMp, "reticle", true), 11000);
-  assert.equal(standbySpinMs(subtleMp, "reticle", false), null);
-  assert.equal(standbySpinMs(subtleMp, "reticle", true), 15000);
-  assert.equal(standbySpinMs(offMp, "reticle", false), null);
-  assert.equal(standbySpinMs(offMp, "reticle", true), null);
+
+  // Positional sweeps (optical scanline + counter-phase HUD rail verniers) are FULL-only
+  const scan = standbySweepSpec(fullMp, "scanline", 10, 170);
+  assert.deepEqual(scan, { from: 10, to: 170, period: 6800, easing: "ease-in-out" });
+  const leftV = standbySweepSpec(fullMp, "tapeLeft", 6, 138);
+  const rightV = standbySweepSpec(fullMp, "tapeRight", 6, 138);
+  assert.equal(leftV.from, 6);
+  assert.equal(leftV.to, 138);
+  assert.equal(rightV.from, 138);
+  assert.equal(rightV.to, 6);
+  assert.equal(standbySweepSpec(subtleMp, "scanline", 10, 170), null);
+  assert.equal(standbySweepSpec(offMp, "tapeLeft", 6, 138), null);
+  assert.equal(standbySweepSpec(fullMp, "scanline", 100, 50), null);
 });
 
 test("phaseFramesSpec differentiates tool, streaming, blocked, and thinking phases", () => {

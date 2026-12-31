@@ -644,6 +644,7 @@ export default class PiDeck extends View {
     this.writingPins = new Set();
     this.hoveredAgent = null;
     this.hoveredTouchedKey = null;
+    this.lastHoveredTouchedKey = null;
     this.hoveredSettledKey = null;
     this.hoveredRoleId = null;
     this.hoveredSeqId = null;
@@ -5257,7 +5258,8 @@ export default class PiDeck extends View {
       ? String(file.workerRole || "SUB").toUpperCase()
       : "MAIN";
     const fullPath = file.relPath || file.displayLabel || name;
-    const isPreviewActive = this.hoveredTouchedKey === file.key;
+    const isPreviewActive =
+      this.hoveredTouchedKey === file.key || this.lastHoveredTouchedKey === file.key;
     let previewRows = [];
     if (isPreviewActive) {
       const patchText = this.resolveTouchedLoupePatch(file);
@@ -5471,6 +5473,7 @@ export default class PiDeck extends View {
       .on_hover((over, cx) => {
         const prev = this.hoveredTouchedKey;
         const next = over ? file.key : prev === file.key ? null : prev;
+        if (over) this.lastHoveredTouchedKey = file.key;
         if (next !== prev) {
           this.hoveredTouchedKey = next;
           cx.notify();
@@ -8684,6 +8687,7 @@ export default class PiDeck extends View {
                                       .on_hover((over, cx) => {
                                         const prev = this.hoveredTouchedKey;
                                         const next = over ? f.key : prev === f.key ? null : prev;
+                                        if (over) this.lastHoveredTouchedKey = f.key;
                                         if (next !== prev) {
                                           this.hoveredTouchedKey = next;
                                           cx.notify();
@@ -8826,6 +8830,7 @@ export default class PiDeck extends View {
                                               .on_hover((over, cx) => {
                                                 const prev = this.hoveredTouchedKey;
                                                 const next = over ? f.key : prev === f.key ? null : prev;
+                                                if (over) this.lastHoveredTouchedKey = f.key;
                                                 if (next !== prev) {
                                                   this.hoveredTouchedKey = next;
                                                   cx.notify();

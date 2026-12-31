@@ -9,6 +9,7 @@ import {
   buildStrokePath,
   buildPolygonFill,
   getCachedLinearGradient,
+  renderGradientOverlay,
   renderOpticalGlow,
   renderCrispText,
   renderRegistrationMark,
@@ -31,6 +32,7 @@ import {
   motionPolicy,
   standbyBreathSpec,
   standbySpinMs,
+  standbySweepSpec,
 } from "./deck_model.js";
 
 const GYRO_PATH_CACHE_MAX = 64;
@@ -107,18 +109,18 @@ function buildMonumentalGyroGeometry({
     typeof visorWidth === "number" && Number.isFinite(visorWidth) && visorWidth > 80
       ? visorWidth
       : 260;
-  const safeH = Math.max(150, Math.round(Number(tier1H) || 192));
+  const safeH = Math.max(150, Math.round(Number(tier1H) || 186));
   const canvasW = Math.max(160, Math.round(safeW));
   const cx = canvasW * 0.5;
-  const cy = safeH * 0.5;
+  const cy = safeH * 0.48;
 
-  const maxVertOuter = safeH * 0.5 - 4;
-  const maxHorizOuter = Math.max(58, safeW * 0.5 - tapeClearPx);
+  const maxVertOuter = Math.min(cy - 3, safeH - cy - 3);
+  const maxHorizOuter = Math.max(60, safeW * 0.5 - tapeClearPx);
   const maxAllowedR = Math.min(maxVertOuter, maxHorizOuter);
-  // Ring ratios relative to bezel R: compassR = 1.08 * R, clawOuterR = 1.135 * R
-  const outerR = Math.max(48, Math.min(82, Math.floor((maxAllowedR / 1.135) * 2) / 2));
-  const compassR = outerR * 1.08;
-  const clawOuterR = outerR * 1.135;
+  // Ring ratios relative to bezel R: compassR = 1.075 * R, clawOuterR = 1.125 * R
+  const outerR = Math.max(48, Math.min(84, Math.floor((maxAllowedR / 1.125) * 2) / 2));
+  const compassR = outerR * 1.075;
+  const clawOuterR = outerR * 1.125;
   const sizeTier = outerR < 65 ? "sm" : outerR >= 78 ? "lg" : "md";
 
   const startDeg = 132;
@@ -282,20 +284,27 @@ function buildMonumentalGyroGeometry({
     });
   }
   const compassOuterArcs = [
-    buildArcPolyline(compassR + 1.0, 10, 80, 14),
-    buildArcPolyline(compassR + 1.0, 100, 170, 14),
-    buildArcPolyline(compassR + 1.0, 190, 260, 14),
-    buildArcPolyline(compassR + 1.0, 280, 350, 14),
+    buildArcPolyline(compassR + 1.2, 12, 78, 14),
+    buildArcPolyline(compassR + 1.2, 102, 168, 14),
+    buildArcPolyline(compassR + 1.2, 192, 258, 14),
+    buildArcPolyline(compassR + 1.2, 282, 348, 14),
   ];
-  const lockClaws = [0, 90, 180, 270].map((deg) => ({
+  const compassSubArcs = [
+    buildArcPolyline(compassR + 3.4, 24, 66, 10),
+    buildArcPolyline(compassR + 3.4, 114, 156, 10),
+    buildArcPolyline(compassR + 3.4, 204, 246, 10),
+    buildArcPolyline(compassR + 3.4, 294, 336, 10),
+  ];
+  // Delicate precision cardinal witness brackets (0 / 180 / 270 deg)
+  const lockClaws = [0, 180, 270].map((deg) => ({
     deg,
     poly: [
-      ptAt(compassR - 2.4, deg - 5.2),
-      ptAt(compassR - 2.4, deg + 5.2),
-      ptAt(clawOuterR, deg + 3.2),
-      ptAt(clawOuterR, deg - 3.2),
+      ptAt(compassR - 1.5, deg - 3.6),
+      ptAt(compassR - 1.5, deg + 3.6),
+      ptAt(clawOuterR, deg + 1.8),
+      ptAt(clawOuterR, deg - 1.8),
     ],
-    notchPts: [ptAt(outerR + 2.2, deg), ptAt(compassR - 3.2, deg)],
+    notchPts: [ptAt(outerR + 2.0, deg), ptAt(compassR - 1.8, deg)],
   }));
 
   // Ring 1: Interrupted Outer Ballistic Compass Bezel + Inner Lens Ring
@@ -375,6 +384,7 @@ function buildMonumentalGyroGeometry({
     fuelSegments,
     compassTicks,
     compassOuterArcs,
+    compassSubArcs,
     lockClaws,
     bezelArcs,
     innerLensArc,
@@ -407,17 +417,20 @@ function buildMonumentalGyroStaticPaths({ compactAtPct = null, visorWidth = 260,
     const compassTickPaths = geo.compassTicks
       .map((tk) => ({
         isMajor: tk.isMajor,
-        path: buildStrokePath(tk.pts, tk.isMajor ? 1.15 : 0.75, false),
+        path: buildStrokePath(tk.pts, tk.isMajor ? 1.0 : 0.65, false),
       }))
       .filter((tk) => Boolean(tk.path));
     const compassOuterPaths = geo.compassOuterArcs
       .map((pts) => buildStrokePath(pts, 0.85, false))
       .filter(Boolean);
+    const compassSubPaths = geo.compassSubArcs
+      .map((pts) => buildStrokePath(pts, 0.65, false))
+      .filter(Boolean);
     const lockClawPaths = geo.lockClaws.map((cl) => ({
       deg: cl.deg,
       fillPath: buildPolygonFill(cl.poly),
       strokePath: buildStrokePath(cl.poly, 0.75, true),
-      notchPath: buildStrokePath(cl.notchPts, 1.3, false),
+      notchPath: buildStrokePath(cl.notchPts, 1.15, false),
     }));
     const segmentPaths = geo.segments.map((seg) => ({
       index: seg.index,
@@ -455,6 +468,7 @@ function buildMonumentalGyroStaticPaths({ compactAtPct = null, visorWidth = 260,
       coreShieldPath,
       compassTickPaths,
       compassOuterPaths,
+      compassSubPaths,
       lockClawPaths,
       segmentPaths,
       fuelSocketPaths,
@@ -464,6 +478,99 @@ function buildMonumentalGyroStaticPaths({ compactAtPct = null, visorWidth = 260,
       tickPaths,
       minorTickPaths,
       compactionGatePath,
+    };
+  });
+}
+
+/**
+ * Hairline Aerospace HUD Optical Field for Tier 1 (FCS Visor 3.0).
+ * Zero chunky polygons: uses 0.75px viewfinder corner brackets, micro '+'
+ * registration marks, broken horizontal sightlines, and a whisper-thin
+ * bottom datum underline to create deep optical sight spatial framing.
+ */
+function buildOpticalFieldStaticPaths({
+  visorWidth = 260,
+  tier1H = 186,
+  tapeW = 28,
+  outerR = 78,
+  compassR = 84,
+  cy = 89,
+}) {
+  const W = Math.max(160, Math.round((Number(visorWidth) || 260) / 8) * 8);
+  const H = Math.max(150, Math.round(Number(tier1H) || 186));
+  const cx = W * 0.5;
+  const key = `mecha-optical-field-v3:${W}:${H}:${tapeW}:${Math.round(outerR * 2)}`;
+  return getCachedGyroEntry(key, () => {
+    const p = (x, y) => [
+      `${((x / W) * 100).toFixed(2)}%`,
+      `${((y / H) * 100).toFixed(2)}%`,
+    ];
+
+    const railClearX = Math.max(26, tapeW + 7);
+    const arm = 8;
+    const insetY = 5;
+
+    // 4 crisp 8px L-shaped optical viewfinder corner brackets (inset clear of HUD tapes)
+    const viewfinderPaths = [
+      buildStrokePath([p(railClearX, insetY + arm), p(railClearX, insetY), p(railClearX + arm, insetY)], 0.85, false),
+      buildStrokePath([p(W - railClearX - arm, insetY), p(W - railClearX, insetY), p(W - railClearX, insetY + arm)], 0.85, false),
+      buildStrokePath([p(railClearX, H - insetY - arm), p(railClearX, H - insetY), p(railClearX + arm, H - insetY)], 0.85, false),
+      buildStrokePath([p(W - railClearX - arm, H - insetY), p(W - railClearX, H - insetY), p(W - railClearX, H - insetY - arm)], 0.85, false),
+    ].filter(Boolean);
+
+    // 4 delicate micro '+' registration crosshairs tucked cleanly into the 4 optical corners
+    const cxOffX = railClearX + 12;
+    const cxOffY = 17;
+    const cr = 2.6;
+    const crossCoords = [
+      [cxOffX, cxOffY],
+      [W - cxOffX, cxOffY],
+      [cxOffX, H - cxOffY],
+      [W - cxOffX, H - cxOffY],
+    ];
+    const crosshairPaths = [];
+    for (const [qx, qy] of crossCoords) {
+      const hLine = buildStrokePath([p(qx - cr, qy), p(qx + cr, qy)], 0.7, false);
+      const vLine = buildStrokePath([p(qx, qy - cr), p(qx, qy + cr)], 0.7, false);
+      if (hLine) crosshairPaths.push(hLine);
+      if (vLine) crosshairPaths.push(vLine);
+    }
+
+    // Fine broken horizontal sightlines (0.75px) + 2 tiny datum ticks linking Gyro to HUD tapes
+    const sightOuterL = railClearX - 1;
+    const sightInnerL = Math.max(sightOuterL + 4, cx - compassR - 3);
+    const sightOuterR = W - railClearX + 1;
+    const sightInnerR = Math.min(sightOuterR - 4, cx + compassR + 3);
+    const sightlinePaths = [];
+    if (sightInnerL > sightOuterL + 3) {
+      const midL = (sightOuterL + sightInnerL) * 0.5;
+      sightlinePaths.push(
+        buildStrokePath([p(sightOuterL, cy), p(midL - 2, cy)], 0.75, false),
+        buildStrokePath([p(midL + 2, cy), p(sightInnerL, cy)], 0.75, false),
+        buildStrokePath([p(sightOuterL + 2, cy - 16), p(sightOuterL + 6, cy - 16)], 0.65, false),
+        buildStrokePath([p(sightOuterL + 2, cy + 16), p(sightOuterL + 6, cy + 16)], 0.65, false),
+      );
+    }
+    if (sightOuterR > sightInnerR + 3) {
+      const midR = (sightOuterR + sightInnerR) * 0.5;
+      sightlinePaths.push(
+        buildStrokePath([p(sightInnerR, cy), p(midR - 2, cy)], 0.75, false),
+        buildStrokePath([p(midR + 2, cy), p(sightOuterR, cy)], 0.75, false),
+        buildStrokePath([p(sightOuterR - 6, cy - 16), p(sightOuterR - 2, cy - 16)], 0.65, false),
+        buildStrokePath([p(sightOuterR - 6, cy + 16), p(sightOuterR - 2, cy + 16)], 0.65, false),
+      );
+    }
+
+    // Whisper-thin 12-o'clock top witness datum tick & 6-o'clock floating throat baseline hairline
+    const topWitnessPath = buildStrokePath([p(cx, 2), p(cx, 7)], 0.8, false);
+    const bottomBaselinePath = buildStrokePath([p(cx - 22, H - 3), p(cx + 22, H - 3)], 0.75, false);
+
+    return {
+      viewfinderPaths,
+      crosshairPaths,
+      sightlinePaths: sightlinePaths.filter(Boolean),
+      topWitnessPath,
+      bottomBaselinePath,
     };
   });
 }
@@ -512,6 +619,8 @@ function renderFighterHudTape({
   showFillBar = false,
   canPaint = true,
   dim = false,
+  vernierSpec = null,
+  vernierCol = "#94a3b8",
 }) {
   const isLeft = side === "left";
   const safeRailH = Math.max(80, Math.round(Number(railH) || 156));
@@ -554,7 +663,7 @@ function renderFighterHudTape({
     .justify_between()
     .py(9)
     .gap(4)
-    .opacity(dim ? 0.36 : 0.96)
+    .opacity(dim ? 0.54 : 0.96)
     // Vertical calibrated rail zone (exact px height for dead-center caret alignment)
     .child(
       div()
@@ -583,6 +692,20 @@ function renderFighterHudTape({
                   .bg(barColor),
               ),
             ),
+        )
+        // Standby optical micro-vernier gliding silently along the calibrated rail
+        .when(Boolean(vernierSpec) && clamped <= 0, (el) =>
+          el.child(
+            div()
+              .absolute()
+              .top(vernierSpec.from)
+              .when(isLeft, (v) => v.left(1.5))
+              .when(!isLeft, (v) => v.right(1.5))
+              .w(2.5)
+              .h(8)
+              .bg(withAlpha(vernierCol, "88"))
+              .loop("top", vernierSpec),
+          ),
         )
         // Calibrated ticks
         .children(
@@ -1293,11 +1416,11 @@ export function renderMonolithicFcsVisor({
       ? visorWidth
       : 260;
   const isNarrow = safeVisorW < 236;
-  const tier1H = isNarrow ? 188 : 192;
+  const tier1H = isNarrow ? 180 : 186;
   const tier2H = 64;
   const tier3H = 28;
-  const tapeW = isNarrow ? 24 : 28;
-  const tapeClearPx = tapeW + 5;
+  const tapeW = isNarrow ? 25 : 29;
+  const tapeClearPx = tapeW + 3;
   const bucketW = Math.round(safeVisorW / 8) * 8;
 
   const resolvedTel =
@@ -1478,6 +1601,16 @@ export function renderMonolithicFcsVisor({
         visorWidth: bucketW,
         tier1H,
         tapeClearPx,
+      })
+    : null;
+  const opticalFieldPaths = canPaint
+    ? buildOpticalFieldStaticPaths({
+        visorWidth: bucketW,
+        tier1H,
+        tapeW,
+        outerR: gyroGeo.outerR,
+        compassR: gyroGeo.compassR,
+        cy: gyroGeo.cy,
       })
     : null;
 
@@ -2123,7 +2256,6 @@ export function renderMonolithicFcsVisor({
   });
 
   // ── 4. Assemble 3-Tier Monumental Mecha Core MFD ──────────────────────────
-  const watermarkSize = Math.min(tier1H - 4, Math.max(120, Math.round(gyroGeo.compassR * 2.15)));
 
   return renderRecessedGlass({
     id: "deck-monolithic-visor",
@@ -2137,13 +2269,130 @@ export function renderMonolithicFcsVisor({
       .relative()
       .w_full()
       .overflow_hidden()
-      // ═══ TIER 1 · Upper Monumental 4-Ring Gyro Core (`h 188–192`) ═════════
+      // ═══ TIER 1 · Upper Monumental 4-Ring Gyro Core (`h 180–186`) ═════════
       .child(
         div()
           .relative()
           .w_full()
           .h(tier1H)
           .overflow_hidden()
+          // Oversized wide-angle outer azimuth orbit SVG (naturally cropped top & bottom for optical sight depth)
+          .child(
+            (() => {
+              const outerOrbitSize = Math.round(gyroGeo.outerR * 2.86);
+              const outerOrbitSpin = standbySpinMs(motion, "outerOrbit", isWorking);
+              return div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(isWorking ? 0.3 : 0.2)
+                .child(
+                  svg("mods/pi-deck/icons/gyro-outer-orbit.svg")
+                    .size(outerOrbitSize)
+                    .text_color(isWorking ? activeColor : "#94a3b8")
+                    .when(Boolean(outerOrbitSpin), (s) => s.spin(outerOrbitSpin)),
+                );
+            })(),
+          )
+          // Hairline Aerospace HUD Optical Field (0.75px L-brackets, '+' crosshairs, horizontal sightlines)
+          .when(Boolean(canPaint && opticalFieldPaths), (el) => {
+            const fieldCol = isAlertWave
+              ? withAlpha(alertCol, "48")
+              : isWorking
+                ? withAlpha(activeColor, "38")
+                : "#ffffff20";
+            const crossBreath = standbyBreathSpec(motion, "crosshairTick");
+            return el.child(
+              div()
+                .absolute()
+                .inset_0()
+                .children(
+                  opticalFieldPaths.viewfinderPaths.map((p) =>
+                    globalThis.window.paint_path(p, fieldCol).absolute().inset_0(),
+                  ),
+                )
+                .children(
+                  opticalFieldPaths.sightlinePaths.map((p) =>
+                    globalThis.window.paint_path(p, "#ffffff1a").absolute().inset_0(),
+                  ),
+                )
+                .when(Boolean(opticalFieldPaths.topWitnessPath), (sub) =>
+                  sub.child(
+                    globalThis.window
+                      .paint_path(opticalFieldPaths.topWitnessPath, fieldCol)
+                      .absolute()
+                      .inset_0(),
+                  ),
+                )
+                .when(Boolean(opticalFieldPaths.bottomBaselinePath), (sub) =>
+                  sub.child(
+                    globalThis.window
+                      .paint_path(opticalFieldPaths.bottomBaselinePath, "#ffffff1c")
+                      .absolute()
+                      .inset_0(),
+                  ),
+                )
+                .child(
+                  div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(isWorking ? 0.45 : 0.28)
+                    .when(!isWorking && Boolean(crossBreath), (c) =>
+                      c.loop("opacity", crossBreath),
+                    )
+                    .children(
+                      opticalFieldPaths.crosshairPaths.map((p) =>
+                        globalThis.window
+                          .paint_path(p, isWorking ? activeColor : "#cbd5e1")
+                          .absolute()
+                          .inset_0(),
+                      ),
+                    ),
+                ),
+            );
+          })
+          // Subtle 1px optical vernier scanline slowly sweeping the visor chamber (FULL mode)
+          .when(Boolean(standbySweepSpec(motion, "scanline", 10, tier1H - 14)), (el) => {
+            const scanSpec = standbySweepSpec(motion, "scanline", 10, tier1H - 14);
+            const scanEdge = "#00000000";
+            const scanPeak = isWorking
+              ? withAlpha(activeColor, "2c")
+              : "#cbd5e11c";
+            return el.child(
+              h_flex()
+                .id("deck-visor-scanline")
+                .absolute()
+                .left(tapeW + 8)
+                .right(tapeW + 8)
+                .top(scanSpec.from)
+                .h(1)
+                .loop("top", scanSpec)
+                .child(
+                  div()
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .child(
+                      canPaint && Background?.linear_gradient
+                        ? renderGradientOverlay(90, scanEdge, scanPeak)
+                        : div().size_full().bg(scanPeak),
+                    ),
+                )
+                .child(
+                  div()
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .child(
+                      canPaint && Background?.linear_gradient
+                        ? renderGradientOverlay(90, scanPeak, scanEdge)
+                        : div().size_full().bg(scanPeak),
+                    ),
+                ),
+            );
+          })
           // Subtle 6px corner registration ticks
           .child(
             div()
@@ -2151,8 +2400,8 @@ export function renderMonolithicFcsVisor({
               .top(0)
               .left(0)
               .size(6)
-              .border_t(1.2)
-              .border_l(1.2)
+              .border_t(1)
+              .border_l(1)
               .border_color(cornerCol),
           )
           .child(
@@ -2161,32 +2410,34 @@ export function renderMonolithicFcsVisor({
               .top(0)
               .right(0)
               .size(6)
-              .border_t(1.2)
-              .border_r(1.2)
+              .border_t(1)
+              .border_r(1)
               .border_color(cornerCol),
           )
-          // Centered optical reticle watermark backdrop (breathing + slow gyro patrol)
+          // Inner orbital tracking reticle SVG (22s dual-speed gyro nested inside core aperture)
           .child(
             (() => {
+              const innerReticleSize = Math.round(gyroGeo.outerR * 1.44);
+              const innerSpin = standbySpinMs(motion, "innerReticle", isWorking);
               const reticleBreath = isWorking
                 ? motion.ambient
-                  ? { from: 0.1, to: 0.26, period: 2200, easing: "ease-in-out" }
+                  ? { from: 0.14, to: 0.3, period: 2200, easing: "ease-in-out" }
                   : standbyBreathSpec(motion, "reticleBreath")
                 : standbyBreathSpec(motion, "reticleBreath");
-              const reticleSpin = standbySpinMs(motion, "reticle", isWorking);
               return div()
                 .absolute()
                 .inset_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .opacity(isWorking ? 0.16 : 0.11)
+                .pb(Math.max(0, Math.round((tier1H * 0.5 - gyroGeo.cy) * 2)))
+                .opacity(isWorking ? 0.24 : 0.16)
                 .when(Boolean(reticleBreath), (el) => el.loop("opacity", reticleBreath))
                 .child(
-                  svg("mods/pi-deck/icons/reticle-watermark.svg")
-                    .size(watermarkSize)
+                  svg("mods/pi-deck/icons/gyro-inner-reticle.svg")
+                    .size(innerReticleSize)
                     .text_color(isWorking ? activeColor : "#cbd5e1")
-                    .when(Boolean(reticleSpin), (s) => s.spin(reticleSpin)),
+                    .when(Boolean(innerSpin), (s) => s.spin(innerSpin)),
                 );
             })(),
           )
@@ -2239,11 +2490,24 @@ export function renderMonolithicFcsVisor({
                   )
                   .when(Boolean(canPaint && staticPaths), (el) =>
                     el
-                      // Ring 0: Outer 60-tooth aviation compass ring + 4 mechanical lock-claws
+                      // Ring 0: Delicate double-arc aviation compass bezel + 60-tooth ticks + fine cardinal notches
                       .children(
                         staticPaths.compassOuterPaths.map((p) =>
                           globalThis.window
-                            .paint_path(p, withAlpha(pal.steel, isWorking ? "3c" : "20"))
+                            .paint_path(
+                              p,
+                              isWorking
+                                ? withAlpha(activeColor, "66")
+                                : "#ffffff28",
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                      )
+                      .children(
+                        staticPaths.compassSubPaths.map((p) =>
+                          globalThis.window
+                            .paint_path(p, "#ffffff14")
                             .absolute()
                             .inset_0(),
                         ),
@@ -2254,8 +2518,8 @@ export function renderMonolithicFcsVisor({
                             .paint_path(
                               tk.path,
                               tk.isMajor
-                                ? withAlpha("#d8dde6", isWorking ? "88" : "46")
-                                : withAlpha("#ffffff", isWorking ? "28" : "18"),
+                                ? withAlpha("#cbd5e1", isWorking ? "98" : "58")
+                                : withAlpha("#ffffff", isWorking ? "30" : "1e"),
                             )
                             .absolute()
                             .inset_0(),
@@ -2266,7 +2530,10 @@ export function renderMonolithicFcsVisor({
                           .map((cl) =>
                             cl.fillPath
                               ? globalThis.window
-                                  .paint_path(cl.fillPath, withAlpha(clawCol, isWorking ? "80" : "3a"))
+                                  .paint_path(
+                                    cl.fillPath,
+                                    withAlpha(clawCol, isWorking ? "70" : "2c"),
+                                  )
                                   .absolute()
                                   .inset_0()
                               : null,
@@ -2278,7 +2545,7 @@ export function renderMonolithicFcsVisor({
                           .map((cl) =>
                             cl.strokePath
                               ? globalThis.window
-                                  .paint_path(cl.strokePath, withAlpha(clawCol, isWorking ? "cc" : "60"))
+                                  .paint_path(cl.strokePath, withAlpha(clawCol, isWorking ? "c8" : "5c"))
                                   .absolute()
                                   .inset_0()
                               : null,
@@ -2290,7 +2557,7 @@ export function renderMonolithicFcsVisor({
                           .map((cl) =>
                             cl.notchPath
                               ? globalThis.window
-                                  .paint_path(cl.notchPath, withAlpha(clawCol, isWorking ? "e6" : "6c"))
+                                  .paint_path(cl.notchPath, withAlpha(clawCol, isWorking ? "dc" : "6e"))
                                   .absolute()
                                   .inset_0()
                               : null,
@@ -2593,6 +2860,103 @@ export function renderMonolithicFcsVisor({
                   ),
               ),
           )
+          // Bottom 84° Throat — Frameless Floating Telemetry Callsign + Micro Bus-Beat
+          .child(
+            (() => {
+              const rawPhase = String(
+                isCompactActive
+                  ? "COMPACT"
+                  : resolvedCockpit?.pendingAsk || resolvedCockpit?.phase === "blocked"
+                    ? "BLOCKED"
+                    : resolvedCockpit?.phase || (isWorking ? "ACTIVE" : "IDLE"),
+              ).toUpperCase();
+              const chinPhaseText =
+                rawPhase === "STREAMING"
+                  ? "STREAM"
+                  : rawPhase === "THINKING"
+                    ? "THINK"
+                    : rawPhase;
+              const chinCol =
+                rawPhase === "BLOCKED"
+                  ? alertCol
+                  : isCompactActive || rawPhase === "STREAMING" || rawPhase === "TOOL"
+                    ? t.working
+                    : isWorking
+                      ? activeColor
+                      : pal.cool;
+              const chinLedLoop =
+                (isWorking || isAlertWave) && motion.ambient
+                  ? {
+                      from: 0.25,
+                      to: 1.0,
+                      period: isAlertWave ? 680 : 950,
+                      easing: "ease-in-out",
+                    }
+                  : standbyBreathSpec(motion, "chinLed");
+              const chinBudgetText =
+                fuelValText && fuelValText !== "—" ? String(fuelValText) : "READY";
+              const showMicroBeat = motion.mode === "full" && motion.frames;
+              return h_flex()
+                .id("deck-visor-chin-pod")
+                .absolute()
+                .left(0)
+                .right(0)
+                .bottom(5)
+                .h(14)
+                .gap(4)
+                .items_center()
+                .justify_center()
+                .child(
+                  div()
+                    .size(3.5)
+                    .flex_none()
+                    .rounded_full()
+                    .bg(chinCol)
+                    .when(Boolean(chinLedLoop), (d) => d.loop("opacity", chinLedLoop)),
+                )
+                .child(
+                  div()
+                    .flex_none()
+                    .font_family(monoFont())
+                    .text_size(7.5)
+                    .font_bold()
+                    .line_height(1)
+                    .text_color(isWorking || isAlertWave ? chinCol : "#9ca3b0")
+                    .child(chinPhaseText),
+                )
+                .child(
+                  div()
+                    .flex_none()
+                    .font_family(monoFont())
+                    .text_size(7)
+                    .line_height(1)
+                    .text_color("#ffffff28")
+                    .child("·"),
+                )
+                .child(
+                  div()
+                    .flex_none()
+                    .font_family(monoFont())
+                    .text_size(7.5)
+                    .font_bold()
+                    .line_height(1)
+                    .text_color(isWorking || isAlertWave ? fuelColor : "#7a8494")
+                    .child(chinBudgetText),
+                )
+                .when(showMicroBeat, (el) =>
+                  el.child(
+                    div()
+                      .flex_none()
+                      .font_family(monoFont())
+                      .text_size(7)
+                      .line_height(1)
+                      .text_color(withAlpha(chinCol, isWorking ? "cc" : "66"))
+                      .frames(["▁", "▂", "▃", "▂"], isWorking ? 180 : 440)
+                      .child("▁"),
+                  ),
+                );
+            })(),
+          )
           // Left Fighter-Jet Vertical Calibrated HUD Tape (Thrust tok/s — ZERO words)
           .child(
             div()
@@ -2631,6 +2995,8 @@ export function renderMonolithicFcsVisor({
                         showFillBar: false,
                         canPaint,
                         dim: !isWorking && !isAlertWave,
+                        vernierSpec: standbySweepSpec(motion, "tapeLeft", 6, tier1H - 48),
+                        vernierCol: pal.steel,
                       }),
                     ),
                   content: buildThrptLens(),
@@ -2667,6 +3033,8 @@ export function renderMonolithicFcsVisor({
                         showFillBar: true,
                         canPaint,
                         dim: !isWorking && !isAlertWave && cachePct === null,
+                        vernierSpec: standbySweepSpec(motion, "tapeRight", 6, tier1H - 48),
+                        vernierCol: pal.cool,
                       }),
                     ),
                   content: buildCacheLens(),

@@ -2408,9 +2408,9 @@ export function standbyBreathSpec(mpOrMode, kind) {
   if (tier === "off") return null;
 
   const fullSpecs = {
-    gyroGlow: { from: 0.07, to: 0.34, period: 3600, easing: "ease-in-out" },
-    reticleBreath: { from: 0.07, to: 0.24, period: 4400, easing: "ease-in-out" },
-    needleGlow: { from: 0.22, to: 0.96, period: 3100, easing: "ease-in-out" },
+    gyroGlow: { from: 0.06, to: 0.24, period: 3800, easing: "ease-in-out" },
+    reticleBreath: { from: 0.09, to: 0.22, period: 4600, easing: "ease-in-out" },
+    needleGlow: { from: 0.24, to: 0.92, period: 3200, easing: "ease-in-out" },
     leftRail: { from: 0.3, to: 1.0, period: 3500, easing: "ease-in-out" },
     modelBlade: { from: 0.22, to: 0.95, period: 3300, easing: "ease-in-out" },
     scopeProbe: { from: 0.1, to: 0.82, period: 2900, easing: "ease-in-out" },
@@ -2420,17 +2420,20 @@ export function standbyBreathSpec(mpOrMode, kind) {
     motionKey: { from: 0.42, to: 1.0, period: 2300, easing: "ease-in-out" },
     rulerWidth: { from: 14, to: 48, period: 3900, easing: "ease-in-out" },
     rulerOpacity: { from: 0.42, to: 1.0, period: 3900, easing: "ease-in-out" },
+    crosshairTick: { from: 0.18, to: 0.56, period: 4400, easing: "ease-in-out" },
+    chinLed: { from: 0.28, to: 1.0, period: 2800, easing: "ease-in-out" },
   };
 
   const subtleSpecs = {
-    gyroGlow: { from: 0.08, to: 0.19, period: 5200, easing: "ease-in-out" },
-    reticleBreath: { from: 0.07, to: 0.14, period: 6000, easing: "ease-in-out" },
+    gyroGlow: { from: 0.06, to: 0.14, period: 5400, easing: "ease-in-out" },
+    reticleBreath: { from: 0.08, to: 0.14, period: 6000, easing: "ease-in-out" },
     needleGlow: { from: 0.34, to: 0.68, period: 4600, easing: "ease-in-out" },
     leftRail: { from: 0.55, to: 0.92, period: 5000, easing: "ease-in-out" },
     modelBlade: { from: 0.38, to: 0.72, period: 4800, easing: "ease-in-out" },
     spaceBus: { from: 0.34, to: 0.74, period: 5200, easing: "ease-in-out" },
     footerDot: { from: 0.48, to: 0.82, period: 5000, easing: "ease-in-out" },
     motionKey: { from: 0.48, to: 0.82, period: 4400, easing: "ease-in-out" },
+    chinLed: { from: 0.45, to: 0.82, period: 4800, easing: "ease-in-out" },
   };
 
   const table = tier === "full" ? fullSpecs : subtleSpecs;
@@ -2438,7 +2441,7 @@ export function standbyBreathSpec(mpOrMode, kind) {
 }
 
 /**
- * Resolve native GPUI `.spin(ms)` period for ambient SVG gyro reticles.
+ * Resolve native GPUI `.spin(ms)` period for multi-speed orbital gyro SVGs.
  * Returns `null` when spinning is disabled for the current mode / state.
  */
 export function standbySpinMs(mpOrMode, kind = "reticle", isWorking = false) {
@@ -2447,9 +2450,43 @@ export function standbySpinMs(mpOrMode, kind = "reticle", isWorking = false) {
       ? mpOrMode
       : motionPolicy(mpOrMode);
   if (!mp?.spin) return null;
+  if (kind === "outerOrbit") {
+    if (isWorking) return mp.mode === "full" ? 16000 : 24000;
+    return mp.idleSpin ? 56000 : null;
+  }
+  if (kind === "innerReticle") {
+    if (isWorking) return mp.mode === "full" ? 8000 : 14000;
+    return mp.idleSpin ? 22000 : null;
+  }
   if (kind === "reticle") {
     if (isWorking) return mp.mode === "full" ? 11000 : 15000;
     return mp.idleSpin ? 30000 : null;
+  }
+  return null;
+}
+
+/**
+ * Resolve native GPUI `.loop("top", ...)` positional sweep specs for optical
+ * HUD verniers & micro scanlines (enabled in FULL only to keep SUBTLE quiet).
+ */
+export function standbySweepSpec(mpOrMode, kind, minPx = 8, maxPx = 160) {
+  const mp =
+    mpOrMode && typeof mpOrMode === "object"
+      ? mpOrMode
+      : motionPolicy(mpOrMode);
+  const tier = mp?.standby ?? (mp?.ambient ? "full" : mp?.enabled ? "subtle" : "off");
+  if (tier !== "full") return null;
+  const lo = Math.round(Number(minPx) || 0);
+  const hi = Math.round(Number(maxPx) || 0);
+  if (hi <= lo) return null;
+  if (kind === "scanline") {
+    return { from: lo, to: hi, period: 6800, easing: "ease-in-out" };
+  }
+  if (kind === "tapeLeft") {
+    return { from: lo, to: hi, period: 5600, easing: "ease-in-out" };
+  }
+  if (kind === "tapeRight") {
+    return { from: hi, to: lo, period: 7400, easing: "ease-in-out" };
   }
   return null;
 }

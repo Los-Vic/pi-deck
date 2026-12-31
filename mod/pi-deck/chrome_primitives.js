@@ -73,7 +73,7 @@ function getCachedCheckerboard(color, size) {
   return lruSet(_bgCache, key, Background.checkerboard(color, size));
 }
 
-function getCachedPatternSlash(color, width, interval) {
+export function getCachedPatternSlash(color, width, interval) {
   const key = `ps|${color}|${width}|${interval}`;
   const hit = lruGet(_bgCache, key);
   if (hit !== undefined) return hit;

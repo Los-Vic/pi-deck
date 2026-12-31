@@ -230,6 +230,8 @@ export class DeckSpaceList {
     this.pressed = null;
     this.over = null;
     this.hoveredId = null;
+    this.lensHoveredId = null;
+    this.lastLensId = null;
     this.hoveredNewSlot = null;
     this.activeAt = -1;
     this.machines = [];
@@ -681,9 +683,12 @@ export class DeckSpaceList {
       activity !== "idle" ? activity.toUpperCase() : w.active ? "ACTIVE" : "SPACE";
     const eyebrow = `${hostTag} // ${statusTag}`;
     const badge = tabCount > 0 ? `${tabCount}T` : w.active ? "ON" : null;
-    const isHovered = this.hoveredId === w.id;
-    const worktrees = isHovered ? this.collectWorktrees(w, g, sp, ps) : [];
-    const tabsList = isHovered && Array.isArray(w.tabs) ? w.tabs : [];
+    const showDetails =
+      this.hoveredId === w.id ||
+      this.lensHoveredId === w.id ||
+      this.lastLensId === w.id;
+    const worktrees = showDetails ? this.collectWorktrees(w, g, sp, ps) : [];
+    const tabsList = showDetails && Array.isArray(w.tabs) ? w.tabs : [];
 
     const body = [];
 
@@ -982,6 +987,19 @@ export class DeckSpaceList {
       footer,
       t,
       pal,
+    })
+      .id(`deck-space-lens-shell-${w.id}`)
+      .on_hover((over, cx) => {
+      const next = over
+        ? w.id
+        : this.lensHoveredId === w.id
+          ? null
+          : this.lensHoveredId;
+      if (over) this.lastLensId = w.id;
+      if (next !== this.lensHoveredId) {
+        this.lensHoveredId = next;
+        cx.notify();
+      }
     });
   }
 
@@ -1036,6 +1054,7 @@ export class DeckSpaceList {
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.45))
       .on_hover((over, cx) => {
         const next = over ? w.id : this.hoveredId === w.id ? null : this.hoveredId;
+        if (over) this.lastLensId = w.id;
         if (next !== this.hoveredId) {
           this.hoveredId = next;
           cx.notify();
@@ -1152,8 +1171,8 @@ export class DeckSpaceList {
         wrapHoverLens({
           id: `deck-space-lens-${w.id}`,
           anchor: "top_left",
-          openDelay: 160,
-          closeDelay: 220,
+          openDelay: 150,
+          closeDelay: 420,
           trigger: cartridge,
           content: this.buildSpaceLens({
             w,
@@ -1200,6 +1219,14 @@ export class DeckSpaceList {
           .border_color("#ffffff40")
           .child(div().absolute().top(0).bottom(0).left(0).w(2).bg(fill)),
       )
+      .on_hover((over, cx) => {
+        const next = over ? w.id : this.hoveredId === w.id ? null : this.hoveredId;
+        if (over) this.lastLensId = w.id;
+        if (next !== this.hoveredId) {
+          this.hoveredId = next;
+          cx.notify();
+        }
+      })
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
         this.menu(w);
@@ -1244,7 +1271,7 @@ export class DeckSpaceList {
         id: `deck-space-rail-lens-${w.id}`,
         anchor: "top_left",
         openDelay: 140,
-        closeDelay: 220,
+        closeDelay: 420,
         trigger,
         content: this.buildSpaceLens({
           w,

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="0 0 240 240" fill="none" stroke="currentColor" stroke-linecap="butt">
+  <!-- Asymmetric oversized outer azimuth arcs (r = 108) -->
+  <path d="M 177.23 28.41 A 108 108 0 0 1 200.26 192.27" stroke-width="0.9" stroke-opacity="0.88"/>
+  <path d="M 167.34 217.07 A 108 108 0 0 1 22.93 167.34" stroke-width="0.8" stroke-opacity="0.62"/>
+  <path d="M 12.26 127.53 A 108 108 0 0 1 142.45 14.36" stroke-width="0.9" stroke-opacity="0.85"/>
+  <!-- Fine companion secondary orbital segments (r = 101) -->
+  <path d="M 207.47 69.50 A 101 101 0 0 1 207.47 170.50" stroke-width="0.6" stroke-opacity="0.48"/>
+  <path d="M 32.53 170.50 A 101 101 0 0 1 32.53 69.50" stroke-width="0.6" stroke-opacity="0.48"/>
+  <path d="M 146.14 217.56 A 101 101 0 0 1 93.86 217.56" stroke-width="0.55" stroke-opacity="0.38"/>
+  <path d="M 93.86 22.44 A 101 101 0 0 1 146.14 22.44" stroke-width="0.55" stroke-opacity="0.38"/>
+  <!-- East micro vernier degree cluster (-18..+18 deg, r = 103..108) -->
+  <line x1="217.96" y1="88.17" x2="222.71" y2="86.63" stroke-width="0.6" stroke-opacity="0.55"/>
+  <line x1="220.75" y1="98.59" x2="225.64" y2="97.55" stroke-width="0.6" stroke-opacity="0.55"/>
+  <line x1="222.44" y1="109.23" x2="227.41" y2="108.71" stroke-width="0.6" stroke-opacity="0.6"/>
+  <line x1="220.00" y1="120.00" x2="228.00" y2="120.00" stroke-width="0.95" stroke-opacity="0.95"/>
+  <line x1="222.44" y1="130.77" x2="227.41" y2="131.29" stroke-width="0.6" stroke-opacity="0.6"/>
+  <line x1="220.75" y1="141.41" x2="225.64" y2="142.45" stroke-width="0.6" stroke-opacity="0.55"/>
+  <line x1="217.96" y1="151.83" x2="222.71" y2="153.37" stroke-width="0.6" stroke-opacity="0.55"/>
+  <!-- West micro vernier degree cluster (162..198 deg, r = 103..108) -->
+  <line x1="22.04" y1="151.83" x2="17.29" y2="153.37" stroke-width="0.6" stroke-opacity="0.55"/>
+  <line x1="19.25" y1="141.41" x2="14.36" y2="142.45" stroke-width="0.6" stroke-opacity="0.55"/>
+  <line x1="17.56" y1="130.77" x2="12.59" y2="131.29" stroke-width="0.6" stroke-opacity="0.6"/>
+  <line x1="20.00" y1="120.00" x2="12.00" y2="120.00" stroke-width="0.95" stroke-opacity="0.95"/>
+  <line x1="17.56" y1="109.23" x2="12.59" y2="108.71" stroke-width="0.6" stroke-opacity="0.6"/>
+  <line x1="19.25" y1="98.59" x2="14.36" y2="97.55" stroke-width="0.6" stroke-opacity="0.55"/>
+  <line x1="22.04" y1="88.17" x2="17.29" y2="86.63" stroke-width="0.6" stroke-opacity="0.55"/>
+  <!-- North & South fine witness notches -->
+  <line x1="120.00" y1="9.00" x2="120.00" y2="17.00" stroke-width="0.85" stroke-opacity="0.8"/>
+  <line x1="120.00" y1="223.00" x2="120.00" y2="231.00" stroke-width="0.85" stroke-opacity="0.8"/>
+  <!-- 2 sharp asymmetric vernier pointer triangles -->
+  <polygon points="229.0,120.0 234.5,117.6 234.5,122.4" fill="currentColor" stroke="none" fill-opacity="0.85"/>
+  <polygon points="11.0,120.0 5.5,117.6 5.5,122.4" fill="currentColor" stroke="none" fill-opacity="0.85"/>
+  <!-- Diagonal optical micro brackets (45 / 225 deg) -->
+  <line x1="190.71" y1="49.29" x2="196.37" y2="43.63" stroke-width="0.8" stroke-opacity="0.72"/>
+  <line x1="49.29" y1="190.71" x2="43.63" y2="196.37" stroke-width="0.8" stroke-opacity="0.72"/>
+  <line x1="49.29" y1="49.29" x2="45.05" y2="45.05" stroke-width="0.65" stroke-opacity="0.45"/>
+  <line x1="190.71" y1="190.71" x2="194.95" y2="194.95" stroke-width="0.65" stroke-opacity="0.45"/>
+</svg>
