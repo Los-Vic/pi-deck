@@ -431,6 +431,18 @@ function buildMonumentalGyroGeometry({
   };
 }
 
+function sampleArcPoints(cx, cy, r, startDeg, endDeg, canvasW, chamberH, steps = 20) {
+  const n = Math.max(2, steps);
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const rad = ((startDeg + ((endDeg - startDeg) * i) / n) * Math.PI) / 180;
+    const x = cx + Math.cos(rad) * r;
+    const y = cy + Math.sin(rad) * r;
+    pts.push([`${((x / canvasW) * 100).toFixed(2)}%`, `${((y / chamberH) * 100).toFixed(2)}%`]);
+  }
+  return pts;
+}
+
 function buildMonumentalGyroStaticPaths({ compactAtPct = null, visorWidth = 260, tier1H = 192, tapeClearPx = 34 }) {
   const gateKey =
     typeof compactAtPct === "number" && Number.isFinite(compactAtPct)
@@ -504,6 +516,16 @@ function buildMonumentalGyroStaticPaths({ compactAtPct = null, visorWidth = 260,
     const compactionGatePath = geo.compactionGate
       ? buildStrokePath(geo.compactionGate.pts, 1.8, false)
       : null;
+    const glassGlintTopPath = buildBatchedStrokePath(
+      [sampleArcPoints(geo.cx, geo.cy, geo.outerR * 0.93, -138, -58, geo.canvasW, geo.chamberH, 24)],
+      1.4,
+      false,
+    );
+    const glassGlintBottomPath = buildBatchedStrokePath(
+      [sampleArcPoints(geo.cx, geo.cy, geo.outerR * 0.89, 38, 86, geo.canvasW, geo.chamberH, 16)],
+      0.9,
+      false,
+    );
 
     return {
       geo,
@@ -525,6 +547,8 @@ function buildMonumentalGyroStaticPaths({ compactAtPct = null, visorWidth = 260,
       tickPaths,
       minorTickPath,
       compactionGatePath,
+      glassGlintTopPath,
+      glassGlintBottomPath,
     };
   });
 }
@@ -884,6 +908,20 @@ function renderTxSpeedMountainChannel({
       0.85,
       [3, 4],
     );
+    const vertGridPaths = getCachedGyroEntry("scope_vert_grid_3_07", () =>
+      [25, 50, 75]
+        .map((xp) =>
+          buildStrokePath(
+            [
+              [`${xp}.0%`, "0.0%"],
+              [`${xp}.0%`, "100.0%"],
+            ],
+            0.7,
+            false,
+          ),
+        )
+        .filter(Boolean),
+    );
     faintGridPaths = [
       buildStrokePath(
         [
@@ -901,30 +939,7 @@ function renderTxSpeedMountainChannel({
         0.6,
         false,
       ),
-      buildStrokePath(
-        [
-          ["25.0%", `${ceilPct.toFixed(1)}%`],
-          ["25.0%", `${baselinePct.toFixed(1)}%`],
-        ],
-        0.6,
-        false,
-      ),
-      buildStrokePath(
-        [
-          ["50.0%", `${ceilPct.toFixed(1)}%`],
-          ["50.0%", `${baselinePct.toFixed(1)}%`],
-        ],
-        0.6,
-        false,
-      ),
-      buildStrokePath(
-        [
-          ["75.0%", `${ceilPct.toFixed(1)}%`],
-          ["75.0%", `${baselinePct.toFixed(1)}%`],
-        ],
-        0.6,
-        false,
-      ),
+      ...vertGridPaths,
     ].filter(Boolean);
     baseRailPath = buildStrokePath(
       [
@@ -1013,8 +1028,8 @@ function renderTxSpeedMountainChannel({
   }
 
   const dotTop = lastPt
-    ? Math.max(3, Math.min(heightPx - 7, Math.round((lastPt[1] / 100) * heightPx) - 3))
-    : Math.round(heightPx * 0.5) - 3;
+    ? Math.max(4, Math.min(Math.max(4, heightPx - 8), Math.round((lastPt[1] / 100) * heightPx) - 3))
+    : Math.max(4, Math.min(Math.max(4, heightPx - 8), Math.round(heightPx * 0.5) - 3));
 
   return div()
     .relative()
@@ -1066,29 +1081,29 @@ function renderTxSpeedMountainChannel({
         )
         .when(series.hasSignal && lastPt !== null, (el) => {
           const probeBreath =
-            isLive && (isWorking || isAlert) && motion.ambient
-              ? { from: 0.2, to: 0.95, period: 900, easing: "ease-in-out" }
+            isLive && motion.ambient
+              ? { from: 0.45, to: 1.0, period: 950, easing: "ease-in-out" }
               : null;
           return el.child(
             div()
               .absolute()
-              .right(2)
+              .right(3)
               .top(dotTop)
-              .size(6)
+              .w(7)
+              .h(7)
               .flex()
               .items_center()
               .justify_center()
-              .when(Boolean(probeBreath), (d) =>
-                d.child(
-                  div()
-                    .absolute()
-                    .inset_0()
-                    .rounded_full()
-                    .bg(withAlpha(accentCol, isLive ? "78" : "58"))
-                    .loop("opacity", probeBreath),
-                ),
+              .child(
+                div()
+                  .absolute()
+                  .w(7)
+                  .h(7)
+                  .rounded_full()
+                  .bg(withAlpha(accentCol, "38"))
+                  .when(Boolean(probeBreath), (h) => h.loop("opacity", probeBreath)),
               )
-              .child(div().size(2.5).rounded_full().bg(isLive ? "#ffffff" : accentCol)),
+              .child(div().w(3).h(3).rounded_full().bg("#f8fafc")),
           );
         })
         .when(!series.hasSignal, (el) =>
@@ -1166,18 +1181,20 @@ function renderPhaseLogicAnalyzerChannel({
         .filter((r) => Boolean(r.path))
     : [];
   const vertGridPaths = canPaint
-    ? [25, 50, 75]
-        .map((xp) =>
-          buildStrokePath(
-            [
-              [`${xp}.0%`, `${ceilPct.toFixed(1)}%`],
-              [`${xp}.0%`, `${floorPct.toFixed(1)}%`],
-            ],
-            0.6,
-            false,
-          ),
-        )
-        .filter(Boolean)
+    ? getCachedGyroEntry("scope_vert_grid_3_07", () =>
+        [25, 50, 75]
+          .map((xp) =>
+            buildStrokePath(
+              [
+                [`${xp}.0%`, "0.0%"],
+                [`${xp}.0%`, "100.0%"],
+              ],
+              0.7,
+              false,
+            ),
+          )
+          .filter(Boolean),
+      )
     : [];
   const floorPath = canPaint
     ? buildStrokePath(
@@ -1190,50 +1207,79 @@ function renderPhaseLogicAnalyzerChannel({
       )
     : null;
 
-  const segDraws = [];
+  let phaseBatches = [];
   let lastY = floorPct;
   let lastCol = colorForPhase(trace.latestPhase);
 
-  if (canPaint && trace.hasSignal) {
-    for (let i = 0; i < trace.segments.length; i++) {
-      const seg = trace.segments[i];
-      const x0 = seg.u0 * 96.0 + 1.5;
-      const x1 = seg.u1 * 96.0 + 1.5;
-      const y = yForLevel(seg.level);
-      const col = colorForPhase(seg.phase);
-      const fillPoly = [
-        [`${x0.toFixed(2)}%`, `${y.toFixed(2)}%`],
-        [`${x1.toFixed(2)}%`, `${y.toFixed(2)}%`],
-        [`${x1.toFixed(2)}%`, `${floorPct.toFixed(2)}%`],
-        [`${x0.toFixed(2)}%`, `${floorPct.toFixed(2)}%`],
-      ];
-      const fillPath = buildPolygonFill(fillPoly);
-      const capPath = buildStrokePath(
-        [
+  if (canPaint && trace.hasSignal && trace.segments.length > 0) {
+    const phaseKey =
+      `phaseLogic|${floorPct}|` +
+      trace.segments
+        .map(
+          (seg) =>
+            `${seg.phase}:${Math.round(seg.u0 * 1000)}:${Math.round(seg.u1 * 1000)}:${seg.level}`,
+        )
+        .join(",");
+    const cached = getCachedGyroEntry(phaseKey, () => {
+      const grouped = new Map();
+      let prevY = floorPct;
+      let prevPhase = trace.latestPhase;
+      for (let i = 0; i < trace.segments.length; i++) {
+        const seg = trace.segments[i];
+        const x0 = seg.u0 * 96.0 + 1.5;
+        const x1 = seg.u1 * 96.0 + 1.5;
+        const y = yForLevel(seg.level);
+        const fillPoly = [
           [`${x0.toFixed(2)}%`, `${y.toFixed(2)}%`],
           [`${x1.toFixed(2)}%`, `${y.toFixed(2)}%`],
-        ],
-        1.8,
-        false,
-      );
-      const edgePath =
-        i > 0
-          ? buildStrokePath(
-              [
-                [`${x0.toFixed(2)}%`, `${lastY.toFixed(2)}%`],
+          [`${x1.toFixed(2)}%`, `${floorPct.toFixed(2)}%`],
+          [`${x0.toFixed(2)}%`, `${floorPct.toFixed(2)}%`],
+        ];
+        const capPts = [
+          [`${x0.toFixed(2)}%`, `${y.toFixed(2)}%`],
+          [`${x1.toFixed(2)}%`, `${y.toFixed(2)}%`],
+        ];
+        const edgePts =
+          i > 0
+            ? [
+                [`${x0.toFixed(2)}%`, `${prevY.toFixed(2)}%`],
                 [`${x0.toFixed(2)}%`, `${y.toFixed(2)}%`],
-              ],
-              1.15,
-              false,
-            )
-          : null;
-      segDraws.push({ fillPath, capPath, edgePath, col, phase: seg.phase });
-      lastY = y;
-      lastCol = col;
-    }
+              ]
+            : null;
+        let bucket = grouped.get(seg.phase);
+        if (!bucket) {
+          bucket = { phase: seg.phase, fills: [], caps: [], edges: [] };
+          grouped.set(seg.phase, bucket);
+        }
+        bucket.fills.push(fillPoly);
+        bucket.caps.push(capPts);
+        if (edgePts) bucket.edges.push(edgePts);
+        prevY = y;
+        prevPhase = seg.phase;
+      }
+      const batches = [];
+      for (const bucket of grouped.values()) {
+        batches.push({
+          phase: bucket.phase,
+          fillPath: buildBatchedPolygonFill(bucket.fills),
+          edgePath:
+            bucket.edges.length > 0
+              ? buildBatchedStrokePath(bucket.edges, 1.15, false)
+              : null,
+          capPath: buildBatchedStrokePath(bucket.caps, 1.8, false),
+        });
+      }
+      return { batches, lastY: prevY, lastPhase: prevPhase };
+    });
+    phaseBatches = cached.batches;
+    lastY = cached.lastY;
+    lastCol = colorForPhase(cached.lastPhase);
   }
 
-  const dotTop = Math.max(3, Math.min(heightPx - 7, Math.round((lastY / 100) * heightPx) - 3));
+  const dotTop = Math.max(
+    4,
+    Math.min(Math.max(4, heightPx - 8), Math.round((lastY / 100) * heightPx) - 3),
+  );
 
   return div()
     .relative()
@@ -1270,11 +1316,14 @@ function renderPhaseLogicAnalyzerChannel({
       el.child(globalThis.window.paint_path(floorPath, "#ffffff22").absolute().inset_0()),
     )
     .children(
-      segDraws
-        .map((sd) =>
-          sd.fillPath
+      phaseBatches
+        .map((b) =>
+          b.fillPath
             ? globalThis.window
-                .paint_path(sd.fillPath, withAlpha(sd.col, sd.phase === "thinking" ? "1f" : "2d"))
+                .paint_path(
+                  b.fillPath,
+                  withAlpha(colorForPhase(b.phase), b.phase === "thinking" ? "1f" : "2d"),
+                )
                 .absolute()
                 .inset_0()
             : null,
@@ -1282,11 +1331,11 @@ function renderPhaseLogicAnalyzerChannel({
         .filter(Boolean),
     )
     .children(
-      segDraws
-        .map((sd) =>
-          sd.edgePath
+      phaseBatches
+        .map((b) =>
+          b.edgePath
             ? globalThis.window
-                .paint_path(sd.edgePath, withAlpha(sd.col, "98"))
+                .paint_path(b.edgePath, withAlpha(colorForPhase(b.phase), "98"))
                 .absolute()
                 .inset_0()
             : null,
@@ -1294,11 +1343,11 @@ function renderPhaseLogicAnalyzerChannel({
         .filter(Boolean),
     )
     .children(
-      segDraws
-        .map((sd) =>
-          sd.capPath
+      phaseBatches
+        .map((b) =>
+          b.capPath
             ? globalThis.window
-                .paint_path(sd.capPath, withAlpha(sd.col, "f4"))
+                .paint_path(b.capPath, withAlpha(colorForPhase(b.phase), "f4"))
                 .absolute()
                 .inset_0()
             : null,
@@ -1308,28 +1357,28 @@ function renderPhaseLogicAnalyzerChannel({
     .when(trace.hasSignal, (el) => {
       const probeBreath =
         (isWorking || isAlert) && motion.ambient
-          ? { from: 0.2, to: 0.95, period: 900, easing: "ease-in-out" }
+          ? { from: 0.45, to: 1.0, period: 950, easing: "ease-in-out" }
           : null;
       return el.child(
         div()
           .absolute()
-          .right(2)
+          .right(3)
           .top(dotTop)
-          .size(6)
+          .w(7)
+          .h(7)
           .flex()
           .items_center()
           .justify_center()
-          .when(Boolean(probeBreath), (d) =>
-            d.child(
-              div()
-                .absolute()
-                .inset_0()
-                .rounded_full()
-                .bg(withAlpha(lastCol, isWorking ? "78" : "58"))
-                .loop("opacity", probeBreath),
-            ),
+          .child(
+            div()
+              .absolute()
+              .w(7)
+              .h(7)
+              .rounded_full()
+              .bg(withAlpha(lastCol, "38"))
+              .when(Boolean(probeBreath), (h) => h.loop("opacity", probeBreath)),
           )
-          .child(div().size(2.5).rounded_full().bg(isWorking ? "#ffffff" : lastCol)),
+          .child(div().w(3).h(3).rounded_full().bg("#f8fafc")),
       );
     })
     .when(!trace.hasSignal, (el) => {
@@ -1704,14 +1753,15 @@ export function renderMonolithicFcsVisor({
     nominalBg = getCachedLinearGradient(135, t.accent, pal.cool, "oklab");
   }
 
-  const needleGlowPath =
+  const needlePaths =
     canPaint && hasValue && gyroGeo.needle
-      ? buildStrokePath(gyroGeo.needle.pts, 5.0, false)
+      ? getCachedGyroEntry(`gyroNeedle|${geoKey}`, () => ({
+          glow: buildStrokePath(gyroGeo.needle.pts, 5.0, false),
+          core: buildStrokePath(gyroGeo.needle.pts, 1.9, false),
+        }))
       : null;
-  const needleCorePath =
-    canPaint && hasValue && gyroGeo.needle
-      ? buildStrokePath(gyroGeo.needle.pts, 1.9, false)
-      : null;
+  const needleGlowPath = needlePaths?.glow || null;
+  const needleCorePath = needlePaths?.core || null;
 
   const isAwake = Boolean(isWorking || isCritTone);
   const auxDividerCol = isAwake ? "#ffffff10" : "#ffffff0c";
@@ -2739,53 +2789,66 @@ export function renderMonolithicFcsVisor({
                             .inset_0(),
                         ),
                       )
-                      // Ring 2 lit armor segments (grouped by exact fill color string)
+                      // Ring 2 lit armor segments (batched & cached by geoKey + colorSig)
                       .children(
                         (() => {
-                          const fullByColor = new Map();
-                          const partialEls = [];
-                          for (const seg of gyroGeo.segments) {
-                            if (!seg || !seg.lit || seg.fillRatio < 0.14) continue;
-                            const segBg = isCompactActive
-                              ? t.working
-                              : seg.zone === "critical"
-                                ? alertCol
-                                : seg.zone === "elevated"
+                          const colorSig = `${isCompactActive ? 1 : 0}|${alertCol}|${t.working}|${typeof nominalBg === "string" ? nominalBg : `grad:${t.accent}:${pal.cool}`}`;
+                          const cached = getCachedGyroEntry(
+                            `gyroRing2|${geoKey}|${colorSig}`,
+                            () => {
+                              const fullByColor = new Map();
+                              const partials = [];
+                              for (const seg of gyroGeo.segments) {
+                                if (!seg || !seg.lit || seg.fillRatio < 0.14) continue;
+                                const segBg = isCompactActive
                                   ? t.working
-                                  : nominalBg;
-                            if (seg.fillRatio >= 0.99) {
-                              let arr = fullByColor.get(segBg);
-                              if (!arr) {
-                                arr = [];
-                                fullByColor.set(segBg, arr);
+                                  : seg.zone === "critical"
+                                    ? alertCol
+                                    : seg.zone === "elevated"
+                                      ? t.working
+                                      : nominalBg;
+                                if (seg.fillRatio >= 0.99) {
+                                  let arr = fullByColor.get(segBg);
+                                  if (!arr) {
+                                    arr = [];
+                                    fullByColor.set(segBg, arr);
+                                  }
+                                  arr.push(seg.poly);
+                                } else {
+                                  const p = buildPolygonFill(seg.poly);
+                                  if (p) {
+                                    partials.push({
+                                      path: p,
+                                      bg: segBg,
+                                      opacity: Math.max(0.4, seg.fillRatio),
+                                    });
+                                  }
+                                }
                               }
-                              arr.push(seg.poly);
-                            } else {
-                              const p = buildPolygonFill(seg.poly);
-                              if (p) {
-                                partialEls.push(
-                                  globalThis.window
-                                    .paint_path(p, segBg)
-                                    .absolute()
-                                    .inset_0()
-                                    .opacity(Math.max(0.4, seg.fillRatio)),
-                                );
+                              const full = [];
+                              for (const [color, polys] of fullByColor) {
+                                const batched = buildBatchedPolygonFill(polys);
+                                if (batched) full.push({ path: batched, bg: color });
                               }
-                            }
+                              return { full, partials };
+                            },
+                          );
+                          const els = cached.full.map((item) =>
+                            globalThis.window
+                              .paint_path(item.path, item.bg)
+                              .absolute()
+                              .inset_0(),
+                          );
+                          for (const item of cached.partials) {
+                            els.push(
+                              globalThis.window
+                                .paint_path(item.path, item.bg)
+                                .absolute()
+                                .inset_0()
+                                .opacity(item.opacity),
+                            );
                           }
-                          const els = [];
-                          for (const [color, polys] of fullByColor) {
-                            const batched = buildBatchedPolygonFill(polys);
-                            if (batched) {
-                              els.push(
-                                globalThis.window
-                                  .paint_path(batched, color)
-                                  .absolute()
-                                  .inset_0(),
-                              );
-                            }
-                          }
-                          return els.concat(partialEls);
+                          return els;
                         })(),
                       )
                       // Ring 3 sockets: 12 concentric curved TO CMP depleting fuel plates (batched into 2 paths)
@@ -2808,35 +2871,39 @@ export function renderMonolithicFcsVisor({
                             .inset_0(),
                         ),
                       )
-                      // Ring 3 lit & draining TO CMP fuel cells (grouped by exact color string)
+                      // Ring 3 lit & draining TO CMP fuel cells (batched & cached by geoKey + fuelColor)
                       .children(
                         (() => {
-                          const byColor = new Map();
-                          for (const fs of gyroGeo.fuelSegments) {
-                            if (!fs.full && !fs.partial) continue;
-                            const poly = fs.full ? fs.trackPoly : fs.fillPoly;
-                            if (!poly) continue;
-                            let arr = byColor.get(fuelColor);
-                            if (!arr) {
-                              arr = [];
-                              byColor.set(fuelColor, arr);
-                            }
-                            arr.push(poly);
-                          }
-                          const els = [];
-                          for (const [color, polys] of byColor) {
-                            const batched = buildBatchedPolygonFill(polys);
-                            if (batched) {
-                              els.push(
-                                globalThis.window
-                                  .paint_path(batched, color)
-                                  .absolute()
-                                  .inset_0()
-                                  .when(!hasPct, (p) => p.opacity(0.45)),
-                              );
-                            }
-                          }
-                          return els;
+                          const cached = getCachedGyroEntry(
+                            `gyroRing3|${geoKey}|${fuelColor}`,
+                            () => {
+                              const byColor = new Map();
+                              for (const fs of gyroGeo.fuelSegments) {
+                                if (!fs.full && !fs.partial) continue;
+                                const poly = fs.full ? fs.trackPoly : fs.fillPoly;
+                                if (!poly) continue;
+                                let arr = byColor.get(fuelColor);
+                                if (!arr) {
+                                  arr = [];
+                                  byColor.set(fuelColor, arr);
+                                }
+                                arr.push(poly);
+                              }
+                              const full = [];
+                              for (const [color, polys] of byColor) {
+                                const batched = buildBatchedPolygonFill(polys);
+                                if (batched) full.push({ path: batched, color });
+                              }
+                              return { full };
+                            },
+                          );
+                          return cached.full.map((item) =>
+                            globalThis.window
+                              .paint_path(item.path, item.color)
+                              .absolute()
+                              .inset_0()
+                              .when(!hasPct, (p) => p.opacity(0.45)),
+                          );
                         })(),
                       )
                       .when(Boolean(staticPaths.splitGatePath), (sub) =>
@@ -2899,6 +2966,23 @@ export function renderMonolithicFcsVisor({
                               needleCorePath,
                               isPhaseLocked ? phaseChromaticCol : "#ffffff",
                             )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                      )
+                      // Sapphire curved glass optical specular & inner reflection arcs (cached)
+                      .when(Boolean(staticPaths.glassGlintTopPath), (sub) =>
+                        sub.child(
+                          globalThis.window
+                            .paint_path(staticPaths.glassGlintTopPath, isAwake ? "#ffffff1a" : "#ffffff12")
+                            .absolute()
+                            .inset_0(),
+                        ),
+                      )
+                      .when(Boolean(staticPaths.glassGlintBottomPath), (sub) =>
+                        sub.child(
+                          globalThis.window
+                            .paint_path(staticPaths.glassGlintBottomPath, isAwake ? "#ffffff0c" : "#ffffff08")
                             .absolute()
                             .inset_0(),
                         ),

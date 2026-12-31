@@ -3151,8 +3151,8 @@ export default class PiDeck extends View {
                   .relative()
                   .flex_none()
                   .h(30)
-                  .pl(12)
-                  .pr(10)
+                  .pl(10)
+                  .pr(8)
                   .gap(4)
                   .items_center()
                   .cursor_pointer()
@@ -3166,6 +3166,18 @@ export default class PiDeck extends View {
                       active: isDetentActive,
                       canPaint,
                     }),
+                  )
+                  .child(div().absolute().top(0).left(0).right(0).h(1).bg("#ffffff3a"))
+                  .child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#00000046"))
+                  .child(
+                    h_flex()
+                      .absolute()
+                      .left(3.5)
+                      .top("50%")
+                      .mt(-4)
+                      .gap(1)
+                      .child(div().w(1).h(8).bg("#00000038"))
+                      .child(div().w(1).h(8).bg("#ffffff24")),
                   )
                   .when(Boolean(armedTierCmd), (el) =>
                     el.child(
@@ -9112,26 +9124,30 @@ export default class PiDeck extends View {
                                             filteredTouched.length === 1 ? "FILE" : "FILES"
                                           }`,
                                     ),
-                                  div()
-                                    .flex_none()
-                                    .font_family(monoFont())
-                                    .text_size(7)
-                                    .font_bold()
-                                    .line_height(1)
-                                    .text_color(filteredAdded > 0 ? t.ansi2 : t.dim)
-                                    .child(`+${formatCompactNum(filteredAdded)}`),
-                                  div()
-                                    .flex_none()
-                                    .font_family(monoFont())
-                                    .text_size(7)
-                                    .font_bold()
-                                    .line_height(1)
-                                    .text_color(filteredRemoved > 0 ? t.ansi1 : t.dim)
-                                    .child(
-                                      filteredRemoved > 0
-                                        ? `-${formatCompactNum(filteredRemoved)}`
-                                        : "—",
-                                    ),
+                                  ...(filteredAdded > 0
+                                    ? [
+                                        div()
+                                          .flex_none()
+                                          .font_family(monoFont())
+                                          .text_size(7)
+                                          .font_bold()
+                                          .line_height(1)
+                                          .text_color(t.ansi2)
+                                          .child(`+${formatCompactNum(filteredAdded)}`),
+                                      ]
+                                    : []),
+                                  ...(filteredRemoved > 0
+                                    ? [
+                                        div()
+                                          .flex_none()
+                                          .font_family(monoFont())
+                                          .text_size(7)
+                                          .font_bold()
+                                          .line_height(1)
+                                          .text_color(t.ansi1)
+                                          .child(`-${formatCompactNum(filteredRemoved)}`),
+                                      ]
+                                    : []),
                                 ],
                               })
                                 .cursor_pointer()
@@ -9178,8 +9194,15 @@ export default class PiDeck extends View {
                           const treemapInnerH = treemapH - 2;
                           return e.child(
                             v_flex()
+                              .id("deck-workspace-interactive-zone")
                               .w_full()
                               .gap(8)
+                              .on_hover((over, cx) => {
+                                if (!this.closed && !over && this._workspaceReticleKey !== null) {
+                                  this._workspaceReticleKey = null;
+                                  cx.notify();
+                                }
+                              })
                               .child(
                                 div()
                                   .id("deck-touched-treemap")
@@ -9273,7 +9296,8 @@ export default class PiDeck extends View {
                                           h_flex()
                                             .absolute()
                                             .right(1)
-                                            .bottom(1)
+                                            .top("50%")
+                                            .mt(-6)
                                             .px(3)
                                             .h(12)
                                             .gap(2)
@@ -9323,6 +9347,7 @@ export default class PiDeck extends View {
                                     const { name } = splitRelPath(
                                       f.displayLabel || f.relPath || f.basename,
                                     );
+                                    const isShortTile = r.hPct < 24;
                                     const showName = r.wPct >= 20 && tileH >= 14;
                                     const showPct = r.wPct >= 26 && tileH >= 28;
                                     const showDiffStats =
@@ -9336,7 +9361,8 @@ export default class PiDeck extends View {
                                       .w_full()
                                       .h(tileH)
                                       .px(3.5)
-                                      .py(2)
+                                      .when(isShortTile, (el) => el.pt(1.5).pb(3))
+                                      .when(!isShortTile, (el) => el.py(2))
                                       .justify_between()
                                       .overflow_hidden()
                                       .cursor_pointer()
@@ -9399,7 +9425,7 @@ export default class PiDeck extends View {
                                           .bottom(0)
                                           .left(0)
                                           .right(0)
-                                          .h(2)
+                                          .h(isShortTile ? 1.5 : 2)
                                           .child(
                                             div()
                                               .w(`${addPct}%`)
@@ -9520,9 +9546,9 @@ export default class PiDeck extends View {
                                   .pr(6)
                                   .gap(5)
                                   .items_center()
-                                  .bg("#07090d")
+                                  .bg(rf ? withAlpha(rfColor, "10") : "#07090d")
                                   .border_1()
-                                  .border_color("#ffffff12")
+                                  .border_color(rf ? withAlpha(rfColor, "44") : "#ffffff12")
                                   .overflow_hidden()
                                   .child(
                                     div()
@@ -9537,6 +9563,23 @@ export default class PiDeck extends View {
                                       .hover((s) => s.bg("#0c1018"))
                                       .on_mouse_down("left", stop)
                                       .on_click((_ev, cx) => this.selectFileDiff(rf, cx))
+                                      .child(
+                                        (() => {
+                                          const dot = div()
+                                            .size(3.5)
+                                            .rounded_full()
+                                            .flex_none()
+                                            .bg(rfColor);
+                                          return mp.ambient
+                                            ? dot.loop("opacity", {
+                                                from: 0.3,
+                                                to: 1.0,
+                                                period: 900,
+                                                easing: "ease-in-out",
+                                              })
+                                            : dot;
+                                        })(),
+                                      )
                                       .child(
                                         div()
                                           .flex_none()

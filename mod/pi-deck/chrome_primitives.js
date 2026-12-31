@@ -1050,10 +1050,28 @@ export function renderBayArmorFrame({
 
   // Layer 4: CNC Bezel & Recessed Seams (batched dark grooves & highlight rims)
   const polyStroke = buildStrokePath(verts, defaults.strokeW, true);
+  const topCatchBevelFrom = isAlert
+    ? withAlpha(alertAccentCol, "2a")
+    : isActive
+      ? "#ffffff24"
+      : "#ffffff10";
+  const topCatchBevelTo = isAlert
+    ? withAlpha(alertAccentCol, "04")
+    : isActive
+      ? "#ffffff04"
+      : "#ffffff02";
   const topCatchBevel = buildStrokePath([verts[0], verts[1]], 1.0, false);
   const topCatchBevelBg = Background?.linear_gradient
-    ? getCachedLinearGradient(90, dimTex("#ffffff20"), dimTex("#ffffff05"), "oklab")
-    : dimTex("#ffffff20");
+    ? getCachedLinearGradient(90, topCatchBevelFrom, topCatchBevelTo)
+    : topCatchBevelFrom;
+  const innerTopBevelCatchlight = buildStrokePath(
+    [
+      pctPt(ix + 0.4, iy + 0.4),
+      pctPt(Math.max(ix + 0.4, xRight - resolvedCutX - 0.2), iy + 0.4),
+    ],
+    1.0,
+    false,
+  );
   const bevelTopRight = resolvedAccentCol ? buildStrokePath([verts[1], verts[2]], 1.6, false) : null;
   const bevelTopRightCol = resolvedAccentCol ? withAlpha(resolvedAccentCol, isActive ? "d8" : "58") : null;
 
@@ -1144,6 +1162,9 @@ export function renderBayArmorFrame({
     )
     .when(Boolean(topCatchBevel), (el) =>
       el.child(globalThis.window.paint_path(topCatchBevel, topCatchBevelBg).absolute().inset_0()),
+    )
+    .when(Boolean(innerTopBevelCatchlight), (el) =>
+      el.child(globalThis.window.paint_path(innerTopBevelCatchlight, topCatchBevelBg).absolute().inset_0()),
     )
     .when(Boolean(highlightStrokes), (el) =>
       el.child(globalThis.window.paint_path(highlightStrokes, dimTex("#ffffff12")).absolute().inset_0()),

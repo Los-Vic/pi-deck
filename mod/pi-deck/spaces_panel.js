@@ -32,6 +32,7 @@ import {
   deckIcon,
   luminanceHex,
   formatShortcut,
+  renderGradientOverlay,
 } from "./chrome_primitives.js";
 import {
   renderKeycap,
@@ -266,7 +267,7 @@ export class DeckSpaceList {
     this.machinesTimer = cx.timer.every(15000, (cx) => {
       if (window()?.visible) this.refreshMachines(cx);
     });
-    this.gitTimer = cx.timer.every(250, (cx) => {
+    this.gitTimer = cx.timer.every(1000, (cx) => {
       if (window()?.visible) this.checkNew(cx);
     });
   }
@@ -1042,7 +1043,7 @@ export class DeckSpaceList {
       .cursor_pointer()
       .child(
         (() => {
-          const mp = motionPolicy(shared("pi-deck.motion"));
+          const mp = this._frameMp ?? motionPolicy(shared("pi-deck.motion"));
           return renderSectorCartridgeShell({
             cutX: 12,
             cutY: 32,
@@ -1106,8 +1107,8 @@ export class DeckSpaceList {
       .child(
         div()
           .absolute()
-          .top(2)
-          .left(7)
+          .top(1.5)
+          .left(6)
           .font_family(monoFont())
           .text_size(6.5)
           .line_height(1)
@@ -1136,7 +1137,7 @@ export class DeckSpaceList {
       )
       // Dark Cockpit 3.5px LED cleanly inside top-right chamfered shoulder (unlit when idle)
       .when(Boolean(dotCol), (el) => {
-        const mp = motionPolicy(shared("pi-deck.motion"));
+        const mp = this._frameMp ?? motionPolicy(shared("pi-deck.motion"));
         return el.child(
           div()
             .absolute()
@@ -1172,7 +1173,19 @@ export class DeckSpaceList {
             ),
         ),
       )
-      // Active space bottom bus-bar center hotspot highlight
+      // Active space bottom bus-bar upward light-guide glow + center hotspot highlight
+      .when(on && typeof renderGradientOverlay === "function", (el) =>
+        el.child(
+          div()
+            .absolute()
+            .bottom(0)
+            .left(4)
+            .right(4)
+            .h(10)
+            .overflow_hidden()
+            .child(renderGradientOverlay(0, withAlpha(fill, "26"), withAlpha(fill, "00"))),
+        ),
+      )
       .when(on, (el) =>
         el.child(
           div()
@@ -1857,6 +1870,7 @@ export class DeckSpaceList {
   }
 
   renderSwitchboard(t, sp, _isExpanded, _onToggle) {
+    this._frameMp = motionPolicy(shared("pi-deck.motion"));
     const pal = deckPalette(t);
     const ms = machines();
     const colors = this.ensureColors(sp, ms);

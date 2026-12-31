@@ -47,7 +47,6 @@ import { contextBarColor, renderHardwareRelayArray } from "./avionics_viz.js";
 import {
   renderOrdnancePodShell,
   renderRoleEmblemVector,
-  renderDiscretePipBar,
 } from "./mecha_shapes.js";
 
 const canPaint = typeof PathBuilder?.stroke === "function";
@@ -649,7 +648,7 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
               ),
           ),
       )
-      // Lower Recessed Ammo Rail: 6 discrete sortie/ammo charge pips
+      // Lower Recessed Ammo Rail: 6 discrete sortie/ammo charge pips (optical crystal ridge)
       .child(
         h_flex()
           .relative()
@@ -660,14 +659,26 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
           .pb(isVeryNarrow ? 3 : 4)
           .items_center()
           .child(
-            renderDiscretePipBar({
-              filled: pipFilled,
-              total: 6,
-              activeCol: hasLive ? activeCol : withAlpha(roleCol, "bb"),
-              emptyCol: "#ffffff12",
-              height: 4,
-              gap: 2.5,
-            }),
+            (() => {
+              const total = 6;
+              const fillCount = Math.max(0, Math.min(total, Math.round(Number(pipFilled) || 0)));
+              const activePipCol = hasLive ? activeCol : withAlpha(roleCol, "bb");
+              let rail = h_flex().w_full().items_center().gap(2.5);
+              for (let i = 0; i < total; i++) {
+                const isLit = i < fillCount;
+                const pip = isLit
+                  ? div()
+                      .relative()
+                      .flex_1()
+                      .h(4)
+                      .overflow_hidden()
+                      .bg(activePipCol)
+                      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#ffffff42"))
+                  : div().flex_1().h(4).bg("#ffffff12");
+                rail = rail.child(pip);
+              }
+              return rail;
+            })(),
           ),
       );
 
@@ -1231,15 +1242,26 @@ function renderMagazineReticleBar({ deck, settledWorkers, t, pal }) {
     .h(20)
     .pl(8)
     .pr(6)
+    .gap(5)
     .items_center()
     .bg("#07090d")
     .border_1()
     .border_color(withAlpha(statusCol, "44"))
     .overflow_hidden()
+    .child(div().absolute().top(0).bottom(0).left(0).right(0).bg(withAlpha(statusCol, "10")))
     .child(div().absolute().top(0).bottom(0).left(0).w(2).bg(statusCol))
     .child(
       div()
-        .w_full()
+        .w(3.5)
+        .h(3.5)
+        .flex_none()
+        .rounded_full()
+        .bg(statusCol)
+        .loop("opacity", { from: 0.3, to: 1.0, period: 900, easing: "ease-in-out" }),
+    )
+    .child(
+      div()
+        .flex_1()
         .min_w(0)
         .font_family(monoFont())
         .text_size(8)
@@ -2125,37 +2147,48 @@ export function renderHarnessOpticalBay({
           v_flex()
             .w_full()
             .pt(6)
-            .gap(4)
             .border_t(1)
             .border_color("#ffffff0e")
             .child(
-              h_flex()
+              v_flex()
+                .id("deck-harness-magazine-zone")
                 .w_full()
-                .min_h(18)
-                .items_center()
                 .gap(4)
-                .flex_wrap()
-                .children(
-                  settledWorkers.map((w) =>
-                    renderMagazineBlock({
-                      deck,
-                      w,
-                      maxDurMs: maxSettledDurMs,
-                      allWorkers: workers,
-                      mainTouched: tel?.touched ?? null,
-                      t,
-                      pal,
-                    }),
-                  ),
+                .on_hover((over, cx) => {
+                  if (!deck.closed && !over && deck._harnessReticleKey !== null) {
+                    deck._harnessReticleKey = null;
+                    cx.notify();
+                  }
+                })
+                .child(
+                  h_flex()
+                    .w_full()
+                    .min_h(18)
+                    .items_center()
+                    .gap(4)
+                    .flex_wrap()
+                    .children(
+                      settledWorkers.map((w) =>
+                        renderMagazineBlock({
+                          deck,
+                          w,
+                          maxDurMs: maxSettledDurMs,
+                          allWorkers: workers,
+                          mainTouched: tel?.touched ?? null,
+                          t,
+                          pal,
+                        }),
+                      ),
+                    ),
+                )
+                .child(
+                  renderMagazineReticleBar({
+                    deck,
+                    settledWorkers,
+                    t,
+                    pal,
+                  }),
                 ),
-            )
-            .child(
-              renderMagazineReticleBar({
-                deck,
-                settledWorkers,
-                t,
-                pal,
-              }),
             ),
         ),
       )
