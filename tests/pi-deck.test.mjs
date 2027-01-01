@@ -4078,6 +4078,7 @@ test("MK-XII Triple Solar Eclipse SVGs and renderMonolithicFcsVisor triple-orbit
     new URL("../mod/pi-deck/icons/eclipse/", import.meta.url),
   );
   const requiredSvgs = [
+    "vernier-gravity-ticks.svg",
     "corona-track.svg",
     "corona-01.svg",
     "corona-48.svg",
@@ -4226,6 +4227,10 @@ test("MK-XII Triple Solar Eclipse SVGs and renderMonolithicFcsVisor triple-orbit
   });
   const standbyNodes = walk(standbyTree);
   assert.ok(
+    standbyNodes.some((n) => n.kind === "svg" && n.arg === "mods/pi-deck/icons/eclipse/vernier-gravity-ticks.svg"),
+    "visor must mount vernier-gravity-ticks.svg",
+  );
+  assert.ok(
     standbyNodes.some((n) => n.kind === "svg" && n.arg === "mods/pi-deck/icons/eclipse/compact-track.svg"),
     "standby visor must mount compact-track.svg",
   );
@@ -4317,6 +4322,30 @@ test("MK-XII Triple Solar Eclipse SVGs and renderMonolithicFcsVisor triple-orbit
         n.calls.some(([k, prop, opts]) => k === "loop" && prop === "opacity" && opts?.period === 900),
     ),
     "active TX visor must pulse #deck-tx-live-beacon opacity at 900ms",
+  );
+
+  // D + B: Non-linear gravity mapping (contextPctToOrbitRatio)
+  const ratio = visorMod.contextPctToOrbitRatio;
+  assert.equal(typeof ratio, "function", "fcs_visor.js must export contextPctToOrbitRatio");
+  assert.equal(ratio(0), 0, "contextPctToOrbitRatio(0) must be 0");
+  assert.equal(ratio(100), 1, "contextPctToOrbitRatio(100) must be 1");
+  let prev = -1;
+  for (let p = 0; p <= 100; p += 5) {
+    const cur = ratio(p);
+    assert.ok(cur > prev, `contextPctToOrbitRatio must be strictly monotonic at p=${p} (${cur} <= ${prev})`);
+    prev = cur;
+  }
+  const r20 = ratio(20);
+  assert.ok(r20 >= 0.47 && r20 <= 0.52, `contextPctToOrbitRatio(20) expected in [0.47, 0.52], got ${r20}`);
+  const r40 = ratio(40);
+  assert.ok(r40 >= 0.68 && r40 <= 0.72, `contextPctToOrbitRatio(40) expected in [0.68, 0.72], got ${r40}`);
+  assert.ok(
+    fs.readFileSync(path.join(eclipseDir, "corona-track.svg"), "utf8").includes('fill="#ffffff"'),
+    "corona-track.svg must use filled tapered ribbon path",
+  );
+  assert.ok(
+    fs.readFileSync(path.join(eclipseDir, "corona-48.svg"), "utf8").includes('fill="#ffffff"'),
+    "corona-48.svg must use filled tapered ribbon path",
   );
 });
 

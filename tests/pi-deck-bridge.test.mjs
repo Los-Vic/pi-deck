@@ -818,10 +818,10 @@ try {
       for (const varKey of ["void", "carbon", "slate", "slateRaised"]) {
         assertBaseHex(theme.vars[varKey], `${themeName}.vars.${varKey}`);
       }
-      assert.equal(theme.vars.void, "#040507");
-      assert.equal(theme.vars.carbon, "#090b10");
-      assert.equal(theme.vars.slate, "#12151c");
-      assert.equal(theme.vars.slateRaised, "#252a36");
+      assert.equal(theme.vars.void, "#040406");
+      assert.equal(theme.vars.carbon, "#07070a");
+      assert.equal(theme.vars.slate, "#0e0f14");
+      assert.equal(theme.vars.slateRaised, "#181a22");
       assert.equal(theme.vars.silkSilver, "#eceae4");
       assert.equal(theme.vars.vermilion, "#e35d3c");
       assert.equal(theme.vars.vermilionBright, "#df6848");
@@ -851,10 +851,10 @@ try {
         assertBaseHex(herdrTheme.colors[baseKey], `herdr-${themeName}.colors.${baseKey}`);
       }
       assertBaseHex(herdrTheme.background, `herdr-${themeName}.background`);
-      assert.equal(herdrTheme.colors.chrome, "#040507");
-      assert.equal(herdrTheme.colors.background, "#090b10");
-      assert.equal(herdrTheme.colors.popover, "#12151c");
-      assert.equal(herdrTheme.colors.raised, "#252a36");
+      assert.equal(herdrTheme.colors.chrome, "#040406");
+      assert.equal(herdrTheme.colors.background, "#040406");
+      assert.equal(herdrTheme.colors.popover, "#09090d");
+      assert.equal(herdrTheme.colors.raised, "#14151a");
       assert.equal(herdrTheme.colors.foreground, "#eceae4");
       assert.equal(herdrTheme.colors.accent, "#e35d3c");
     });
@@ -983,7 +983,7 @@ try {
       assert.equal(tuiVisibleWidth(botIdle), width, `botIdle width mismatch at ${width}`);
       assert.ok(!botIdle.includes("READY"));
       assert.ok(!botIdle.includes("TRANSMIT"));
-      assert.ok(botIdle.includes("/hud"));
+      assert.ok(!botIdle.includes("/hud"));
 
       const footer = formatFooterLine(
         {
@@ -1375,7 +1375,8 @@ try {
 
     const botIdle = stripAnsi(formatEditorBottomBorder(width, 0, false, borderColor, ansiTheme));
     assert.equal(tuiVisibleWidth(botIdle), width);
-    assert.ok(botIdle.endsWith("/hud ─"), `botIdle right whisper mismatch: ${JSON.stringify(botIdle)}`);
+    assert.ok(!botIdle.includes("/hud"), `botIdle should not duplicate /hud: ${JSON.stringify(botIdle)}`);
+    assert.equal(botIdle, "─".repeat(width), `botIdle should be a clean horizontal rule: ${JSON.stringify(botIdle)}`);
     assert.ok(!botIdle.includes("READY"));
     assert.ok(!botIdle.includes("TRANSMIT"));
 
@@ -1526,7 +1527,8 @@ try {
       assert.ok(rendered.length >= 3, `expected >= 3 rendered editor lines, got ${rendered.length}`);
       assert.equal(rendered[0].indexOf("t3x"), 2, `editor top border coordinate should be at column 2`);
       assert.ok(rendered[1].startsWith("  "), `editor empty input line should start with 2 spaces, got: ${JSON.stringify(rendered[1])}`);
-      assert.ok(rendered[rendered.length - 1].endsWith("/hud ─"), `editor idle bottom border should whisper /hud`);
+      assert.ok(!rendered[rendered.length - 1].includes("/hud"), `editor idle bottom border should not duplicate /hud`);
+      assert.equal(rendered[rendered.length - 1], "─".repeat(width), `editor idle bottom border should be a clean horizontal rule`);
     }
   });
 
@@ -2733,7 +2735,7 @@ try {
       },
     };
     assert.equal(renderInvertedPlate(realShapeTheme, " /PLAN ", "accent", "accent"), "OBJ: /PLAN ");
-    assert.deepEqual(objCalls[0].opts.fg, { kind: "rgb", r: 18, g: 18, b: 19 });
+    assert.deepEqual(objCalls[0].opts.fg, { kind: "rgb", r: 4, g: 4, b: 6 });
     assert.equal(objCalls[0].opts.bg, objAccent);
 
     // 3. Fallback without theme.style

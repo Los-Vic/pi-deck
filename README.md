@@ -23,9 +23,9 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
   - `HALT` flips into a bold solid `#d94e47` inverted monolith block with `#040406` etched ink while armed.
 - **Triple Solar Eclipse Anti-Aliased `<svg>` Reactor (`mod/pi-deck/icons/eclipse/`, `fcs_visor.js`)**:
   - 100% supersampled `<svg>` + analytic SDF circles (zero `PathBuilder` jaggies, decorative oscilloscope removed):
-    - **Orbit 1**: outer continuous `280°` context corona (`R=166`, `corona-01..48.svg`).
+    - **Orbit 1**: outer continuous `280°` context corona (`R=166`, `corona-01..48.svg`) using a **non-uniform logarithmic gravity-well scale** (`contextPctToOrbitRatio`, `K=14`): `0–40%` context occupies ~70% of the arc (`20%` at 12:00, `30%` at 1:00, `40%` at 1:50), paired with a **progressive eclipse taper** (`8.5px` full width tapering smoothly to `3.0px` past the 68% arc), three-stage chromatic rhythm (`#e35d3c` → `#e2744a` → `#e08b58` → `#c95956`), a diameter-synced tip pearl (`7px → 4.5px`), and `vernier-gravity-ticks.svg` radial vernier ticks whose spacing compresses with the scale.
     - **Orbit 2**: middle `TO COMPACT` remaining headroom ring (`R=143`, `compact-01..48.svg`, mineral jade `#84aca0` turning tungsten below 22% remaining, paired with `TO COMPACT` legend).
-    - **Orbit 3**: inner motion orbit (`R=118`, `standby-moonlet.svg` `6.8s/rev` clockwise celestial moonlet + antipodal counter-arc in standby, switching to `comet-orbit.svg` `1.8s/rev` high-energy comet on ignition).
+    - **Orbit 3**: inner motion orbit (`R=118`, `standby-moonlet.svg` `6.8s/rev` clockwise celestial moonlet + antipodal counter-arc in standby, switching to `comet-orbit.svg` `1.8s/rev` high-energy comet on ignition; comet hue tracks live phase: thinking vermilion, tool jade, streaming amber, compacting bone, blocked crimson).
   - Four Leica viewfinder corner readouts (`TX`, `CACHE`, `TO COMPACT`, `CMP AT`) and a 3-column telemetry triad (`COST | TTFT | TOOLS`).
 - **Harmonic Breathing, Capacitive Hover & Telemetry Kinetics (`MK-XIII`)**:
   - `sRGB` gamma-calibrated standby breathing (`opacity: 0.14 ↔ 1.0`, `2.8s–3.0s`) on the reactor breath bar/aura/arc pearls, brand & host dots, `STANDBY` mineral-jade lens, active magnetic beams, and loaded skill dots.
@@ -50,9 +50,9 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
   - `HALT` 在就绪态翻转为醒目的 `#d94e47` 反白实心块配 `#040406` 镂刻文字。
 - **三重日蚀抗锯齿 `<svg>` 反应堆（`mod/pi-deck/icons/eclipse/`、`fcs_visor.js`）**：
   - 100% 超采样 `<svg>` + 解析 SDF 圆弧（零 `PathBuilder` 锯齿，已移除装饰性示波器）：
-    - **Orbit 1**：外圈连续 `280°` 上下文日冕环（`R=166`，`corona-01..48.svg`）。
+    - **Orbit 1**：外圈连续 `280°` 上下文日冕环（`R=166`，`corona-01..48.svg`），采用**非均匀对数引力刻度**（`contextPctToOrbitRatio`，`K=14`）：`0–40%` 上下文占据约 `70%` 弧长（`20%` 位于 `12:00` 顶死点、`30%` 位于 `1:00`、`40%` 位于 `1:50`），叠加**星蚀渐细尾翼**（前 `68%` 弧长保持 `8.5px` 饱满电晕，之后平滑收束至 `3.0px`）、三阶色温节奏（`#e35d3c` → `#e2744a` → `#e08b58` → `#c95956`）、随渐细同步收束的流光珠（`7px → 4.5px`），以及外缘 `vernier-gravity-ticks.svg` 游标引力刻度（间距随对数刻度自然压缩）。
     - **Orbit 2**：中圈 `TO COMPACT` 剩余裕量环（`R=143`，`compact-01..48.svg`，矿物玉绿 `#84aca0`，剩余低于 22% 时转钨丝琥珀，配 `TO COMPACT` 图例）。
-    - **Orbit 3**：内圈运动轨道（`R=118`，待机运行 `standby-moonlet.svg` `6.8s/圈` 顺时针天体小月与对径反弧；点火时切换为 `comet-orbit.svg` `1.8s/圈` 高能彗星）。
+    - **Orbit 3**：内圈运动轨道（`R=118`，待机运行 `standby-moonlet.svg` `6.8s/圈` 顺时针天体小月与对径反弧；点火时切换为 `comet-orbit.svg` `1.8s/圈` 高能彗星；彗星色相实时映射当前执行阶段：思考朱红、工具青灰、流式琥珀、压缩象牙白、阻塞暗红）。
   - 四角徕卡取景器读数（`TX`、`CACHE`、`TO COMPACT`、`CMP AT`）与三列遥测读数条（`COST | TTFT | TOOLS`）。
 - **谐波呼吸、电容悬停与遥测动效（`MK-XIII`）**：
   - 反应堆呼吸条/光晕/弧珠、品牌与主机圆点、`STANDBY` 玉绿指示镜片、激活磁吸光束及已加载技能点均采用 `sRGB` 伽马校准待机呼吸（`opacity: 0.14 ↔ 1.0`，`2.8s–3.0s`）。

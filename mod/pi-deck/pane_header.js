@@ -107,11 +107,9 @@ export class DeckPaneHeader {
       .gap(7)
       .items_center()
       .overflow_hidden()
-      .when(!background, (el) =>
-        el.bg(p.focused ? withAlpha(base.surface, "55") : t.background),
-      )
+      .when(!background, (el) => el.bg(base.background || "#040406"))
       .border_b(1)
-      .border_color(p.focused ? pal.hairline : pal.hairlineSoft)
+      .border_color(p.focused ? "#1d1d20" : "#16171d")
       .font_family(monoFont())
       .text_size(11)
       .when(p.focused && !background, (el) =>

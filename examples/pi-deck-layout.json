@@ -182,6 +182,7 @@
     }
   ],
   "background": "chrome",
+  "theme": { "light": "paper", "dark": "grays-vermilion" },
   "terminal_padding": [6, 18],
   "titlebar": "none",
   "traffic_lights": [12, 16]

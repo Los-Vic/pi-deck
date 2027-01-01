@@ -83,7 +83,7 @@ function boldText(theme: ThemeLike, text: string): string {
   return typeof theme.bold === "function" ? theme.bold(text) : text;
 }
 
-const FALLBACK_DARK_RGB = Object.freeze({ kind: "rgb", r: 18, g: 18, b: 19 });
+const FALLBACK_DARK_RGB = Object.freeze({ kind: "rgb", r: 4, g: 4, b: 6 });
 
 export function renderInvertedPlate(
   theme: ThemeLike,
@@ -96,7 +96,7 @@ export function renderInvertedPlate(
     const darkInk =
       theme.colors.toolSuccessBg ||
       theme.colors.customMessageBg ||
-      (typeof bgColor === "string" ? "#121213" : FALLBACK_DARK_RGB);
+      (typeof bgColor === "string" ? "#040406" : FALLBACK_DARK_RGB);
     return theme.style(text, { fg: darkInk, bg: bgColor, bold: true });
   }
   const s = theme.fg(fallbackFgToken, text);
@@ -562,10 +562,10 @@ export function formatEditorBottomBorder(
 
   const hiddenSeg = hiddenLineCount > 0 ? dim(` ↓${hiddenLineCount}`) : "";
 
-  // Idle state (Dark Cockpit): calm dark-carbon rule + subtle /hud whisper only.
+  // Idle state (Dark Cockpit): clean calm MK-V horizontal rule (/hud lives once in footer).
   if (!isWorking) {
     const left = hiddenSeg ? borderColor("─") + hiddenSeg + " " : borderColor("─");
-    const right = width >= 20 ? " " + dim("/hud") + borderColor(" ─") : borderColor(" ─");
+    const right = borderColor("─");
     return ensureWidthExact(buildFramedLine(left, right, width, border, false), width, "─", border);
   }
 

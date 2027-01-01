@@ -89,6 +89,11 @@ function buildBatchedStrokePath(polylines, width, closed = false) {
   return pb ? pb.build() : null;
 }
 
+export function contextPctToOrbitRatio(pct) {
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  return Math.log(1 + (14 * clamped) / 100) / Math.log(15);
+}
+
 function formatCompactDuration(ms) {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
   const totalSec = Math.floor(ms / 1000);
@@ -1768,29 +1773,41 @@ export function renderMonolithicFcsVisor({
       : leftTapeReadout;
   const scopeHitReadout = rightTapeReadout === "—" ? "0%" : rightTapeReadout;
 
+  const coronaRatio =
+    hasPct && clampedPct > 0 ? contextPctToOrbitRatio(clampedPct) : 0;
   const coronaStep =
-    hasPct && clampedPct > 0
-      ? Math.max(1, Math.min(48, Math.round((clampedPct / 100) * 48)))
+    coronaRatio > 0
+      ? Math.max(1, Math.min(48, Math.round(coronaRatio * 48)))
       : 0;
+  const isNearGate =
+    !isCompactionDisabled && clampedPct >= gatePct * 0.78;
   const ctxRingCol =
     clampedPct >= 85
       ? "#c95956"
       : isCompactActive || clampedPct >= gatePct
         ? "#e08b58"
-        : t.accent || "#e35d3c";
+        : isNearGate
+          ? "#e2744a"
+          : t.accent || "#e35d3c";
 
   const dialCx = dialSize * 0.5;
   const dialCy = dialSize * 0.5;
   const coronaR = dialSize * (166 / 400);
-  const gateDeg = 130 + (280 * Math.min(100, Math.max(5, gatePct))) / 100;
+  const gateRatio = contextPctToOrbitRatio(Math.min(100, Math.max(5, gatePct)));
+  const gateDeg = 130 + 280 * gateRatio;
   const gateRad = (gateDeg * Math.PI) / 180;
   const gateX = dialCx + coronaR * Math.cos(gateRad);
   const gateY = dialCy + coronaR * Math.sin(gateRad);
 
-  const tipDeg = 130 + (280 * coronaStep) / 48;
+  const tipRatio = coronaStep / 48;
+  const tipDeg = 130 + 280 * tipRatio;
   const tipRad = (tipDeg * Math.PI) / 180;
   const tipX = dialCx + coronaR * Math.cos(tipRad);
   const tipY = dialCy + coronaR * Math.sin(tipRad);
+  const tipPearlTaper =
+    tipRatio > 0.68 ? Math.min(1, (tipRatio - 0.68) / 0.32) : 0;
+  const tipPearlSize = 7 - (7 - 4.5) * tipPearlTaper;
+  const tipPearlHalf = tipPearlSize * 0.5;
 
   // Orbit 2 — Middle COMPACT Remaining Headroom Ring (R = 143)
   const effectiveCmpCeiling = isCompactionDisabled ? 100 : Math.max(5, gatePct);
@@ -1948,6 +1965,14 @@ export function renderMonolithicFcsVisor({
                 cx?.notify?.();
               }
             })
+            // Outer Vernier Gravity Ticks (non-linear K=14 landmarks)
+            .child(
+              svg("mods/pi-deck/icons/eclipse/vernier-gravity-ticks.svg")
+                .absolute()
+                .inset_0()
+                .size(dialSize)
+                .text_color("#5c5a56"),
+            )
             // Orbit 1: Outer Total Context Corona Track (R = 166)
             .child(
               svg("mods/pi-deck/icons/eclipse/corona-track.svg")
@@ -1961,11 +1986,11 @@ export function renderMonolithicFcsVisor({
               div()
                 .id("deck-corona-gate-bead")
                 .absolute()
-                .left(Math.round(gateX - 2.5))
-                .top(Math.round(gateY - 2.5))
-                .size(5)
+                .left(Math.round(gateX - 2.75))
+                .top(Math.round(gateY - 2.75))
+                .size(5.5)
                 .rounded_full()
-                .bg("#333338"),
+                .bg(isNearGate ? "#e08b58" : "#73706a"),
             )
             // Orbit 1: Outer Continuous Corona Active Arc
             .when(coronaStep > 0, (el) =>
@@ -1985,9 +2010,9 @@ export function renderMonolithicFcsVisor({
                 div()
                   .id("deck-corona-tip-pearl")
                   .absolute()
-                  .left(Math.round(tipX - 3.5))
-                  .top(Math.round(tipY - 3.5))
-                  .size(7)
+                  .left(Math.round(tipX - tipPearlHalf))
+                  .top(Math.round(tipY - tipPearlHalf))
+                  .size(tipPearlSize)
                   .rounded_full()
                   .bg("#f6f3ec")
                   .when(Boolean(motion.spring), (p) =>
