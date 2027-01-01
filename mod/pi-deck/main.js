@@ -879,6 +879,7 @@ export default class PiDeck extends View {
   }
 
   applyPendingPins(list) {
+    if (!this.pendingPins || this.pendingPins.size === 0) return list;
     return list.map((agent) => {
       const request = this.pendingPins.get(agent.address);
       if (!request?.visible) return agent;
