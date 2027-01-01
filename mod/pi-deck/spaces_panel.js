@@ -32,25 +32,23 @@ import {
   deckIcon,
   luminanceHex,
   formatShortcut,
-  renderGradientOverlay,
+  toLayoutPx,
 } from "./chrome_primitives.js";
 import {
   renderKeycap,
-  renderOpticalLensShell,
-  renderLensActionButton,
-  wrapLazyHoverLens,
+  paintFacetedJewelCanvas,
+  renderDiamondGlyph,
 } from "./lens_primitives.js";
 import { renderSectorCartridgeShell } from "./mecha_shapes.js";
 import { motionPolicy, standbyBreathSpec } from "./deck_model.js";
 
 const canPaint = typeof PathBuilder?.stroke === "function";
-const _spacesHeaderHoverState = { activeId: null };
 
 const RAIL_CELL = 32;
 const FALLBACK = 60000;
 const AT_ONCE = 6;
-const KEYCAP_H = 30;
-const NEW_KEYCAP_W = 26;
+const KEYCAP_H = 36;
+const NEW_KEYCAP_W = 36;
 
 const base = (path) => String(path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
 const normPath = (p) => {
@@ -1008,7 +1006,15 @@ export class DeckSpaceList {
     });
   }
 
-  tile({ w, i, g, tree }, t, fill, fromIndex, sp, slotNum = i + 1) {
+  tile(
+    { w, i, g, tree },
+    t,
+    fill,
+    fromIndex,
+    sp,
+    slotNum = i + 1,
+    useMagneticBeam = false,
+  ) {
     const pal = deckPalette(t);
     const ps = panes();
     const on = Boolean(w.active);
@@ -1044,32 +1050,23 @@ export class DeckSpaceList {
       .relative()
       .w_full()
       .h(KEYCAP_H)
-      .pl(8)
-      .pr(7)
-      .gap(3.5)
+      .px(10)
       .items_center()
       .justify_center()
+      .bg("#040406")
+      .hover((h) => h.bg("#0e0e11"))
       .overflow_hidden()
       .cursor_pointer()
-      .child(
-        (() => {
-          const mp = this._frameMp ?? motionPolicy(shared("pi-deck.motion"));
-          return renderSectorCartridgeShell({
-            cutX: 12,
-            cutY: 32,
-            fillFrom: "#040406",
-            fillTo: "#040406",
-            borderCol: on
-              ? withAlpha(fill, isHovered ? "d8" : "94")
-              : isHovered
-                ? "#cbd5e1b0"
-                : "#1e2028",
-            spineCol: on ? fill : "#1e2028",
-            active: on,
-            busBreath: on ? standbyBreathSpec(mp, "spaceBus") : null,
-            canPaint,
-          });
-        })(),
+      .when(slotNum > 1, (el) =>
+        el.child(
+          div()
+            .absolute()
+            .left(0)
+            .top(9)
+            .h(18)
+            .w(1)
+            .bg("#1d1d20"),
+        ),
       )
       .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.45))
       .on_mouse_down("left", () => {
@@ -1117,139 +1114,113 @@ export class DeckSpaceList {
             .when(fromIndex < i, (line) => line.right(0)),
         ),
       )
-      // Subtle sector index micro-badge inside top-left chamfer shoulder
       .child(
-        div()
-          .absolute()
-          .top(1.5)
-          .left(6)
-          .font_family(monoFont())
-          .text_size(6.5)
-          .line_height(1)
-          .text_color(on ? withAlpha(fill, "cc") : "#ffffff2c")
-          .child(slotLabel),
-      )
-      // Minimal content inside cartridge: optional branch icon for linked worktree + concise space name
-      .when(Boolean(tree), (el) =>
-        el.child(
-          deckIcon("branch", 8.5)
-            .relative()
-            .text_color(on ? pal.cool : t.dim),
-        ),
-      )
-      .child(
-        div()
+        h_flex()
           .relative()
           .min_w(0)
-          .truncate()
-          .font_family(monoFont())
-          .text_size(10)
-          .font_weight(on ? 700 : 500)
-          .line_height(1)
-          .text_color(on ? "#f4f1ea" : isHovered ? "#c8c5be" : "#6e6c67")
-          .child(displayName || String(slotNum)),
-      )
-      // Dark Cockpit 3.5px LED cleanly inside top-right chamfered shoulder (unlit when idle)
-      .when(Boolean(dotCol), (el) => {
-        const mp = this._frameMp ?? motionPolicy(shared("pi-deck.motion"));
-        return el.child(
-          div()
-            .absolute()
-            .top(4)
-            .right(9)
-            .size(3.5)
-            .rounded_full()
-            .bg(dotCol)
-            .when((activity === "working" || activity === "blocked") && mp.ambient, (led) =>
-              led.loop("opacity", {
-                from: 0.35,
-                to: 1.0,
-                period: activity === "blocked" ? 720 : 1100,
-                easing: "ease-in-out",
-              }),
+          .gap(6)
+          .items_center()
+          .when(
+            activity === "working" || activity === "blocked" || Boolean(dotCol),
+            (el) =>
+              el.child(
+                div()
+                  .flex_none()
+                  .size(6)
+                  .rounded_full()
+                  .bg(dotCol || fill),
+              ),
+          )
+          .child(
+            div()
+              .relative()
+              .flex_none()
+              .font_family(monoFont())
+              .text_size(9.5)
+              .line_height(1)
+              .text_color("#6e6d6a")
+              .child(slotLabel),
+          )
+          .when(Boolean(tree), (el) =>
+            el.child(
+              deckIcon("branch", 9)
+                .relative()
+                .text_color(on ? pal.cool : t.dim),
             ),
-        );
-      })
-      // Bottom git delta tooth notches seated cleanly above the 2px bottom bus bar
+          )
+          .child(
+            div()
+              .relative()
+              .min_w(0)
+              .truncate()
+              .font_family(monoFont())
+              .text_size(12.5)
+              .font_bold()
+              .line_height(1)
+              .text_color(on ? "#f5f2eb" : isHovered ? "#d8d5ce" : "#8c8a85")
+              .child(displayName || String(slotNum)),
+          ),
+      )
       .when(hasGitDelta, (el) =>
         el.child(
           h_flex()
             .absolute()
-            .bottom(3)
-            .left(8)
-            .h(2)
-            .gap(1)
+            .top(5)
+            .right(6)
+            .h(3)
+            .gap(2)
             .when(hasAhead, (b) =>
-              b.child(div().w(6).h(2).bg("#84aca0")),
+              b.child(div().size(3).rounded_full().bg("#84aca0")),
             )
             .when(hasBehind, (b) =>
-              b.child(div().w(6).h(2).bg(t.working || "#e08b58")),
+              b.child(div().size(3).rounded_full().bg(t.working || "#e08b58")),
             ),
         ),
       )
-      // BLACK-PANEL // RIM & BLADE: zero interior wash, zero left spine
-      .when(!on, (el) =>
+      .when(on && !useMagneticBeam, (el) =>
         el.child(
           div()
+            .absolute()
+            .bottom(3)
+            .left("50%")
+            .ml(-16)
+            .w(32)
+            .h(2.5)
+            .rounded_full()
+            .bg(fill),
+        ),
+      )
+      .when(!on, (el) =>
+        el.child(
+          h_flex()
             .absolute()
             .bottom(0)
             .left(0)
             .right(0)
-            .h(1.5)
-            .bg(
-              activity === "working" || activity === "blocked"
-                ? fill
-                : "#262832",
+            .justify_center()
+            .child(
+              div()
+                .id(`deck-space-hover-bar-${w.id}`)
+                .h(2)
+                .w(isHovered ? 36 : 0)
+                .rounded_full()
+                .bg(withAlpha(fill, "aa"))
+                .spring("width", { response: 200, damping: 0.82 }),
             ),
         ),
-      )
-      .when(on, (el) =>
-        el
-          .child(div().absolute().bottom(0).left(0).right(0).h(2).bg(fill))
-          .child(
-            div()
-              .absolute()
-              .bottom(1)
-              .left(6)
-              .right(6)
-              .h(1)
-              .bg("#ffffff88"),
-          ),
       );
 
     return div()
       .flex_1()
       .min_w(0)
       .child(
-        wrapLazyHoverLens({
-          owner: this,
-          stateKey: "_activeSpaceLensId",
-          id: `deck-space-lens-${w.id}`,
-          anchor: "top_left",
-          openDelay: 150,
-          closeDelay: 420,
-          trigger: cartridge,
-          onHover: (over, cx) => {
-            const next = over ? w.id : this.hoveredId === w.id ? null : this.hoveredId;
-            if (over) this.lastLensId = w.id;
-            if (next !== this.hoveredId) {
-              this.hoveredId = next;
-              cx.notify();
-            }
-          },
-          buildContent: () =>
-            this.buildSpaceLens({
-              w,
-              g,
-              t,
-              pal,
-              fill,
-              activity,
-              sp,
-              ps,
-              tabCount,
-              rawPath,
-            }),
+        cartridge.on_hover((over, cx) => {
+          const next = over ? w.id : this.hoveredId === w.id ? null : this.hoveredId;
+          if (over) this.lastLensId = w.id;
+          if (next !== this.hoveredId) {
+            this.hoveredId = next;
+            cx?.notify?.();
+          }
         }),
       );
   }
@@ -1276,26 +1247,21 @@ export class DeckSpaceList {
             : activity === "done"
               ? "#84aca0"
               : "#5c606b";
-    const trigger = renderKeycap({
-      id: `deck-space-rail-${w.id}`,
-      active: w.active,
-      accentCol: railAccent,
-      height: 26,
-      px: 0,
-      gap: 0,
-      onClick: () => run("space.select", { id: w.id }),
-    })
+    const trigger = h_flex()
+      .id(`deck-space-rail-${w.id}`)
+      .relative()
       .w(RAIL_CELL)
+      .h(26)
+      .items_center()
       .justify_center()
+      .rounded(4)
       .bg("#040406")
       .border_1()
-      .border_color(w.active ? "#e35d3ca8" : "#1e2028")
-      .hover((h) =>
-        h.bg("#040406").border_color(w.active ? "#e35d3ca8" : "#cbd5e1a8"),
-      )
-      .when(w.active, (el) =>
-        el.child(div().absolute().top(0).bottom(0).left(0).w(2).bg(railAccent)),
-      )
+      .border_color(w.active ? withAlpha(fill, "a0") : "#1d1d20")
+      .overflow_hidden()
+      .cursor_pointer()
+      .hover((h) => h.bg("#0e0e11"))
+      .on_click(() => run("space.select", { id: w.id }))
       .on_mouse_down("right", (_e, cx) => {
         cx.stop_propagation();
         this.menu(w);
@@ -1310,12 +1276,12 @@ export class DeckSpaceList {
                 ? div().text_size(12).child(emoji)
                 : div()
                     .size(8)
+                    .rounded_full()
                     .bg(fill)
                     .opacity(w.active ? 1 : 0.72),
           ),
       )
       .when(Boolean(dotCol), (el) => {
-        const mp = motionPolicy(shared("pi-deck.motion"));
         return el.child(
           div()
             .absolute()
@@ -1323,43 +1289,26 @@ export class DeckSpaceList {
             .right(3)
             .size(3.5)
             .rounded_full()
-            .bg(dotCol)
-            .when(activity === "working" && mp.ambient, (led) =>
-              led.loop("opacity", {
-                from: 0.35,
-                to: 1.0,
-                period: 1100,
-                easing: "ease-in-out",
-              }),
-            ),
+            .bg(dotCol),
         );
-      });
+      })
+      .when(w.active, (el) =>
+        el.child(
+          div()
+            .absolute()
+            .bottom(2)
+            .left("50%")
+            .ml(-7)
+            .w(14)
+            .h(2)
+            .rounded_full()
+            .bg(fill),
+        ),
+      );
 
     return railCell(
-      wrapLazyHoverLens({
-        owner: this,
-        stateKey: "_activeSpaceLensId",
-        id: `deck-space-rail-lens-${w.id}`,
-        anchor: "top_left",
-        openDelay: 140,
-        closeDelay: 420,
-        trigger,
-        onHover: (over) => {
-          if (over) this.lastLensId = w.id;
-        },
-        buildContent: () =>
-          this.buildSpaceLens({
-            w,
-            g,
-            t,
-            pal,
-            fill,
-            activity,
-            sp,
-            ps,
-            tabCount,
-            rawPath,
-          }),
+      trigger.on_hover((over) => {
+        if (over) this.lastLensId = w.id;
       }),
     );
   }
@@ -1380,71 +1329,33 @@ export class DeckSpaceList {
       .flex_none()
       .items_center()
       .justify_center()
+      .bg("#040406")
+      .border_l(1)
+      .border_color("#1d1d20")
       .overflow_hidden()
       .cursor_pointer()
-      .child(
-        renderSectorCartridgeShell({
-          cutX: 28,
-          cutY: 28,
-          fillFrom: "#040406",
-          fillTo: "#040406",
-          borderCol: isHovered ? "#cbd5e1b0" : "#1e2028",
-          spineCol: isHovered ? "#cbd5e1b0" : "#1e2028",
-          active: false,
-          canPaint,
-        }),
-      )
+      .hover((h) => h.bg("#0e0e11"))
       .on_mouse_down("left", stopProp)
       .on_click((_e, cx) => {
         cx?.stop_propagation?.();
         create();
       })
       .child(
-        deckIcon("plus", 11)
+        deckIcon("plus", 12)
           .relative()
-          .pl(2)
-          .text_color(isHovered ? "#f4f1ea" : "#9499a3"),
+          .text_color(isHovered ? "#f5f2eb" : "#8c8a85"),
       );
 
-    return wrapLazyHoverLens({
-      owner: this,
-      stateKey: "_activeSpaceLensId",
-      id: `deck-space-new-lens-${slotKey}`,
-      anchor: "top_right",
-      openDelay: 180,
-      closeDelay: 180,
-      trigger,
-      onHover: (over, cx) => {
-        const next = over
-          ? slotKey
-          : this.hoveredNewSlot === slotKey
-            ? null
-            : this.hoveredNewSlot;
-        if (next !== this.hoveredNewSlot) {
-          this.hoveredNewSlot = next;
-          cx.notify();
-        }
-      },
-      buildContent: () =>
-        renderOpticalLensShell({
-          width: 220,
-          accentCol: t.accent,
-          eyebrow: machineName ? `${machineName.toUpperCase()} // SPACE` : "LOCAL // SPACE",
-          title: machineName ? `New space on ${machineName}` : "Create new space",
-          t,
-          pal,
-          footer: [
-            renderLensActionButton({
-              id: `deck-space-new-lens-btn-${slotKey}`,
-              label: "+ NEW SPACE",
-              primary: true,
-              accentCol: t.accent,
-              t,
-              pal,
-              onClick: create,
-            }),
-          ],
-        }),
+    return trigger.on_hover((over, cx) => {
+      const next = over
+        ? slotKey
+        : this.hoveredNewSlot === slotKey
+          ? null
+          : this.hoveredNewSlot;
+      if (next !== this.hoveredNewSlot) {
+        this.hoveredNewSlot = next;
+        cx?.notify?.();
+      }
     });
   }
 
@@ -1456,7 +1367,7 @@ export class DeckSpaceList {
       return [
         h_flex()
           .w_full()
-          .gap(3)
+          .gap(0)
           .flex_none()
           .items_center()
           .child(trailingPlus),
@@ -1464,13 +1375,23 @@ export class DeckSpaceList {
     }
 
     const perRow = sequencerPerRow(list.length);
+    const isSingleRow = list.length <= perRow;
     const rowEls = [];
     for (let idx = 0; idx < list.length; idx += perRow) {
       const slice = list.slice(idx, idx + perRow);
       const isLast = idx + perRow >= list.length;
+      const activeIdx = isSingleRow ? slice.findIndex((r) => r.w.active) : -1;
+      const availRowW = Math.max(120, (this.switchboardWidth || 360) - NEW_KEYCAP_W);
+      const tabCount = Math.max(1, slice.length);
+      const slotW = Math.floor(availRowW / tabCount);
+      const beamW = Math.min(56, Math.round(slotW * 0.42));
+      const beamLeft = Math.round(activeIdx * slotW + (slotW - beamW) / 2);
+      const activeFill =
+        activeIdx >= 0 ? markFill(t, colors[slice[activeIdx].w.id]) : t.accent;
       let row = h_flex()
+        .relative()
         .w_full()
-        .gap(3)
+        .gap(0)
         .flex_none()
         .items_center()
         .children(
@@ -1482,11 +1403,35 @@ export class DeckSpaceList {
               fromIndex,
               sp,
               idx + offset + 1,
+              isSingleRow,
             ),
           ),
         );
       if (isLast) {
         row = row.child(trailingPlus);
+      }
+      if (isSingleRow && activeIdx >= 0) {
+        row = row.child(
+          div()
+            .id("deck-spaces-magnetic-beam")
+            .absolute()
+            .bottom(0)
+            .left(beamLeft)
+            .w(beamW)
+            .h(2.5)
+            .rounded_full()
+            .bg(activeFill)
+            .spring("left", { response: 210, damping: 0.78 })
+            .spring("width", { response: 210, damping: 0.82 })
+            .when(this._frameMp?.ambient ?? true, (b) =>
+              b.loop("opacity", {
+                from: 0.26,
+                to: 1.0,
+                period: 2800,
+                easing: "ease-in-out",
+              }),
+            ),
+        );
       }
       rowEls.push(row);
     }
@@ -1690,90 +1635,20 @@ export class DeckSpaceList {
             .child(deckIcon(`chevron-${folded ? "right" : "down"}`, 8.5)),
         );
 
-      const headEl = collapsed
-        ? wrapLazyHoverLens({
-            owner: this,
-            stateKey: "_activeSpaceLensId",
-            id: `deck-machine-rail-lens-${m ?? "local"}`,
-            anchor: "top_left",
-            openDelay: 180,
-            closeDelay: 180,
-            trigger: head,
-            buildContent: () =>
-              renderOpticalLensShell({
-                width: 240,
-                accentCol: connected ? "#84aca0" : "#c95956",
-                eyebrow: login ? "HOST // AUTH" : "HOST // MACHINE",
-                title: m ? m.toUpperCase() : "LOCAL HOST",
-                badge: connected ? "ON" : (machine?.state ?? "ASLEEP").toUpperCase(),
-                t,
-                pal,
-                body: login
-                  ? [
-                      div()
-                        .font_family(monoFont())
-                        .text_size(9)
-                        .text_color(t.blocked)
-                        .child(login),
-                    ]
-                  : [],
-                footer: login
-                  ? [
-                      renderLensActionButton({
-                        id: `deck-machine-rail-settings-${m}`,
-                        label: "SETTINGS",
-                        primary: true,
-                        accentCol: t.accent,
-                        t,
-                        pal,
-                        onClick: () => run("app.settings", { section: "machines" }),
-                      }),
-                    ]
-                  : [],
-              }),
-          })
-        : head;
+      const headEl = head;
 
       const empty = collapsed
         ? railCell(
-            wrapLazyHoverLens({
-              owner: this,
-              stateKey: "_activeSpaceLensId",
-              id: `deck-machine-empty-lens-${m ?? "local"}`,
-              anchor: "top_left",
-              openDelay: 180,
-              closeDelay: 180,
-              trigger: renderKeycap({
-                id: `deck-machine-new-${m ?? "local"}`,
-                height: 22,
-                px: 0,
-                gap: 0,
-                onClick: () => run("space.new", { machine: m ?? "" }),
-                child: deckIcon("plus", 10).text_color(t.muted),
-              })
-                .w(24)
-                .justify_center(),
-              buildContent: () =>
-                renderOpticalLensShell({
-                  width: 210,
-                  accentCol: t.accent,
-                  eyebrow: "SPACE // NEW",
-                  title: `New on ${m ?? "local"}`,
-                  t,
-                  pal,
-                  footer: [
-                    renderLensActionButton({
-                      id: `deck-machine-empty-btn-${m ?? "local"}`,
-                      label: "+ NEW SPACE",
-                      primary: true,
-                      accentCol: t.accent,
-                      t,
-                      pal,
-                      onClick: () => run("space.new", { machine: m ?? "" }),
-                    }),
-                  ],
-                }),
-            }),
+            renderKeycap({
+              id: `deck-machine-new-${m ?? "local"}`,
+              height: 22,
+              px: 0,
+              gap: 0,
+              onClick: () => run("space.new", { machine: m ?? "" }),
+              child: deckIcon("plus", 10).text_color(t.muted),
+            })
+              .w(24)
+              .justify_center(),
           )
         : h_flex()
             .w_full()
@@ -1913,8 +1788,12 @@ export class DeckSpaceList {
         .id("deck-spaces-switchboard-empty")
         .w_full()
         .flex_none()
-        .gap(3)
+        .px(0)
+        .py(0)
+        .gap(0)
         .bg("#040406")
+        .border_b(1)
+        .border_color("#1d1d20")
         .items_center()
         .child(this.newSpaceKeycap(t, pal, null, false));
     }
@@ -1924,8 +1803,19 @@ export class DeckSpaceList {
       .id("deck-spaces-switchboard")
       .w_full()
       .flex_none()
-      .gap(3)
+      .px(0)
+      .py(0)
+      .gap(0)
       .bg("#040406")
+      .border_b(1)
+      .border_color("#1d1d20")
+      .on_size_change((sz, cx) => {
+        const w = Math.round(toLayoutPx(sz.width));
+        if (w > 40 && Math.abs((this.switchboardWidth || 0) - w) >= 2) {
+          this.switchboardWidth = w;
+          cx.notify();
+        }
+      })
       .children(stripRows);
   }
 }
@@ -1950,37 +1840,7 @@ export function renderSpacesSectionHeader({ count: _count, narrow, t }) {
       .flex_none()
       .items_center()
       .justify_center()
-      .child(
-        wrapLazyHoverLens({
-          owner: _spacesHeaderHoverState,
-          stateKey: "activeId",
-          id: "deck-new-space-rail-lens",
-          anchor: "top_left",
-          openDelay: 180,
-          closeDelay: 180,
-          trigger: railNew,
-          buildContent: () =>
-            renderOpticalLensShell({
-              width: 210,
-              accentCol: t.accent,
-              eyebrow: "SPACE // ACTION",
-              title: "Create new space",
-              t,
-              pal,
-              footer: [
-                renderLensActionButton({
-                  id: "deck-new-space-rail-lens-btn",
-                  label: "+ NEW SPACE",
-                  primary: true,
-                  accentCol: t.accent,
-                  t,
-                  pal,
-                  onClick: () => run("space.new"),
-                }),
-              ],
-            }),
-        }),
-      );
+      .child(railNew);
   }
 
   // Sequencer Keycap Strip carries its own trailing [+] keycap — keep header invisible.

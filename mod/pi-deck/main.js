@@ -173,7 +173,6 @@ import {
   renderRecessedGlass,
   renderOpticalLensShell,
   renderLensActionButton,
-  wrapLazyHoverLens,
   wrapLazyPopoverLens,
   renderDiffBarcode,
   renderAnnunciatorPlate,
@@ -182,13 +181,14 @@ import {
   renderObsidianLightKey,
   renderTactilePushKey,
   renderGuardedKillSwitch,
+  renderDiamondGlyph,
+  paintFacetedJewelCanvas,
 } from "./lens_primitives.js";
 import {
   renderSlantedPodShell,
   renderArmedToggleShell,
   renderMiniHeartbeatWave,
   renderDiscretePipBar,
-  computeDiffTreemapRects,
   renderSkillChipShell,
 } from "./mecha_shapes.js";
 
@@ -201,15 +201,28 @@ const MAX_READ_SUBAGENTS = 24;
 const TELEMETRY_RETRY_DELAYS_MS = [250, 600, 1500, 3000];
 
 function renderChassisBusConnector({ active = false, accentCol = "#e35d3c" } = {}) {
-  const busCol = active ? withAlpha(accentCol, "55") : "#ffffff16";
+  const busCol = active ? accentCol : "#ffffff16";
+  const haloCol = withAlpha(accentCol, "24");
   const rivetCol = active ? withAlpha(accentCol, "3a") : "#ffffff12";
   return div()
     .relative()
     .w_full()
     .h(10)
     .flex_none()
+    // Soft glow halo behind active primary vertical bus
+    .when(active, (el) =>
+      el.child(div().absolute().left(19.5).top(0).bottom(0).w(5).bg(haloCol)),
+    )
     // Left primary vertical bus aligned to Bay index badge center axis
-    .child(div().absolute().left(21).top(0).bottom(0).w(1.5).bg(busCol))
+    .child(
+      div()
+        .absolute()
+        .left(21)
+        .top(0)
+        .bottom(0)
+        .w(active ? 2 : 1.5)
+        .bg(busCol),
+    )
     // Centered horizontal micro-tick across the bus axis
     .child(div().absolute().left(18).top(4.5).w(7).h(1).bg(busCol))
     // Right restrained auxiliary rivet line
@@ -225,17 +238,6 @@ function resolveMineralRoleColor(roleId, t) {
   if (role === "implementer" || role === "impl") return t?.accent || GYRO_CHROMATIC.vermilion;
   if (role === "reviewer" || role === "review" || role === "rev") return GYRO_CHROMATIC.titaniumBright;
   return t?.accent || GYRO_CHROMATIC.vermilion;
-}
-
-function resolveWorkspaceThermalColor(
-  file,
-  { isHot = false, isSelected = false, isLocked = false, t } = {},
-) {
-  if (isSelected || isHot) return t?.accent || GYRO_CHROMATIC.vermilion;
-  if (isLocked) return GYRO_CHROMATIC.titaniumBright;
-  if (file?.mark === "D") return "#8a4b49";
-  if (file?.mark === "N") return "#648078";
-  return GYRO_CHROMATIC.titaniumDim;
 }
 
 let _chassisCornerAccentPath = undefined;
@@ -710,13 +712,14 @@ export default class PiDeck extends View {
     this.lastHoveredTouchedKey = null;
     this._activeHoverLensId = null;
     this._activePopoverId = null;
-    this._treemapCache = null;
     this._agentGroupsCache = null;
     this._workersMergeCache = null;
     this._touchedMergeCache = null;
     this._skillsBayExpanded = false;
-    this._workspaceReticleKey = null;
     this._hoveredSwitchId = null;
+    this._hoveredActionKey = null;
+    this._hoveredSkillChip = null;
+    this._hoveredWsBar = false;
     this._skillsVmCache = null;
     this._workspaceVmCache = null;
     this.hoveredSettledKey = null;
@@ -1219,6 +1222,7 @@ export default class PiDeck extends View {
       this.tickTask.cancel();
       this.tickTask = null;
     }
+    this._tickIntervalMs = 0;
   }
 
   ensureTickTimer(hasActive, cx) {
@@ -1228,8 +1232,11 @@ export default class PiDeck extends View {
       this.stopTickTimer();
       return;
     }
-    if (this.tickTask) return;
-    this.tickTask = cx.timer.every(TICK_INTERVAL_MS, (cx) => {
+    const desiredMs = TICK_INTERVAL_MS;
+    if (this.tickTask && this._tickIntervalMs === desiredMs) return;
+    this.stopTickTimer();
+    this._tickIntervalMs = desiredMs;
+    this.tickTask = cx.timer.every(desiredMs, (cx) => {
       if (this.closed) {
         this.stopTickTimer();
         return;
@@ -1239,7 +1246,10 @@ export default class PiDeck extends View {
         return;
       }
       const workers = this.currentWorkers();
-      if (!workers.some((w) => w.status === "working" || w.status === "blocked")) {
+      const stillMainWorking = this.targetId
+        ? this.telemetryMap[this.targetId]?.status === "working"
+        : false;
+      if (!stillMainWorking && !workers.some((w) => w.status === "working" || w.status === "blocked")) {
         this.stopTickTimer();
         cx.notify();
         return;
@@ -1638,7 +1648,6 @@ export default class PiDeck extends View {
           this.hoveredArchiveHeader = false;
           this.hoveredSettledKey = null;
           this.hoveredTouchedKey = null;
-          this._workspaceReticleKey = null;
           this._activeHoverLensId = null;
           this._activePopoverId = null;
           this.selectedDiffKey = null;
@@ -2343,7 +2352,6 @@ export default class PiDeck extends View {
   }) {
     this.hoveredSettledKey = null;
     this.hoveredTouchedKey = null;
-    this._workspaceReticleKey = null;
     this._activeHoverLensId = null;
     this._activePopoverId = null;
     this.hoveredRoleId = null;
@@ -2954,6 +2962,12 @@ export default class PiDeck extends View {
       tacticalAlert,
       activeTool,
       activeToolElapsedText,
+      turnElapsedText:
+        isWorking && cockpit?.turnStartedAt && now >= cockpit.turnStartedAt
+          ? formatDuration(now - cockpit.turnStartedAt)
+          : null,
+      widthPx: Math.max(180, this.cockpitWidth || (this.panelWidth ?? 296) - 6),
+      cursor: true,
       mp,
       t,
       pal,
@@ -2962,14 +2976,12 @@ export default class PiDeck extends View {
     const showAskReadout = Boolean(
       pendingAsk && (pendingAsk.prompt || askOpts.length > 0),
     );
-    // Zone 1: Full-Bleed Stepped Laser Light-Hood
-    const annunciatorWithLens = wrapLazyHoverLens({
+    // Zone 1: Full-Bleed Stepped Laser Light-Hood (click-to-open Popover)
+    const annunciatorWithLens = wrapLazyPopoverLens({
       owner: this,
-      stateKey: "_activeHoverLensId",
-      id: "deck-master-annunciator-lens",
-      anchor: "top_left",
-      openDelay: 120,
-      closeDelay: 220,
+      stateKey: "_activePopoverId",
+      id: "deck-master-annunciator-popover",
+      anchor: "bottom_left",
       trigger: annunciatorEl,
       buildContent: () =>
         renderPhaseSpectrumOpticalLens({
@@ -3230,41 +3242,66 @@ export default class PiDeck extends View {
         ? ` · ${String(fireState.cmdType).toUpperCase()}`
         : "";
 
+    const haltW = (this.cockpitWidth ?? 288) < 252 ? 78 : 88;
+    const moreW = extraTiers.length > 0 ? 52 : 0;
+    const bankWidthPx = Math.max(132, (this.cockpitWidth ?? 300) - haltW - moreW);
     const rightRackWidth = (this.cockpitWidth ?? 288) < 252 ? 70 : 78;
-    const rightRackEl = v_flex()
+    const interlockApproxW = Math.floor(
+      bankWidthPx / Math.max(1, interlockItems.length),
+    );
+    const facetedInterlockItems = interlockItems.map((it) => ({
+      ...it,
+      widthPx: interlockApproxW,
+    }));
+    const driveBridgeEl = h_flex()
+      .id("deck-drive-mode-bridge")
       .w_full()
-      .gap(4)
+      .h(46)
+      .items_center()
+      .gap(0)
+      .border_t(1)
+      .border_b(1)
+      .border_color("#1d1d20")
+      .bg("#040406")
       .child(
         renderInterlockKeyBank({
           id: "deck-tier-interlock-bank",
-          items: interlockItems,
-          height: 29,
-          orientation: "vertical",
-          flex1: false,
+          items: facetedInterlockItems,
+          height: 46,
+          bankWidthPx,
+          orientation: "horizontal",
+          energized: Boolean(isWorking || pendingAsk || isCompacting),
+          mp,
+          flex1: true,
         }),
       )
-      .when(extraTiers.length > 0, (col) =>
-        col.child(
-          wrapLazyPopoverLens({
-            owner: this,
-            stateKey: "_activePopoverId",
-            id: "deck-tier-popover",
-            anchor: "bottom_right",
-            trigger: renderObsidianLightKey({
-              id: "deck-tier-more-key",
-              label: "MORE ▾",
-              lit: extraTiers.some((x) => Boolean(x.active)),
-              hovered: this._hoveredSwitchId === "deck-tier-more-key",
-              bladeCol: t.accent,
-              bladeSide: "left",
-              cutTL: 16,
-              height: 22,
-              px: 6,
-              fullWidth: true,
-              onHover: (over, cx) => setHoverSwitch("deck-tier-more-key", over, cx),
-            }),
-            buildContent: buildExtraTiersPopover,
-          }),
+      .when(extraTiers.length > 0, (row) =>
+        row.child(
+          div()
+            .flex_none()
+            .h(46)
+            .border_l(1)
+            .border_color("#1d1d20")
+            .child(
+              wrapLazyPopoverLens({
+                owner: this,
+                stateKey: "_activePopoverId",
+                id: "deck-tier-popover",
+                anchor: "bottom_right",
+                trigger: renderObsidianLightKey({
+                  id: "deck-tier-more-key",
+                  label: "MORE▾",
+                  lit: extraTiers.some((x) => Boolean(x.active)),
+                  hovered: this._hoveredSwitchId === "deck-tier-more-key",
+                  bladeCol: t.accent,
+                  bladeSide: "bottom",
+                  height: 46,
+                  px: 8,
+                  onHover: (over, cx) => setHoverSwitch("deck-tier-more-key", over, cx),
+                }).border_color("#00000000"),
+                buildContent: buildExtraTiersPopover,
+              }),
+            ),
         ),
       )
       .child(
@@ -3273,8 +3310,8 @@ export default class PiDeck extends View {
           armed: Boolean(isWorking || hasLiveWorkers),
           hovered: this._hoveredSwitchId === "deck-guarded-halt",
           label: "HALT",
-          height: 28,
-          width: "100%",
+          height: 46,
+          width: haltW,
           onTrigger: (_e, cx) => this.abortMainTurn(cx),
           onHover: (over, cx) => setHoverSwitch("deck-guarded-halt", over, cx),
           mp,
@@ -3282,117 +3319,49 @@ export default class PiDeck extends View {
         }),
       );
 
-    const modelRowHovered = this._hoveredSwitchId === "deck-model-identity-keycap";
-    const modelRowTrigger = h_flex()
-      .id("deck-model-identity-keycap")
-      .w_full()
-      .px(9)
-      .pt(2)
-      .pb(5)
-      .gap(6)
-      .items_center()
-      .bg("#040406")
-      .cursor_pointer()
-      .hover((s) => s.bg("#040406"))
-      .on_hover((over, cx) => setHoverSwitch("deck-model-identity-keycap", over, cx))
-      .child(
-        div()
-          .w(2)
-          .h(9)
-          .flex_none()
-          .bg(modelLedCol)
-          .when(Boolean(modelBladeLoop), (d) => d.loop("opacity", modelBladeLoop)),
-      )
-      .child(
-        div()
-          .flex_none()
-          .max_w(165)
-          .truncate()
-          .font_family(displayFont())
-          .text_size(10.5)
-          .font_weight(700)
-          .text_color(modelRowHovered ? "#ffffff" : "#e6e3dc")
-          .child(modelName),
-      )
-      .child(div().flex_1().min_w(6).h(1).bg(modelRowHovered ? "#2a2d37" : "#16161c"))
-      .when(isPinnedNow, (el) =>
-        el.child(
-          div()
-            .flex_none()
-            .px(3)
-            .py(0.5)
-            .bg(withAlpha(t.accent, "22"))
-            .border_1()
-            .border_color(withAlpha(t.accent, "66"))
-            .font_family(monoFont())
-            .text_size(7)
-            .font_bold()
-            .text_color(t.accent)
-            .child("PIN"),
-        ),
-      )
-      .child(
-        h_flex()
-          .items_end()
-          .gap(1.5)
-          .flex_none()
-          .h(10)
-          .child(
-            div()
-              .w(2.5)
-              .h(4)
-              .bg(thinkingBarsLit >= 1 ? thinkingBarCol : "#ffffff1a"),
-          )
-          .child(
-            div()
-              .w(2.5)
-              .h(7)
-              .bg(thinkingBarsLit >= 2 ? thinkingBarCol : "#ffffff1a"),
-          )
-          .child(
-            div()
-              .w(2.5)
-              .h(10)
-              .bg(thinkingBarsLit >= 3 ? thinkingBarCol : "#ffffff1a"),
-          ),
-      );
-
-    const modelStripEl = wrapLazyHoverLens({
-      owner: this,
-      stateKey: "_activeHoverLensId",
-      id: "deck-model-identity-lens",
-      anchor: "top_left",
-      openDelay: 120,
-      closeDelay: 220,
-      trigger: modelRowTrigger,
-      buildContent: buildModelLensContent,
-    });
-
     const actionKeysEl = h_flex()
+      .flex_none()
+      .h(48)
       .items_center()
-      .gap(4)
+      .gap(0)
+      .border_l(1)
+      .border_color("#1d1d20")
       .child(
         renderObsidianLightKey({
           id: "deck-key-compact",
           label: "CMP",
           lit: typeof pct === "number" && pct >= 70,
-          hovered: this._hoveredSwitchId === "deck-key-compact",
+          hovered:
+            this._hoveredSwitchId === "deck-key-compact" ||
+            this._hoveredActionKey === "deck-key-compact",
           bladeCol:
             typeof pct === "number" && pct >= 85
               ? GYRO_CHROMATIC.ember
               : t.working || GYRO_CHROMATIC.tungsten,
           bladeSide: "bottom",
-          cutTL: 18,
-          height: 32,
-          px: 7,
+          width: 52,
+          height: 48,
+          px: 6,
+          mp,
           onMouseDown: stop,
-          onHover: (over, cx) => setHoverSwitch("deck-key-compact", over, cx),
+          onHover: (over, cx) => {
+            const next = over
+              ? "deck-key-compact"
+              : this._hoveredActionKey === "deck-key-compact"
+                ? null
+                : this._hoveredActionKey;
+            if (this._hoveredActionKey !== next) {
+              this._hoveredActionKey = next;
+            }
+            setHoverSwitch("deck-key-compact", over, cx);
+          },
           onClick: (_e, cx) => {
             cx?.stop_propagation?.();
             compactAction(cx);
           },
-        }),
+        }).border_color("#00000000"),
       )
+      .child(div().w(1).h(22).flex_none().bg("#1d1d20"))
       .child(
         hasPromptBar
           ? wrapLazyPopoverLens({
@@ -3404,28 +3373,54 @@ export default class PiDeck extends View {
                 id: "deck-key-prompts",
                 label: "CMD▾",
                 lit: true,
-                hovered: this._hoveredSwitchId === "deck-key-prompts",
+                hovered:
+                  this._hoveredSwitchId === "deck-key-prompts" ||
+                  this._hoveredActionKey === "deck-key-prompts",
                 bladeCol: GYRO_CHROMATIC.mineralIce,
                 bladeSide: "bottom",
-                cutBR: 18,
-                height: 32,
-                px: 7,
-                onHover: (over, cx) => setHoverSwitch("deck-key-prompts", over, cx),
-              }),
+                width: 52,
+                height: 48,
+                px: 6,
+                mp,
+                onHover: (over, cx) => {
+                  const next = over
+                    ? "deck-key-prompts"
+                    : this._hoveredActionKey === "deck-key-prompts"
+                      ? null
+                      : this._hoveredActionKey;
+                  if (this._hoveredActionKey !== next) {
+                    this._hoveredActionKey = next;
+                  }
+                  setHoverSwitch("deck-key-prompts", over, cx);
+                },
+              }).border_color("#00000000"),
               buildContent: buildPromptsPopover,
             })
           : renderObsidianLightKey({
               id: "deck-key-hud",
               label: "HUD",
               lit: false,
-              hovered: this._hoveredSwitchId === "deck-key-hud",
+              hovered:
+                this._hoveredSwitchId === "deck-key-hud" ||
+                this._hoveredActionKey === "deck-key-hud",
               bladeCol: t.accent,
               bladeSide: "bottom",
-              cutBR: 18,
-              height: 32,
-              px: 7,
+              width: 52,
+              height: 48,
+              px: 6,
+              mp,
               onMouseDown: stop,
-              onHover: (over, cx) => setHoverSwitch("deck-key-hud", over, cx),
+              onHover: (over, cx) => {
+                const next = over
+                  ? "deck-key-hud"
+                  : this._hoveredActionKey === "deck-key-hud"
+                    ? null
+                    : this._hoveredActionKey;
+                if (this._hoveredActionKey !== next) {
+                  this._hoveredActionKey = next;
+                }
+                setHoverSwitch("deck-key-hud", over, cx);
+              },
               onClick: (_e, cx) => {
                 cx?.stop_propagation?.();
                 if (this.targetId) {
@@ -3437,8 +3432,82 @@ export default class PiDeck extends View {
                   );
                 }
               },
-            }),
+            }).border_color("#00000000"),
       );
+
+    const modelRowHovered = this._hoveredSwitchId === "deck-model-identity-keycap";
+    const modelBayHot = Boolean(isWorking || pendingAsk);
+    const modelRowTrigger = v_flex()
+      .id("deck-model-identity-keycap")
+      .w_full()
+      .h(48)
+      .px(12)
+      .justify_center()
+      .gap(3.5)
+      .bg("#040406")
+      .cursor_pointer()
+      .hover((h) => h.bg("#0d0d0f"))
+      .on_hover((over, cx) => setHoverSwitch("deck-model-identity-keycap", over, cx))
+      .child(
+        h_flex()
+          .gap(5.5)
+          .items_center()
+          .child(
+            div()
+              .size(6)
+              .flex_none()
+              .rounded_full()
+              .bg(pendingAsk ? t.blocked : isWorking ? phaseLaserCol : "#3d3c3a"),
+          )
+          .child(
+            div()
+              .min_w(0)
+              .truncate()
+              .font_family(monoFont())
+              .text_size(8.5)
+              .font_bold()
+              .line_height(1)
+              .text_color("#767572")
+              .child(
+                `MODEL · ${thinking ? String(thinking).toUpperCase() : "STD"}${isPinnedNow ? " · PIN" : ""}`,
+              ),
+          ),
+      )
+      .child(
+        div()
+          .w_full()
+          .min_w(0)
+          .truncate()
+          .font_family(displayFont())
+          .text_size(13.5)
+          .font_weight(700)
+          .line_height(1.1)
+          .text_color(modelRowHovered || modelBayHot ? "#ffffff" : "#f5f2eb")
+          .child(modelName),
+      );
+
+    const modelStripEl = h_flex()
+      .w_full()
+      .h(48)
+      .items_center()
+      .gap(0)
+      .bg("#040406")
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .child(
+            wrapLazyPopoverLens({
+              owner: this,
+              stateKey: "_activePopoverId",
+              id: "deck-model-identity-popover",
+              anchor: "bottom_left",
+              trigger: modelRowTrigger,
+              buildContent: buildModelLensContent,
+            }),
+          ),
+      )
+      .child(actionKeysEl);
 
     const zone2El = div()
       .w_full()
@@ -3501,10 +3570,11 @@ export default class PiDeck extends View {
           now,
           isWorking,
           tacticalAlert,
-          rightRackEl,
+          driveBridgeEl,
+          rightRackEl: null,
           rightRackWidth,
           modelStripEl,
-          actionKeysEl,
+          actionKeysEl: null,
           hoveredSwitchId: this._hoveredSwitchId,
           onHoverSwitch: setHoverSwitch,
           visorWidth: this.cockpitWidth
@@ -3945,499 +4015,6 @@ export default class PiDeck extends View {
           .font_bold()
           .text_color(t.blocked)
           .child(formatDuration(elapsedMs)),
-      );
-  }
-
-  renderHarnessTimeline(workers, now, t) {
-    if (!Array.isArray(workers) || workers.length < 2) return null;
-    const pal = deckPalette(t);
-    const recentWorkers = [...workers]
-      .filter((w) => w && typeof w.startedAt === "number" && Number.isFinite(w.startedAt) && w.startedAt > 0)
-      .sort((a, b) => a.startedAt - b.startedAt)
-      .slice(-6);
-    if (recentWorkers.length < 2) return null;
-    const timeline = buildWorkerTimeline(recentWorkers, now);
-    if (timeline.items.length < 2) return null;
-    const items = [...timeline.items].reverse();
-    const laneLabels = formatSequencerLaneLabels(items, workers);
-    const workerByKey = new Map();
-    for (const w of recentWorkers) {
-      const id = w.id || w.address || w.termName;
-      if (id) workerByKey.set(`${id}-${w.startedAt}`, w);
-    }
-
-    const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
-    const hasLive = items.some((it) => it.status === "working" || it.status === "blocked");
-    const hasBlocked = items.some((it) => it.status === "blocked");
-    const peakConcurrency = computeSequencerPeakConcurrency(items);
-    const ruler = formatSequencerRuler(timeline.spanMs, hasLive);
-    const headerAccent = hasBlocked ? t.blocked : hasLive ? t.working : pal.steel;
-    const beamW = hasLive ? 28 : 22;
-    const tickCol = withAlpha(pal.steel, "55");
-
-    return v_flex()
-      .relative()
-      .w_full()
-      .flex_none()
-      .overflow_hidden()
-      .bg(pal.wellBg)
-      .border_1()
-      .border_color(hasLive ? withAlpha(headerAccent, "66") : pal.hairline)
-      .px(8)
-      .py(7)
-      .gap(4.5)
-      // Top inset shadow hairline
-      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#00000088"))
-      // 3px optical corner ticks
-      .child(div().absolute().top(0).left(0).w(3).h(1).bg(tickCol))
-      .child(div().absolute().top(0).left(0).w(1).h(3).bg(tickCol))
-      .child(div().absolute().top(0).right(0).w(3).h(1).bg(tickCol))
-      .child(div().absolute().top(0).right(0).w(1).h(3).bg(tickCol))
-      .child(div().absolute().bottom(0).left(0).w(3).h(1).bg(tickCol))
-      .child(div().absolute().bottom(0).left(0).w(1).h(3).bg(tickCol))
-      .child(div().absolute().bottom(0).right(0).w(3).h(1).bg(tickCol))
-      .child(div().absolute().bottom(0).right(0).w(1).h(3).bg(tickCol))
-      .child(
-        h_flex()
-          .relative()
-          .w_full()
-          .items_center()
-          .gap(5)
-          .child(
-            hasLive
-              ? div()
-                  .size(4.5)
-                  .rounded_full()
-                  .bg(headerAccent)
-                  .when(mp.ambient, (d) =>
-                    d.loop("opacity", {
-                      from: 0.3,
-                      to: 1.0,
-                      period: hasBlocked ? 700 : 1050,
-                      easing: "ease-in-out",
-                    }),
-                  )
-              : div()
-                  .font_family(monoFont())
-                  .text_size(9)
-                  .font_bold()
-                  .text_color(t.accent)
-                  .child("◇"),
-          )
-          .child(
-            div()
-              .font_family(monoFont())
-              .text_size(9)
-              .font_bold()
-              .text_color(headerAccent)
-              .child(hasLive ? "SEQ // LIVE" : "SEQ // TRACE"),
-          )
-          .when(hasLive && mp.frames, (el) =>
-            el.child(
-              div()
-                .font_family(monoFont())
-                .text_size(9)
-                .text_color(withAlpha(headerAccent, "bb"))
-                .frames(["▸▹", "▹▸", "▸▸", "▹▹"], 360)
-                .child("▸▹"),
-            ),
-          )
-          .child(div().flex_1())
-          .child(
-            div()
-              .px(4)
-              .py(0.5)
-              .bg(peakConcurrency >= 2 ? withAlpha(headerAccent, "1c") : withAlpha(t.surface, "aa"))
-              .border_1()
-              .border_color(
-                peakConcurrency >= 2 ? withAlpha(headerAccent, "66") : withAlpha(t.border, "66"),
-              )
-              .font_family(monoFont())
-              .text_size(9)
-              .font_bold()
-              .text_color(peakConcurrency >= 2 ? headerAccent : t.muted)
-              .child(`×${peakConcurrency}`),
-          )
-          .child(
-            div()
-              .font_family(monoFont())
-              .text_size(9)
-              .font_bold()
-              .text_color(t.muted)
-              .child(formatDuration(timeline.spanMs)),
-          ),
-      )
-      .child(
-        v_flex()
-          .relative()
-          .w_full()
-          .gap(3)
-          .child(
-            div()
-              .id("deck-seq-grid")
-              .absolute()
-              .top(0)
-              .bottom(0)
-              .left(64)
-              .right(34)
-              .overflow_hidden()
-              .on_size_change((sz, cx) => {
-                if (this.closed) return;
-                const w = toLayoutPx(sz.width);
-                if (Math.abs((this.seqTrackWidth ?? 0) - w) >= 4) {
-                  this.seqTrackWidth = w;
-                  cx.notify();
-                }
-              })
-              .children(
-                [0, 25, 50, 75, 100].map((pct) => {
-                  const tick = div()
-                    .absolute()
-                    .top(0)
-                    .bottom(0)
-                    .w(1)
-                    .bg(withAlpha(t.border, pct === 50 ? "55" : "30"));
-                  return pct === 100
-                    ? tick.right(0)
-                    : pct === 0
-                      ? tick.left(0)
-                      : tick.left(`${pct}%`);
-                }),
-              )
-              .when(hasLive, (el) =>
-                el
-                  .child(
-                    div()
-                      .absolute()
-                      .top(0)
-                      .bottom(0)
-                      .right(0)
-                      .w(1.5)
-                      .bg(headerAccent)
-                      .when(mp.ambient, (d) =>
-                        d.loop("opacity", {
-                          from: 0.45,
-                          to: 1.0,
-                          period: 1100,
-                          easing: "ease-in-out",
-                        }),
-                      ),
-                  )
-                  .child(
-                    div()
-                      .absolute()
-                      .top(0)
-                      .bottom(0)
-                      .right(1)
-                      .w(16)
-                      .child(renderGradientOverlay(90, "#00000000", withAlpha(headerAccent, "28"))),
-                  ),
-              )
-              .when(mp.ambient && Boolean(this.seqTrackWidth) && this.seqTrackWidth > 44, (el) => {
-                const beamPeak = withAlpha(hasLive ? headerAccent : t.accent, hasLive ? "22" : "10");
-                const halfBeam = Math.max(8, Math.round(beamW / 2));
-                return el.child(
-                  div()
-                    .absolute()
-                    .top(0)
-                    .bottom(0)
-                    .w(halfBeam * 2)
-                    .child(
-                      div()
-                        .absolute()
-                        .top(0)
-                        .bottom(0)
-                        .left(0)
-                        .w(halfBeam)
-                        .child(renderGradientOverlay(90, "#00000000", beamPeak)),
-                    )
-                    .child(
-                      div()
-                        .absolute()
-                        .top(0)
-                        .bottom(0)
-                        .right(0)
-                        .w(halfBeam)
-                        .child(renderGradientOverlay(90, beamPeak, "#00000000")),
-                    )
-                    .loop("left", {
-                      from: -halfBeam * 2,
-                      to: Math.round(this.seqTrackWidth),
-                      period: hasLive ? 2800 : 5400,
-                      easing: "linear",
-                    }),
-                );
-              }),
-          )
-          .children(
-            items.map((item, idx) => {
-              const laneKey = `${item.id || "w"}-${item.startedAt}-${idx}`;
-              const rv = roleVisual(item.role);
-              const roleCol = t[rv.colorKey] ?? t.accent;
-              const isLive = item.status === "working" || item.status === "blocked";
-              const isHovered = this.hoveredSeqId === laneKey;
-              const workerObj = workerByKey.get(`${item.id}-${item.startedAt}`) ?? null;
-              const roleLower = String(item.role || "").toLowerCase();
-              const isReadOrScout =
-                roleLower.includes("scout") ||
-                roleLower.includes("research") ||
-                roleLower.includes("explor") ||
-                rv.short === "SCOUT" ||
-                workerObj?.writable === false;
-              const barCol =
-                item.status === "working"
-                  ? t.working
-                  : item.status === "blocked"
-                    ? t.blocked
-                    : item.status === "error"
-                      ? t.ansi1
-                      : item.status === "timeout" || item.status === "aborted"
-                        ? t.ansi3
-                        : isReadOrScout
-                          ? pal.cool
-                          : pal.steel;
-              const shortLabel = laneLabels[idx] || rv.short.toUpperCase();
-              const phaseSegs = buildSequencerPhaseSegments(
-                workerObj?.cockpit?.phaseHistory,
-                item.startedAt,
-                item.endAt ?? now,
-              );
-              const phaseSegColor = (kind) => {
-                if (kind === "thinking") return withAlpha(pal.steel, "cc");
-                if (kind === "tool_read") return pal.cool;
-                if (kind === "tool_write") return t.accent;
-                if (kind === "tool_exec") return t.working;
-                if (kind === "streaming") return t.working;
-                if (kind === "blocked") return t.blocked;
-                return barCol;
-              };
-              const barGeom = computeSequencerBarLayout(
-                item.leftPct,
-                item.widthPct,
-                this.seqTrackWidth,
-                6,
-              );
-              const bar = div()
-                .id(`deck-seq-bar-${laneKey}`)
-                .absolute()
-                .top(0)
-                .bottom(0)
-                .bg(withAlpha(barCol, isHovered ? "44" : "2c"))
-                .when(phaseSegs.length === 0, (el) =>
-                  el.child(
-                    renderGradientOverlay(
-                      90,
-                      withAlpha(barCol, isHovered ? "55" : "38"),
-                      withAlpha(barCol, isHovered ? "ee" : "cc"),
-                    ),
-                  ),
-                )
-                .when(phaseSegs.length > 0, (el) =>
-                  el.children(
-                    phaseSegs.map((seg) =>
-                      div()
-                        .absolute()
-                        .top(0)
-                        .bottom(0)
-                        .left(`${seg.leftPct.toFixed(1)}%`)
-                        .w(`${Math.max(1.5, seg.widthPct).toFixed(1)}%`)
-                        .bg(phaseSegColor(seg.kind)),
-                    ),
-                  ),
-                )
-                .child(
-                  div()
-                    .absolute()
-                    .top(0)
-                    .bottom(0)
-                    .left(0)
-                    .w(1.5)
-                    .bg(withAlpha(barCol, "ee")),
-                )
-                .child(
-                  isLive
-                    ? div()
-                        .absolute()
-                        .top(0)
-                        .bottom(0)
-                        .right(0)
-                        .w(2.5)
-                        .bg(t.foreground)
-                        .when(mp.ambient, (d) =>
-                          d.loop("opacity", {
-                            from: 0.38,
-                            to: 1.0,
-                            period: item.status === "blocked" ? 700 : 1000,
-                            easing: "ease-in-out",
-                          }),
-                        )
-                    : item.status === "error" ||
-                        item.status === "timeout" ||
-                        item.status === "aborted"
-                      ? div().absolute().top(0).bottom(0).right(0).w(2).bg(barCol)
-                      : div()
-                          .absolute()
-                          .top(0)
-                          .bottom(0)
-                          .right(0)
-                          .w(1.5)
-                          .bg(withAlpha(t.foreground, isHovered ? "dd" : "88")),
-                );
-              if (barGeom) {
-                bar
-                  .left(barGeom.left)
-                  .w(barGeom.width)
-                  .when(mp.spring, (d) =>
-                    d
-                      .spring("left", { response: 300, damping: 0.86 })
-                      .spring("width", { response: 300, damping: 0.86 }),
-                  );
-              } else {
-                bar.left(`${item.leftPct.toFixed(1)}%`).w(`${item.widthPct.toFixed(1)}%`);
-              }
-
-              return h_flex()
-                .id(`deck-tl-${laneKey}`)
-                .relative()
-                .w_full()
-                .h(15)
-                .gap(0)
-                .items_center()
-                .cursor_pointer()
-                .when(isHovered, (el) => el.bg(withAlpha(barCol, "10")))
-                .on_hover((hovered, cx) => {
-                  const prev = this.hoveredSeqId;
-                  const next = hovered ? laneKey : prev === laneKey ? null : prev;
-                  if (next !== prev) {
-                    this.hoveredSeqId = next;
-                    cx.notify();
-                  }
-                })
-                .tooltip(
-                  [
-                    item.title || `${item.termName} (${item.role})`,
-                    item.title ? `${item.termName} (${item.role})` : null,
-                    item.address,
-                    workerObj?.reused ? "reused" : null,
-                    formatDuration(item.durationMs),
-                    item.status,
-                    workerObj?.taskPreview && workerObj.taskPreview !== item.title
-                      ? workerObj.taskPreview
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · "),
-                )
-                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-                .on_click((_e, cx) => {
-                  if (workerObj) {
-                    this.openWorkerDossier(workerObj, workers, this.currentTelemetry()?.touched ?? null);
-                    cx.notify();
-                  }
-                })
-                .child(
-                  div()
-                    .w(2)
-                    .h(15)
-                    .mr(4)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(
-                      div()
-                        .id(`deck-seq-blade-${laneKey}`)
-                        .w(2)
-                        .h(isHovered ? 13 : isLive ? 9 : 0)
-                        .bg(barCol)
-                        .when(mp.spring, (d) =>
-                          d.spring("height", { response: 190, damping: 0.85 }),
-                        ),
-                    ),
-                )
-                .child(
-                  div()
-                    .w(52)
-                    .mr(5)
-                    .flex_none()
-                    .font_family(monoFont())
-                    .text_size(9)
-                    .font_bold()
-                    .text_color(isHovered ? t.foreground : roleCol)
-                    .truncate()
-                    .child(shortLabel),
-                )
-                .child(
-                  div()
-                    .relative()
-                    .flex_1()
-                    .h(8)
-                    .bg(withAlpha(t.background, "eb"))
-                    .border_1()
-                    .border_color(isHovered ? withAlpha(barCol, "66") : withAlpha(t.border, "55"))
-                    .overflow_hidden()
-                    .child(
-                      div()
-                        .absolute()
-                        .left(0)
-                        .right(0)
-                        .top(3)
-                        .h(1)
-                        .bg(withAlpha(t.border, "26")),
-                    )
-                    .child(bar),
-                )
-                .child(
-                  div()
-                    .w(28)
-                    .ml(5)
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .overflow_hidden()
-                    .font_family(monoFont())
-                    .text_size(9)
-                    .font_bold()
-                    .text_color(isHovered || isLive ? t.foreground : t.muted)
-                    .truncate()
-                    .child(formatDuration(item.durationMs)),
-                );
-            }),
-          ),
-      )
-      .child(
-        h_flex()
-          .relative()
-          .w_full()
-          .pl(64)
-          .pr(34)
-          .pt(1)
-          .items_center()
-          .child(
-            div()
-              .font_family(monoFont())
-              .text_size(9)
-              .text_color(t.dim)
-              .child(ruler.start),
-          )
-          .child(div().flex_1())
-          .child(
-            div()
-              .font_family(monoFont())
-              .text_size(9)
-              .text_color(t.dim)
-              .child(ruler.mid),
-          )
-          .child(div().flex_1())
-          .child(
-            (() => {
-              const endEl = div()
-                .font_family(monoFont())
-                .text_size(9)
-                .text_color(hasLive ? headerAccent : t.dim)
-                .child(ruler.end);
-              return hasLive ? endEl.font_bold() : endEl;
-            })(),
-          ),
       );
   }
 
@@ -5256,134 +4833,6 @@ export default class PiDeck extends View {
     });
   }
 
-  renderTouchedFileRow(file, currentTurn, t, maxChurn = 0) {
-    const pal = deckPalette(t);
-    const isHot = currentTurn > 0 && file.lastTurn >= currentTurn;
-    const { name } = splitRelPath(file.displayLabel || file.relPath || file.basename);
-    const rawPath = String(file.relPath || file.displayLabel || name || "").replace(/\\/g, "/");
-    const pathParts = rawPath.split("/").filter(Boolean);
-    const fileName = pathParts.length > 0 ? pathParts[pathParts.length - 1] : name;
-    const parentParts = pathParts.length > 1 ? pathParts.slice(0, -1) : [];
-    let dirTail = parentParts.join("/");
-    if (dirTail.length > 18 && parentParts.length > 2) {
-      dirTail = parentParts.slice(-2).join("/");
-    }
-    if (dirTail.length > 20 && parentParts.length > 1) {
-      dirTail = parentParts[parentParts.length - 1];
-    }
-    const selected = this.selectedDiffKey === file.key;
-    const workerCol = resolveMineralRoleColor(file.workerRole, t);
-    const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
-    const isHovered = this._workspaceReticleKey === file.key;
-    const bladeCol =
-      selected || isHot
-        ? t.accent || GYRO_CHROMATIC.vermilion
-        : isHovered
-          ? GYRO_CHROMATIC.titaniumBright
-          : file.mark === "D"
-            ? "#7a4442"
-            : file.mark === "N"
-              ? GYRO_CHROMATIC.mineralSlate
-              : "#363944";
-    const rowWorkerCol =
-      file.byWorker && !isHot && !selected && !isHovered
-        ? withAlpha(workerCol, "80")
-        : workerCol;
-    const bladeH = selected ? 18 : isHot || isHovered ? 15 : 10;
-
-    return h_flex()
-      .id(`deck-file-${file.key}`)
-      .relative()
-      .w_full()
-      .h(26)
-      .flex_none()
-      .px(7)
-      .py(4)
-      .gap(6)
-      .items_center()
-      .overflow_hidden()
-      .cursor_pointer()
-      .bg("#040406")
-      .border_1()
-      .border_color(
-        selected
-          ? withAlpha(t.accent || "#e35d3c", "b8")
-          : isHot
-            ? withAlpha(t.accent || "#e35d3c", "58")
-            : "#181a22",
-      )
-      .when(!selected, (e) =>
-        e.hover((s) =>
-          s.border_color(isHot ? t.accent || "#e35d3c" : "#cbd5e1b0"),
-        ),
-      )
-      .when(Boolean(file.absPath), (e) => e.drag_paths([file.absPath]))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_hover((over, cx) => {
-        if (this.closed || !over) return;
-        if (this._workspaceReticleKey !== file.key) {
-          this._workspaceReticleKey = file.key;
-          cx.notify();
-        }
-      })
-      .on_click((_e, cx) => this.selectFileDiff(file, cx))
-      .child(
-        file.byWorker
-          ? v_flex()
-              .id(`deck-touched-blade-${file.relPath || file.key}`)
-              .w(2.5)
-              .h(bladeH)
-              .flex_none()
-              .overflow_hidden()
-              .when(mp.spring, (el) => el.spring("height", { response: 200, damping: 0.82 }))
-              .child(div().w_full().flex_1().bg(bladeCol))
-              .child(div().w_full().flex_1().bg(rowWorkerCol))
-          : div()
-              .id(`deck-touched-blade-${file.relPath || file.key}`)
-              .w(2.5)
-              .h(bladeH)
-              .flex_none()
-              .bg(bladeCol)
-              .when(mp.spring, (el) => el.spring("height", { response: 200, damping: 0.82 })),
-      )
-      .child(
-        h_flex()
-          .min_w(0)
-          .flex_1()
-          .items_baseline()
-          .gap(4)
-          .overflow_hidden()
-          .child(
-            div()
-              .flex_none()
-              .text_size(11)
-              .font_medium()
-              .text_color(selected || isHot ? "#f2efe9" : "#cccac4")
-              .child(fileName),
-          )
-          .when(Boolean(dirTail), (el) =>
-            el.child(
-              div()
-                .min_w(0)
-                .text_size(8.5)
-                .text_color(GYRO_CHROMATIC.titaniumDim)
-                .truncate()
-                .child(dirTail),
-            ),
-          ),
-      )
-      .child(
-        renderDiffBarcode({
-          added: file.added,
-          removed: file.removed,
-          maxChurn,
-          width: 46,
-          height: 5,
-          t,
-        }),
-      );
-  }
-
   renderInlineDiff(t) {
     const size = settings().font_size ?? 13;
     const parsed = this.diffParsed;
@@ -5624,62 +5073,42 @@ export default class PiDeck extends View {
         agentCtxPct !== null
           ? Math.max(
               agentCtxPct > 0 ? 1 : 0,
-              Math.round((mapBilinearContextPct(agentCtxPct) / 100) * 10),
+              Math.round((mapBilinearContextPct(agentCtxPct) / 100) * 8),
             )
           : 0;
+      const agentJewelCol = isAgentBlocked
+        ? "#c95956"
+        : isAgentWorking
+          ? (t.working || "#e08b58")
+          : isSelected
+            ? "#ebe5d8"
+            : "#454a58";
 
       const trigger = v_flex()
         .id(`deck-agent-${a.address}`)
         .relative()
         .w_full()
-        .h(36)
-        .px(8)
+        .h(38)
+        .px(10)
         .py(4)
         .justify_between()
         .overflow_hidden()
-        .bg("#040406")
+        .rounded(3)
+        .bg("#08080a")
         .border_1()
         .border_color(
           isSelected
-            ? withAlpha(podAccentCol || t.accent, "c8")
-            : isAgentWorking || isAgentBlocked
-              ? withAlpha(podAccentCol || t.accent, "88")
-              : "#1c1e26",
+            ? "#cbd5e188"
+            : isAgentBlocked
+              ? "#c9595688"
+              : isAgentWorking
+                ? "#e08b5888"
+                : "#1e1e22",
         )
         .cursor_pointer()
         .on_mouse_down("left", stop)
         .on_click(() => focusAgent(a))
-        .hover((s) =>
-          s
-            .bg("#040406")
-            .border_color(
-              isSelected || isAgentWorking || isAgentBlocked
-                ? podAccentCol || t.accent
-                : "#cbd5e1b8",
-            ),
-        )
-        .when(Boolean(isSelected || isAgentWorking || isAgentBlocked), (el) =>
-          el
-            .child(
-              div()
-                .absolute()
-                .top(0)
-                .left(0)
-                .bottom(0)
-                .w(2)
-                .bg(podAccentCol || t.accent),
-            )
-            .child(
-              div()
-                .absolute()
-                .bottom(0)
-                .left(0)
-                .right(0)
-                .h(2)
-                .bg(podAccentCol || t.accent),
-            ),
-        )
-        // Top row: Mecha Unit Number Plate + live ECG heartbeat wave
+        // Top row: Circular status dot + bold callsign + truncated project label
         .child(
           h_flex()
             .relative()
@@ -5688,63 +5117,62 @@ export default class PiDeck extends View {
             .justify_between()
             .gap(4)
             .child(
-              isSelected || isAgentBlocked
-                ? div()
+              h_flex()
+                .flex_1()
+                .min_w(0)
+                .items_center()
+                .gap(5.5)
+                .child(
+                  div()
+                    .size(6.5)
                     .flex_none()
-                    .h(14)
-                    .px(4)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg("#040406")
-                    .border_1()
-                    .border_color(isAgentBlocked ? "#c95956" : "#cbd5e199")
+                    .rounded_full()
+                    .bg(agentJewelCol),
+                )
+                .child(
+                  div()
+                    .flex_none()
                     .font_family(monoFont())
-                    .text_size(9.5)
+                    .text_size(11)
                     .font_bold()
                     .line_height(1.0)
-                    .text_color(isAgentBlocked ? "#e27874" : "#f4f1ea")
-                    .child(callsign)
-                : div()
-                    .flex_none()
-                    .h(14)
-                    .flex()
-                    .items_center()
-                    .font_family(monoFont())
-                    .text_size(10)
-                    .font_bold()
-                    .line_height(1.0)
-                    .text_color(isAgentWorking ? "#eceae4" : "#9ea4b0")
+                    .text_color(
+                      isSelected
+                        ? "#ebe5d8"
+                        : isAgentBlocked
+                          ? "#c95956"
+                          : isAgentWorking
+                            ? (t.working || "#e08b58")
+                            : "#c4c9d4",
+                    )
                     .child(callsign),
-            )
-            .child(
-              renderMiniHeartbeatWave({
-                series: agentTel?.cockpit?.speedHistory || [],
-                color: isAgentBlocked
-                  ? "#c95956"
-                  : isAgentWorking
-                    ? t.working
-                    : t.accent,
-                active: isAgentWorking,
-                width: 40,
-                height: 13,
-                canPaint,
-              }),
+                )
+                .child(
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .truncate()
+                    .font_family(monoFont())
+                    .text_size(10.5)
+                    .text_color("#7e8390")
+                    .child(String(a.title || a.name || a.project || "").trim()),
+                ),
             ),
         )
-        // Bottom row: 10 discrete context fuel pips
+        // Bottom row: subtle 8-dot horizon progress pips
         .child(
           div()
             .relative()
             .w_full()
+            .px(1)
             .child(
               renderDiscretePipBar({
                 filled: pipFilled,
-                total: 10,
+                total: 8,
                 activeCol: isAgentBlocked ? "#c95956" : agentCtxBarColor,
-                emptyCol: "#1f2129",
-                height: 3,
-                gap: 1.5,
+                emptyCol: "#1a1d26",
+                height: 2,
+                gap: 2,
               }),
             ),
         );
@@ -5891,38 +5319,24 @@ export default class PiDeck extends View {
       return div()
         .flex_1()
         .min_w(0)
-        .child(
-          wrapLazyHoverLens({
-            owner: this,
-            stateKey: "_activeHoverLensId",
-            id: `deck-agent-lens-${a.address}`,
-            anchor: "top_left",
-            openDelay: 120,
-            closeDelay: 220,
-            trigger: trigger.w_full(),
-            buildContent: buildLensContent,
-          }),
-        );
+        .child(trigger.w_full());
     };
 
     const hasOverflow = podParts.overflowIdle.length > 0;
     const canCollapseOverflow = this.folds.agentsOverflow && ordered.length > 4;
 
     const overflowKeycap = hasOverflow
-      ? wrapLazyHoverLens({
+      ? wrapLazyPopoverLens({
           owner: this,
-          stateKey: "_activeHoverLensId",
-          id: "deck-agents-overflow-lens",
-          anchor: "top_left",
-          openDelay: 120,
-          closeDelay: 200,
+          stateKey: "_activePopoverId",
+          id: "deck-agents-overflow-popover",
+          anchor: "bottom_right",
           trigger: renderKeycap({
             id: "deck-agents-overflow-toggle",
             height: 36,
             px: 5,
             gap: 2,
             onMouseDown: stop,
-            onClick: (_e, cx) => this.toggleFold("agentsOverflow", cx),
             child: div()
               .font_family(monoFont())
               .text_size(9)
@@ -5995,7 +5409,7 @@ export default class PiDeck extends View {
       .when(Boolean(overflowKeycap), (el) => el.child(overflowKeycap));
   }
 
-  renderMechaChassisFooter(targetId, t, minHeight = 80, opts = {}) {
+  renderMechaChassisFooter(targetId, t, minHeight = 36, opts = {}) {
     const clean = Boolean(opts?.clean);
     const rawTarget = String(targetId || "").trim();
     const unitMatch = /^t([a-z0-9]+)$/i.exec(rawTarget);
@@ -6017,8 +5431,8 @@ export default class PiDeck extends View {
         el.child(
           div()
             .w_full()
-            .px(8)
-            .pt(8)
+            .px(10)
+            .pt(12)
             .child(
               renderBulkheadLabelRow({
                 id: "deck-touched-clean-strip",
@@ -6032,13 +5446,13 @@ export default class PiDeck extends View {
       .child(
         div()
           .absolute()
-          .right(9)
-          .bottom(7)
+          .right(10)
+          .bottom(8)
           .font_family(monoFont())
-          .text_size(7.5)
+          .text_size(8)
           .font_bold()
           .line_height(1.0)
-          .text_color("#363532")
+          .text_color("#3a3d47")
           .child(`UNIT // ${unitStamp}`),
       );
   }
@@ -6046,6 +5460,7 @@ export default class PiDeck extends View {
   renderSkillsCartridgeRack(tel, targetId, t, now = Date.now(), tacticalAlert = null) {
     const canPaint = typeof PathBuilder?.stroke === "function";
     const pal = deckPalette(t);
+    const mp = this._mp ?? motionPolicy(shared("pi-deck.motion"));
     const stop = (_e, cx) => cx.stop_propagation();
     const cyanCol = GYRO_CHROMATIC.mineralIce;
     const amberCol = GYRO_CHROMATIC.titaniumMid;
@@ -6117,9 +5532,9 @@ export default class PiDeck extends View {
         id: "deck-skills-rack",
         topSeam: true,
         bg: "#040406",
-        px: 8,
-        pt: 6,
-        pb: 6,
+        px: 12,
+        pt: 10,
+        pb: 10,
         gap: 0,
         child: renderBulkheadLabelRow({
           id: "deck-skills-collapsed-header",
@@ -6552,13 +5967,11 @@ export default class PiDeck extends View {
     const rulerEl = div()
       .w_full()
       .child(
-        wrapLazyHoverLens({
+        wrapLazyPopoverLens({
           owner: this,
-          stateKey: "_activeHoverLensId",
-          id: "deck-skills-catalog-lens",
-          anchor: "top_left",
-          openDelay: 120,
-          closeDelay: 220,
+          stateKey: "_activePopoverId",
+          id: "deck-skills-catalog-popover",
+          anchor: "bottom_left",
           trigger: rulerTrigger,
           buildContent: () => buildCatalogLens(),
         }),
@@ -6635,13 +6048,11 @@ export default class PiDeck extends View {
       bodyEl = div()
         .w_full()
         .child(
-          wrapLazyHoverLens({
+          wrapLazyPopoverLens({
             owner: this,
-            stateKey: "_activeHoverLensId",
-            id: "deck-skills-empty-catalog-lens",
-            anchor: "top_left",
-            openDelay: 120,
-            closeDelay: 220,
+            stateKey: "_activePopoverId",
+            id: "deck-skills-empty-catalog-popover",
+            anchor: "bottom_left",
             trigger: emptySlotTrigger,
             buildContent: () => buildCatalogLens(),
           }),
@@ -6657,42 +6068,56 @@ export default class PiDeck extends View {
         const isFull = st === "full";
         const isPartial = st === "partial";
         const leadingGlyph = isFull ? "❖" : isPartial ? "◈" : "◇";
-        const glyphColor = isFull ? cyanCol : isPartial ? amberCol : "#656e7e";
+        const glyphColor = isFull ? cyanCol : isPartial ? amberCol : "#75948b";
         const labelColor = isFull
           ? "#eceae4"
           : isPartial
             ? GYRO_CHROMATIC.titaniumBright
             : "#78808f";
         const refsCount = Array.isArray(sk?.refsRead) ? sk.refsRead.length : 0;
+        const isSkillHovered = this._hoveredSkillChip === chipKey;
 
         const chipEl = h_flex()
           .id(`deck-skill-chip-${chipKey}`)
           .relative()
-          .h(23)
-          .pl(7)
-          .pr(7)
-          .gap(4)
+          .h(34)
+          .px(11)
+          .gap(6)
           .items_center()
+          .rounded(3)
+          .bg("#08080a")
+          .border_1()
+          .border_color(isFull ? "#84aca066" : "#1f1f23")
           .overflow_hidden()
           .cursor_pointer()
-          .hover((s) => s.opacity(0.92))
+          .hover((h) => h.bg("#111114").border_color("#3e3e44"))
+          .on_hover((over, cx) => {
+            const next = over
+              ? chipKey
+              : this._hoveredSkillChip === chipKey
+                ? null
+                : this._hoveredSkillChip;
+            if (this._hoveredSkillChip !== next) {
+              this._hoveredSkillChip = next;
+              cx?.notify?.();
+            }
+          })
           .on_mouse_down("left", stop)
           .child(
-            renderSkillChipShell({
-              status: st,
-              accentCol: cyanCol,
-              canPaint,
-            }),
-          )
-          .child(
             div()
-              .relative()
+              .id(`deck-skill-dot-${chipKey}`)
+              .size(6)
               .flex_none()
-              .font_family(monoFont())
-              .text_size(8.5)
-              .line_height(1.0)
-              .text_color(glyphColor)
-              .child(leadingGlyph),
+              .rounded_full()
+              .bg(glyphColor)
+              .when(Boolean(mp.ambient || mp.enabled), (d) =>
+                d.loop("opacity", {
+                  from: 0.18,
+                  to: 1.0,
+                  period: 3000,
+                  easing: "ease-in-out",
+                }),
+              ),
           )
           .child(
             div()
@@ -6700,8 +6125,8 @@ export default class PiDeck extends View {
               .max_w(130)
               .truncate()
               .font_family(monoFont())
-              .text_size(9)
-              .when(isFull, (el) => el.font_bold())
+              .text_size(11)
+              .font_bold()
               .line_height(1.0)
               .text_color(labelColor)
               .child(rawName),
@@ -6712,21 +6137,38 @@ export default class PiDeck extends View {
                 .relative()
                 .flex_none()
                 .font_family(monoFont())
-                .text_size(7.5)
+                .text_size(8)
                 .font_bold()
                 .line_height(1.0)
                 .text_color(cyanCol)
                 .child(`+${refsCount}`),
             ),
+          )
+          .child(
+            h_flex()
+              .absolute()
+              .bottom(2)
+              .left(0)
+              .right(0)
+              .justify_center()
+              .child(
+                div()
+                  .id(`deck-skill-bar-${chipKey}`)
+                  .h(2)
+                  .w(isSkillHovered ? 34 : 0)
+                  .rounded_full()
+                  .bg(glyphColor)
+                  .when(Boolean(mp.spring), (b) =>
+                    b.spring("width", { response: 200, damping: 0.82 }),
+                  ),
+              ),
           );
 
-        return wrapLazyHoverLens({
+        return wrapLazyPopoverLens({
           owner: this,
-          stateKey: "_activeHoverLensId",
-          id: `deck-skill-lens-${chipKey}`,
-          anchor: "top_left",
-          openDelay: 120,
-          closeDelay: 220,
+          stateKey: "_activePopoverId",
+          id: `deck-skill-popover-${chipKey}`,
+          anchor: "bottom_left",
           trigger: chipEl,
           buildContent: () => buildSkillDetailLens(sk, chipKey),
         });
@@ -6736,10 +6178,7 @@ export default class PiDeck extends View {
         .w_full()
         .flex_wrap()
         .gap(6)
-        .p(7)
         .bg("#040406")
-        .border_1()
-        .border_color("#ffffff0e")
         .children(chips);
     }
 
@@ -6747,12 +6186,12 @@ export default class PiDeck extends View {
       id: "deck-skills-rack",
       topSeam: true,
       bg: "#040406",
-      leftRailCol: hasLoadedSkills ? glyphCol : null,
+      leftRailCol: null,
       active: hasLoadedSkills,
-      px: 8,
-      pt: 8,
-      pb: 9,
-      gap: 7,
+      px: 12,
+      pt: 12,
+      pb: 14,
+      gap: 9,
       children: [rulerEl, bodyEl],
     });
   }
@@ -7512,7 +6951,6 @@ export default class PiDeck extends View {
   openLedgerModal() {
     this.hoveredSettledKey = null;
     this.hoveredTouchedKey = null;
-    this._workspaceReticleKey = null;
     this._activeHoverLensId = null;
     this._activePopoverId = null;
     this.hoveredRoleId = null;
@@ -7984,9 +7422,8 @@ export default class PiDeck extends View {
       .overflow_hidden()
       .text_color(t.foreground)
       .text_size(12.5)
-      .when(isSidebar || bare, (el) => el.bg(t.chrome))
+      .when(isSidebar || bare, (el) => el.bg("#040406"))
       .when(!isSidebar && (isFloat || !bare), (el) => el.bg(t.background).border_1().border_color(t.border))
-      .child(renderGrainOverlay(0.28))
       // Ultra-minimal utility strip (non-sidebar modes only; sidebar preferences live in PI-DECK hover lens)
       .when(!isSidebar, (root) =>
         root.child(
@@ -7997,51 +7434,28 @@ export default class PiDeck extends View {
             icon,
             active = false,
             accentCol,
-            eyebrow,
-            title,
-            badge,
-            body,
             labelLoop = null,
             onClick,
           }) =>
-            wrapLazyHoverLens({
-              owner: this,
-              stateKey: "_activeHoverLensId",
-              id: `${id}-lens`,
-              anchor: "top_left",
-              openDelay: 180,
-              closeDelay: 180,
-              trigger: renderKeycap({
-                id,
-                height: isSidebar ? 14 : 15,
-                px: icon ? 3 : 4,
-                gap: 0,
-                active,
-                accentCol: accentCol || t.accent,
-                onMouseDown: stop,
-                onClick,
-                child: icon
-                  ? icon
-                  : div()
-                      .font_family(monoFont())
-                      .text_size(isSidebar ? 8 : 8.5)
-                      .font_bold()
-                      .line_height(1.0)
-                      .text_color(active ? (accentCol || t.accent) : t.muted)
-                      .when(Boolean(labelLoop), (el) => el.loop("opacity", labelLoop))
-                      .child(label),
-              }),
-              buildContent: () =>
-                renderOpticalLensShell({
-                width: 210,
-                accentCol: accentCol || t.accent,
-                eyebrow,
-                title,
-                badge,
-                body,
-                t,
-                pal,
-              }),
+            renderKeycap({
+              id,
+              height: isSidebar ? 14 : 15,
+              px: icon ? 3 : 4,
+              gap: 0,
+              active,
+              accentCol: accentCol || t.accent,
+              onMouseDown: stop,
+              onClick,
+              child: icon
+                ? icon
+                : div()
+                    .font_family(monoFont())
+                    .text_size(isSidebar ? 8 : 8.5)
+                    .font_bold()
+                    .line_height(1.0)
+                    .text_color(active ? (accentCol || t.accent) : t.muted)
+                    .when(Boolean(labelLoop), (el) => el.loop("opacity", labelLoop))
+                    .child(label),
             });
 
           const rulerWidthLoop = standbyBreathSpec(mp, "rulerWidth");
@@ -8382,12 +7796,12 @@ export default class PiDeck extends View {
                           id: "deck-harness-bay-shell",
                           topSeam: true,
                           bg: "#040406",
-                          leftRailCol: wingBlocked || wingLive ? bayAccent : null,
-                          leftRailPulse: (wingBlocked || wingLive) && mp.ambient,
+                          leftRailCol: null,
+                          leftRailPulse: false,
                           active: wingBlocked || wingLive,
-                          px: 8,
-                          pt: 9,
-                          pb: 10,
+                          px: 10,
+                          pt: 14,
+                          pb: 16,
                           gap: 0,
                           child: renderHarnessOpticalBay({
                             deck: this,
@@ -8411,21 +7825,16 @@ export default class PiDeck extends View {
                       el
                         // Bay 03: NEURAL SKILLS Cartridge Rack
                         .child(this.renderNeuralSkillsBay(tel, targetId, now, t, tacticalAlert))
-                        // Bay 04: WORKSPACE (blanking plate when empty, flush bulkhead when populated)
+                        // Bay 04: WORKSPACE (blanking plate when empty, O(1) stealth telemetry strip when populated)
                         .child(
                     (() => {
-                      const touchedAutoActive = touchedFiles.length > 0;
-                      const touchedOpen = resolveDrawerOpenState(
-                        this.folds.touchedOverride,
-                        touchedAutoActive,
-                      );
                       if (touchedFiles.length === 0) {
                         return this.renderMechaChassisFooter(targetId, t, 140, {
                           clean: true,
                         });
                       }
 
-                      const wsVmSig = `${targetId ?? ""}|${tel?.touched?.updatedAt ?? ""}|${touchedFiles.length}|${this.touchedActorFilter ?? "all"}|${this.touchedShowAll ? 1 : 0}`;
+                      const wsVmSig = `${targetId ?? ""}|${tel?.touched?.updatedAt ?? ""}|${touchedFiles.length}|${this.touchedActorFilter ?? "all"}`;
                       let wsVm;
                       if (this._workspaceVmCache && this._workspaceVmCache.sig === wsVmSig) {
                         wsVm = this._workspaceVmCache.vm;
@@ -8437,43 +7846,47 @@ export default class PiDeck extends View {
                             : "all";
                         const isFiltered = activeActor !== "all";
                         const filteredTouched = filterTouchedFiles(touchedFiles, activeActor);
-                        const filteredAdded = filteredTouched.reduce(
-                          (sum, f) => sum + Math.max(0, Number(f.added) || 0),
-                          0,
-                        );
-                        const filteredRemoved = filteredTouched.reduce(
-                          (sum, f) => sum + Math.max(0, Number(f.removed) || 0),
-                          0,
-                        );
-                        const filteredTotals = {
-                          files: filteredTouched.length,
-                          added: filteredAdded,
-                          removed: filteredRemoved,
-                          churn: filteredAdded + filteredRemoved,
-                        };
-                        const maxChurn = Math.max(
-                          1,
-                          ...filteredTouched.map((f) => (Number(f.added) || 0) + (Number(f.removed) || 0)),
-                        );
-                        const hasOverflowFiles = filteredTouched.length > 5;
-                        const visibleRows =
-                          !this.touchedShowAll && hasOverflowFiles
-                            ? filteredTouched.slice(0, 5)
-                            : filteredTouched;
-                        const overflowFiles =
-                          !this.touchedShowAll && hasOverflowFiles
-                            ? filteredTouched.slice(5)
-                            : [];
+                        let filteredAdded = 0;
+                        let filteredRemoved = 0;
+                        let leadFile = filteredTouched[0] || null;
+                        let leadTurn = leadFile ? Number(leadFile.lastTurn) || 0 : -1;
+                        let leadChurn = leadFile
+                          ? (Math.max(0, Number(leadFile.added) || 0) + Math.max(0, Number(leadFile.removed) || 0))
+                          : -1;
+                        for (let i = 0; i < filteredTouched.length; i += 1) {
+                          const f = filteredTouched[i];
+                          const fAdd = Math.max(0, Number(f.added) || 0);
+                          const fRem = Math.max(0, Number(f.removed) || 0);
+                          const fTurn = Number(f.lastTurn) || 0;
+                          const fChurn = fAdd + fRem;
+                          filteredAdded += fAdd;
+                          filteredRemoved += fRem;
+                          if (fTurn > leadTurn || (fTurn === leadTurn && fChurn > leadChurn)) {
+                            leadFile = f;
+                            leadTurn = fTurn;
+                            leadChurn = fChurn;
+                          }
+                        }
+                        const totalChurn = Math.max(1, filteredAdded + filteredRemoved);
+                        const addPct =
+                          filteredAdded > 0 || filteredRemoved > 0
+                            ? Math.round((filteredAdded / totalChurn) * 100)
+                            : 0;
+                        const remPct =
+                          filteredAdded > 0 || filteredRemoved > 0 ? 100 - addPct : 0;
+                        const leadName = leadFile
+                          ? splitRelPath(leadFile.displayLabel || leadFile.relPath || leadFile.basename).name || "files"
+                          : "files";
                         wsVm = {
                           actors,
                           activeActor,
                           isFiltered,
                           filteredTouched,
-                          filteredTotals,
-                          maxChurn,
-                          hasOverflowFiles,
-                          visibleRows,
-                          overflowFiles,
+                          filteredAdded,
+                          filteredRemoved,
+                          addPct,
+                          remPct,
+                          leadName,
                         };
                         this._workspaceVmCache = { sig: wsVmSig, vm: wsVm };
                       }
@@ -8482,109 +7895,12 @@ export default class PiDeck extends View {
                         activeActor,
                         isFiltered,
                         filteredTouched,
-                        filteredTotals,
-                        maxChurn,
-                        hasOverflowFiles,
-                        visibleRows,
-                        overflowFiles,
+                        filteredAdded,
+                        filteredRemoved,
+                        addPct,
+                        remPct,
+                        leadName,
                       } = wsVm;
-                      const filteredAdded = filteredTotals.added;
-                      const filteredRemoved = filteredTotals.removed;
-                      const totalFilteredChurn = filteredTotals.churn;
-                      const maxTreemapTiles = 9;
-                      const treemapKey = `${maxTreemapTiles}|${filteredTouched.length}|${filteredTouched
-                        .map((f) => `${f.key}:${f.added || 0}:${f.removed || 0}:${f.mark || ""}`)
-                        .join(",")}`;
-                      let treemapRects;
-                      if (this._treemapCache && this._treemapCache.key === treemapKey) {
-                        treemapRects = this._treemapCache.rects;
-                      } else {
-                        treemapRects = computeDiffTreemapRects(filteredTouched, {
-                          maxTiles: maxTreemapTiles,
-                        });
-                        this._treemapCache = { key: treemapKey, rects: treemapRects };
-                      }
-
-                      const filterTrigger = renderKeycap({
-                        id: "deck-touched-filter-keycap",
-                        height: 15,
-                        px: 5,
-                        gap: 3,
-                        signifier: "caret",
-                        engaged: isFiltered,
-                        engagedBg: t.accent,
-                        engagedFg: "#f4f1ea",
-                        signifierCol: isFiltered ? "#f4f1ea" : "#7a8290",
-                        child: div()
-                          .font_family(monoFont())
-                          .text_size(9)
-                          .font_bold()
-                          .line_height(1.0)
-                          .text_color(isFiltered ? "#f4f1ea" : pal.ink)
-                          .child(isFiltered ? String(activeActor).toUpperCase().slice(0, 8) : "ALL"),
-                      });
-
-                      const buildFilterPopover = () =>
-                        renderOpticalLensShell({
-                        width: 224,
-                        accentCol: isFiltered ? t.accent : pal.steel,
-                        eyebrow: "TOUCHED // ACTOR FILTER",
-                        title: isFiltered
-                          ? `Filtered: ${String(activeActor).toUpperCase()}`
-                          : `All actors (${touchedTotals.files})`,
-                        t,
-                        pal,
-                        body: [
-                          h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .gap(4)
-                            .children(
-                              touchedActors.map((actor) => {
-                                const on = activeActor === actor.id;
-                                return renderKeycap({
-                                  id: `deck-touched-actor-${actor.id}`,
-                                  height: 20,
-                                  px: 6,
-                                  gap: 3,
-                                  engaged: on,
-                                  engagedBg: t.accent,
-                                  engagedFg: "#f4f1ea",
-                                  onMouseDown: stop,
-                                  onClick: (_ev, cx) => {
-                                    cx?.stop_propagation?.();
-                                    this.touchedActorFilter = actor.id;
-                                    cx.notify();
-                                  },
-                                  child: div()
-                                    .font_family(monoFont())
-                                    .text_size(8.5)
-                                    .font_bold()
-                                    .text_color(on ? "#f4f1ea" : pal.ink)
-                                    .child(`${actor.label} ${actor.count}`),
-                                });
-                              }),
-                            ),
-                        ],
-                        footer: [
-                          renderLensActionButton({
-                            id: "deck-touched-toggle-open",
-                            label: touchedOpen ? "HIDE" : "SHOW",
-                            onClick: (_ev, cx) =>
-                              this.toggleBreathingDrawer("touchedOverride", touchedAutoActive, cx),
-                            t,
-                            pal,
-                          }),
-                          renderLensActionButton({
-                            id: "deck-touched-all",
-                            label: "ALL DIFF ▸",
-                            primary: true,
-                            onClick: (_ev, cx) => this.selectCombinedDiff(filteredTouched, cx),
-                            t,
-                            pal,
-                          }),
-                        ],
-                      });
 
                       const compactWorkspaceHeader = (this.panelWidth ?? 296) < 250;
                       const hasHotWorkspaceFiles =
@@ -8595,10 +7911,10 @@ export default class PiDeck extends View {
                           div()
                             .flex_none()
                             .font_family(monoFont())
-                            .text_size(7.5)
+                            .text_size(9.5)
                             .font_bold()
                             .line_height(1)
-                            .text_color(GYRO_CHROMATIC.mineralIce)
+                            .text_color("#5e7d74")
                             .child(`+${formatCompactNum(filteredAdded)}`),
                         );
                       }
@@ -8607,666 +7923,366 @@ export default class PiDeck extends View {
                           div()
                             .flex_none()
                             .font_family(monoFont())
-                            .text_size(7.5)
+                            .text_size(9.5)
                             .font_bold()
                             .line_height(1)
-                            .text_color(GYRO_CHROMATIC.ember)
+                            .text_color("#84504e")
                             .child(`-${formatCompactNum(filteredRemoved)}`),
                         );
                       }
-                      const workspaceChildren = [
-                        renderBulkheadLabelRow({
-                          id: "deck-touched-header",
-                          label: compactWorkspaceHeader ? "FILES" : "WORKSPACE",
-                          tag: `${filteredTouched.length} ${filteredTouched.length === 1 ? "FILE" : "FILES"}`,
-                          active: true,
-                          accentCol: hasHotWorkspaceFiles
-                            ? t.accent || GYRO_CHROMATIC.vermilion
-                            : GYRO_CHROMATIC.mineralIce,
-                          right: [
-                            wrapLazyPopoverLens({
-                              owner: this,
-                              stateKey: "_activePopoverId",
-                              id: "deck-touched-filter-popover",
-                              anchor: "bottom_right",
-                              trigger: filterTrigger,
-                              buildContent: buildFilterPopover,
-                            }),
-                            renderBayStatusPill({
-                              showDot: false,
-                              bg: "#040406",
-                              borderColor: "#1f2129",
-                              children:
-                                workspaceDiffParts.length > 0
-                                  ? workspaceDiffParts
-                                  : [
-                                      div()
-                                        .flex_none()
-                                        .font_family(monoFont())
-                                        .text_size(7.5)
-                                        .font_bold()
-                                        .line_height(1)
-                                        .text_color("#7d8592")
-                                        .child("0"),
-                                    ],
-                            })
-                              .cursor_pointer()
-                              .hover((s) => s.border_color("#cbd5e1b0"))
-                              .on_mouse_down("left", stop)
-                              .on_click((_e, cx) =>
-                                this.toggleBreathingDrawer("touchedOverride", touchedAutoActive, cx),
-                              ),
-                          ],
-                        }),
-                      ];
+                      workspaceDiffParts.push(
+                        div()
+                          .id("deck-touched-open-diff")
+                          .relative()
+                          .flex_none()
+                          .h(22)
+                          .px(8)
+                          .flex()
+                          .items_center()
+                          .justify_center()
+                          .rounded(3)
+                          .bg("#08080a")
+                          .border_1()
+                          .border_color("#1f1f23")
+                          .cursor_pointer()
+                          .hover((s) => s.border_color("#cbd5e1a8"))
+                          .on_mouse_down("left", stop)
+                          .on_click((_ev, cx) => {
+                            cx?.stop_propagation?.();
+                            this.selectCombinedDiff(filteredTouched, cx);
+                          })
+                          .child(
+                            div()
+                              .font_family(monoFont())
+                              .text_size(9)
+                              .font_bold()
+                              .line_height(1)
+                              .text_color("#d8d5ce")
+                              .child("DIFF"),
+                          ),
+                      );
 
-                      return renderBulkheadSection({
-                        id: "deck-workspace-bay",
-                        topSeam: true,
-                        bg: "#040406",
-                        px: 8,
-                        pt: 9,
-                        pb: 10,
-                        gap: 8,
-                        children: workspaceChildren,
-                      }).when(touchedOpen, (e) => {
-                          const treemapH = 78;
-                          const treemapInnerH = treemapH - 2;
-                          return e.child(
-                            v_flex()
-                              .id("deck-workspace-interactive-zone")
+                      const headerEl = renderBulkheadLabelRow({
+                        id: "deck-touched-header",
+                        label: compactWorkspaceHeader ? "FILES" : "WORKSPACE",
+                        tag: isFiltered
+                          ? `${filteredTouched.length}/${touchedFiles.length} · ${String(activeActor).toUpperCase().slice(0, 6)}`
+                          : `${filteredTouched.length} ${filteredTouched.length === 1 ? "FILE" : "FILES"}`,
+                        active: false,
+                        right: workspaceDiffParts,
+                      });
+
+                      const isWorking = tel?.status === "working";
+                      const summaryBarTrigger = h_flex()
+                        .id("deck-workspace-summary-bar")
+                        .relative()
+                        .w_full()
+                        .h(36)
+                        .px(11)
+                        .gap(6)
+                        .items_center()
+                        .rounded(3)
+                        .bg("#08080a")
+                        .border_1()
+                        .border_color("#1f1f23")
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .hover((s) => s.bg("#111114").border_color("#3e3e44"))
+                        .on_hover((over, cx) => {
+                          const next = Boolean(over);
+                          if (this._hoveredWsBar !== next) {
+                            this._hoveredWsBar = next;
+                            cx?.notify?.();
+                          }
+                        })
+                        .child(
+                          div()
+                            .id("deck-ws-lead-dot")
+                            .size(6)
+                            .flex_none()
+                            .rounded_full()
+                            .bg(hasHotWorkspaceFiles ? "#68877e" : "#3a3e4a")
+                            .when(Boolean(mp.ambient || mp.enabled), (d) =>
+                              d.loop("opacity", {
+                                from: 0.18,
+                                to: 1.0,
+                                period: isWorking ? 1000 : 3000,
+                                easing: "ease-in-out",
+                              }),
+                            ),
+                        )
+                        .child(
+                          div()
+                            .relative()
+                            .min_w(0)
+                            .truncate()
+                            .font_family(monoFont())
+                            .text_size(11.5)
+                            .font_bold()
+                            .text_color("#f2efe9")
+                            .child(leadName),
+                        )
+                        .when(filteredTouched.length > 1, (el) =>
+                          el.child(
+                            div()
+                              .relative()
+                              .flex_none()
+                              .font_family(monoFont())
+                              .text_size(10)
+                              .text_color("#4e525d")
+                              .child(`+${filteredTouched.length - 1}`),
+                          ),
+                        )
+                        .child(div().flex_1().min_w(4))
+                        .child(
+                          h_flex()
+                            .relative()
+                            .w(60)
+                            .h(3.5)
+                            .flex_none()
+                            .rounded_full()
+                            .bg("#12151e")
+                            .overflow_hidden()
+                            .child(
+                              div()
+                                .id("deck-ws-add-bar")
+                                .w(`${addPct}%`)
+                                .h_full()
+                                .bg("#58756d")
+                                .when(Boolean(mp.spring), (b) =>
+                                  b.spring("width", { response: 230, damping: 0.84 }),
+                                ),
+                            )
+                            .child(
+                              div()
+                                .id("deck-ws-del-bar")
+                                .w(`${remPct}%`)
+                                .h_full()
+                                .bg("#7d4846")
+                                .when(Boolean(mp.spring), (b) =>
+                                  b.spring("width", { response: 230, damping: 0.84 }),
+                                ),
+                            ),
+                        )
+                        .child(
+                          div()
+                            .relative()
+                            .flex_none()
+                            .font_family(monoFont())
+                            .text_size(7.5)
+                            .text_color("#484c56")
+                            .child("▸"),
+                        )
+                        .child(
+                          h_flex()
+                            .absolute()
+                            .bottom(0)
+                            .left(0)
+                            .right(0)
+                            .justify_center()
+                            .child(
+                              div()
+                                .id("deck-ws-hover-bar")
+                                .h(2)
+                                .w(this._hoveredWsBar ? 48 : 0)
+                                .rounded_full()
+                                .bg("#84aca0aa")
+                                .when(Boolean(mp.spring), (b) =>
+                                  b.spring("width", { response: 200, damping: 0.82 }),
+                                ),
+                            ),
+                        );
+
+                      const buildWorkspaceLens = () => {
+                        const topFiles = filteredTouched.slice(0, 8);
+                        const hiddenCount = Math.max(0, filteredTouched.length - topFiles.length);
+                        const lensBody = [];
+                        if (touchedActors.length > 1) {
+                          lensBody.push(
+                            h_flex()
                               .w_full()
-                              .gap(8)
-                              .on_hover((over, cx) => {
-                                if (!this.closed && !over && this._workspaceReticleKey !== null) {
-                                  this._workspaceReticleKey = null;
-                                  cx.notify();
-                                }
-                              })
+                              .flex_wrap()
+                              .gap(4)
+                              .pb(2)
+                              .children(
+                                touchedActors.slice(0, 6).map((actor) => {
+                                  const on = activeActor === actor.id;
+                                  return renderKeycap({
+                                    id: `deck-touched-actor-${actor.id}`,
+                                    height: 18,
+                                    px: 5,
+                                    gap: 2,
+                                    engaged: on,
+                                    engagedBg: "#58756d",
+                                    engagedFg: "#f4f1ea",
+                                    onMouseDown: stop,
+                                    onClick: (_ev, cx) => {
+                                      cx?.stop_propagation?.();
+                                      this.touchedActorFilter = actor.id;
+                                      cx.notify();
+                                    },
+                                    child: div()
+                                      .font_family(monoFont())
+                                      .text_size(7.5)
+                                      .font_bold()
+                                      .text_color(on ? "#f4f1ea" : "#8c909a")
+                                      .child(`${actor.label} ${actor.count}`),
+                                  });
+                                }),
+                              ),
+                          );
+                        }
+                        for (const f of topFiles) {
+                          const { name } = splitRelPath(f.displayLabel || f.relPath || f.basename);
+                          const markCol =
+                            f.mark === "N"
+                              ? "#6d8c83"
+                              : f.mark === "D"
+                                ? "#945856"
+                                : "#686d7a";
+                          const fAdd = Math.max(0, Number(f.added) || 0);
+                          const fRem = Math.max(0, Number(f.removed) || 0);
+                          lensBody.push(
+                            h_flex()
+                              .id(`deck-ws-lens-file-${f.key}`)
+                              .w_full()
+                              .h(18)
+                              .px(5)
+                              .gap(5)
+                              .items_center()
+                              .overflow_hidden()
+                              .bg("#06070a")
+                              .border_1()
+                              .border_color("#14161e")
+                              .cursor_pointer()
+                              .hover((s) => s.border_color("#343846").bg("#0b0d12"))
+                              .when(Boolean(f.absPath), (r) => r.drag_paths([f.absPath]))
+                              .on_mouse_down("left", stop)
+                              .on_click((_ev, cx) => this.selectFileDiff(f, cx))
                               .child(
                                 div()
-                                  .id("deck-touched-treemap")
-                                .relative()
-                                .w_full()
-                                .h(treemapH)
-                                .bg("#040406")
-                                .border_1()
-                                .border_color("#1a1c24")
-                                .overflow_hidden()
-                                .children(
-                                  treemapRects.map((r, rIdx) => {
-                                    const y0 = Math.round((r.yPct / 100) * treemapInnerH);
-                                    const y1 = Math.round(((r.yPct + r.hPct) / 100) * treemapInnerH);
-                                    const tileH = Math.max(8, y1 - y0 - 2);
-                                    const posWrap = div()
-                                      .absolute()
-                                      .left(`${r.xPct.toFixed(2)}%`)
-                                      .top(y0 + 1)
-                                      .w(`${r.wPct.toFixed(2)}%`)
-                                      .h(tileH)
-                                      .px(1)
-                                      .overflow_hidden();
-
-                                    if (r.isOverflow) {
-                                      const ovFiles = Array.isArray(r.item.files) ? r.item.files : [];
-                                      const ovMax = Math.max(
-                                        1,
-                                        ...ovFiles.map(
-                                          (ov) =>
-                                            Math.max(0, Number(ov?.added) || 0) +
-                                            Math.max(0, Number(ov?.removed) || 0),
-                                        ),
-                                      );
-                                      const ovCells = ovFiles.slice(0, 16);
-                                      const ovTrigger = div()
-                                        .id(`deck-treemap-overflow-${rIdx}`)
-                                        .relative()
-                                        .w_full()
-                                        .h(tileH)
-                                        .bg("#040406")
-                                        .border_1()
-                                        .border_color("#1f2129")
-                                        .overflow_hidden()
-                                        .cursor_pointer()
-                                        .hover((s) => s.bg("#040406").border_color("#cbd5e1b8"))
-                                        .on_mouse_down("left", stop)
-                                        .on_click((_ev, cx) => {
-                                          cx?.stop_propagation?.();
-                                          this.touchedShowAll = true;
-                                          cx.notify();
-                                        })
-                                        // Real-data colored sub-mosaic of hidden files
-                                        .child(
-                                          h_flex()
-                                            .absolute()
-                                            .inset(2)
-                                            .flex_wrap()
-                                            .gap(1.5)
-                                            .content_start()
-                                            .overflow_hidden()
-                                            .children(
-                                              ovCells.map((ov) => {
-                                                const ovIsHot =
-                                                  currentTurn > 0 && ov.lastTurn >= currentTurn;
-                                                const ovMarkCol = ovIsHot
-                                                  ? t.accent || GYRO_CHROMATIC.vermilion
-                                                  : ov.mark === "N"
-                                                    ? "#648078"
-                                                    : ov.mark === "D"
-                                                      ? "#8a4b49"
-                                                      : "#444854";
-                                                const ovChurn =
-                                                  Math.max(0, Number(ov?.added) || 0) +
-                                                  Math.max(0, Number(ov?.removed) || 0);
-                                                const alpha =
-                                                  ovChurn >= ovMax * 0.7
-                                                    ? "bb"
-                                                    : ovChurn >= ovMax * 0.35
-                                                      ? "80"
-                                                      : "52";
-                                                return div()
-                                                  .w(6)
-                                                  .h(5)
-                                                  .flex_none()
-                                                  .bg("#040406")
-                                                  .border_b(1.5)
-                                                  .border_color(withAlpha(ovMarkCol, alpha));
-                                              }),
-                                            ),
-                                        )
-                                        // Crisp corner-anchored overflow badge + chamfer cue
-                                        .child(
-                                          h_flex()
-                                            .absolute()
-                                            .right(1)
-                                            .top("50%")
-                                            .mt(-6)
-                                            .px(3)
-                                            .h(12)
-                                            .gap(2)
-                                            .items_center()
-                                            .bg("#040406")
-                                            .border_1()
-                                            .border_color("#84aca088")
-                                            .child(
-                                              div()
-                                                .font_family(monoFont())
-                                                .text_size(7.5)
-                                                .font_bold()
-                                                .line_height(1.1)
-                                                .text_color("#eceae4")
-                                                .child(`+${r.item.count}`),
-                                            )
-                                            .child(
-                                              div()
-                                                .font_family(monoFont())
-                                                .text_size(6)
-                                                .line_height(1.0)
-                                                .text_color(GYRO_CHROMATIC.mineralIce)
-                                                .child("◢"),
-                                            ),
-                                        );
-
-                                      return posWrap.child(ovTrigger);
-                                    }
-
-                                    const f = r.item;
-                                    const isHot = currentTurn > 0 && f.lastTurn >= currentTurn;
-                                    const isSelected = this.selectedDiffKey === f.key;
-                                    const isReticleLocked = this._workspaceReticleKey === f.key;
-                                    const thermalCol = resolveWorkspaceThermalColor(f, {
-                                      isHot,
-                                      isSelected,
-                                      isLocked: isReticleLocked,
-                                      t,
-                                    });
-                                    const totalChurn = Math.max(1, (f.added || 0) + (f.removed || 0));
-                                    const addPct = Math.round(((f.added || 0) / totalChurn) * 100);
-                                    const remPct = 100 - addPct;
-                                    const workerCol = resolveMineralRoleColor(f.workerRole, t);
-                                    const stripAlpha =
-                                      isHot || isSelected || isReticleLocked ? "ff" : "c4";
-                                    const { name } = splitRelPath(
-                                      f.displayLabel || f.relPath || f.basename,
-                                    );
-                                    const isShortTile = r.hPct < 24;
-                                    const showName = r.wPct >= 20 && tileH >= 14;
-                                    const showPct = r.wPct >= 26 && tileH >= 28;
-                                    const showDiffStats =
-                                      r.wPct >= 36 &&
-                                      r.hPct >= 40 &&
-                                      (f.added > 0 || f.removed > 0);
-
-                                    const hasBottomRow = showPct || showDiffStats;
-                                    const tileEl = v_flex()
-                                      .id(`deck-treemap-${f.key}`)
-                                      .relative()
-                                      .w_full()
-                                      .h(tileH)
-                                      .px(4.5)
-                                      .when(isShortTile, (el) => el.pt(1.5).pb(2))
-                                      .when(!isShortTile, (el) => el.py(2))
-                                      .when(hasBottomRow, (el) => el.justify_between())
-                                      .when(!hasBottomRow, (el) => el.justify_center())
-                                      .overflow_hidden()
-                                      .cursor_pointer()
-                                      .bg("#040406")
-                                      .border_1()
-                                      .border_color(
-                                        isSelected
-                                          ? withAlpha(t.accent || "#e35d3c", "e8")
-                                          : isReticleLocked
-                                            ? "#cbd5e1d8"
-                                            : isHot
-                                              ? withAlpha(t.accent || "#e35d3c", "a8")
-                                              : "#1f2129",
-                                      )
-                                      .hover((s) =>
-                                        s.border_color(
-                                          isHot || isSelected
-                                            ? t.accent || "#e35d3c"
-                                            : "#cbd5e1c8",
-                                        ),
-                                      )
-                                      .on_mouse_down("left", stop)
-                                      .on_click((_ev, cx) => this.selectFileDiff(f, cx))
-                                      .when(isSelected || isHot || isReticleLocked, (el) =>
-                                        el.child(
-                                          div()
-                                            .absolute()
-                                            .top(0)
-                                            .left(0)
-                                            .right(0)
-                                            .h(1.5)
-                                            .bg(
-                                              isSelected || isHot
-                                                ? t.accent || "#e35d3c"
-                                                : "#cbd5e1",
-                                            )
-                                            .when(!isReticleLocked && !isSelected && isHot && mp.ambient, (b) =>
-                                              b.loop("opacity", {
-                                                from: 0.35,
-                                                to: 1.0,
-                                                period: 900,
-                                                easing: "ease-in-out",
-                                              }),
-                                            ),
-                                        ),
-                                      )
-                                      .child(
-                                        h_flex()
-                                          .absolute()
-                                          .bottom(0)
-                                          .left(0)
-                                          .right(0)
-                                          .h(isShortTile ? 1.5 : 2)
-                                          .child(
-                                            div()
-                                              .w(`${addPct}%`)
-                                              .h_full()
-                                              .bg(withAlpha("#84aca0", stripAlpha)),
-                                          )
-                                          .child(
-                                            div()
-                                              .w(`${remPct}%`)
-                                              .h_full()
-                                              .bg(withAlpha("#c95956", stripAlpha)),
-                                          ),
-                                      )
-                                      .when(Boolean(f.byWorker), (el) =>
-                                        el.child(
-                                          div()
-                                            .absolute()
-                                            .top(1.5)
-                                            .left(1.5)
-                                            .w(2)
-                                            .h(3.5)
-                                            .bg(workerCol),
-                                        ),
-                                      )
-                                      .when(showName, (el) =>
-                                        el.child(
-                                          div()
-                                            .relative()
-                                            .w_full()
-                                            .pr(1)
-                                            .truncate()
-                                            .font_family(monoFont())
-                                            .text_size(hasBottomRow ? 8 : 7.5)
-                                            .font_bold()
-                                            .line_height(1.05)
-                                            .text_color(
-                                              isSelected || isHot || isReticleLocked
-                                                ? "#eceae4"
-                                                : "#c2c0ba",
-                                            )
-                                            .child(name),
-                                        ),
-                                      )
-                                      .when(showPct, (el) =>
-                                        el.child(
-                                          div()
-                                            .relative()
-                                            .font_family(monoFont())
-                                            .text_size(7.5)
-                                            .font_bold()
-                                            .line_height(1.1)
-                                            .text_color(
-                                              isSelected || isHot
-                                                ? t.accent || GYRO_CHROMATIC.vermilion
-                                                : "#7c818d",
-                                            )
-                                            .child(`${Math.round(r.sharePct)}%`),
-                                        ),
-                                      )
-                                      .when(showDiffStats, (el) =>
-                                        el.child(
-                                          h_flex()
-                                            .absolute()
-                                            .bottom(4)
-                                            .right(5)
-                                            .gap(3)
-                                            .items_center()
-                                            .when(f.added > 0, (row) =>
-                                              row.child(
-                                                div()
-                                                  .font_family(monoFont())
-                                                  .text_size(7.5)
-                                                  .font_semibold()
-                                                  .line_height(1)
-                                                  .text_color(
-                                                    withAlpha(GYRO_CHROMATIC.mineralIce, "d8"),
-                                                  )
-                                                  .child(`+${f.added}`),
-                                              ),
-                                            )
-                                            .when(f.removed > 0, (row) =>
-                                              row.child(
-                                                div()
-                                                  .font_family(monoFont())
-                                                  .text_size(7.5)
-                                                  .font_semibold()
-                                                  .line_height(1)
-                                                  .text_color(withAlpha(GYRO_CHROMATIC.ember, "d8"))
-                                                  .child(`-${f.removed}`),
-                                              ),
-                                            ),
-                                        ),
-                                      );
-
-                                    return posWrap.child(
-                                      tileEl.on_hover((over, cx) => {
-                                        if (this.closed || !over) return;
-                                        if (this._workspaceReticleKey !== f.key) {
-                                          this._workspaceReticleKey = f.key;
-                                          cx.notify();
-                                        }
-                                      }),
-                                    );
-                                  }),
-                                ),
-                            )
-                            .child(
-                              (() => {
-                                const rf = this._workspaceReticleKey
-                                  ? filteredTouched.find((f) => f.key === this._workspaceReticleKey) || null
-                                  : null;
-                                const rfMark = rf ? rf.mark || "M" : null;
-                                const rfIsHot =
-                                  Boolean(rf) && currentTurn > 0 && rf.lastTurn >= currentTurn;
-                                const rfColor = rf
-                                  ? rfIsHot
-                                    ? t.accent || GYRO_CHROMATIC.vermilion
-                                    : GYRO_CHROMATIC.titaniumBright
-                                  : "#2d303a";
-                                const rfPath = rf
-                                  ? rf.relPath || rf.displayLabel || rf.basename || ""
-                                  : "";
-                                const rfAdded = rf ? Math.max(0, Number(rf.added) || 0) : 0;
-                                const rfRemoved = rf ? Math.max(0, Number(rf.removed) || 0) : 0;
-
-                                return h_flex()
-                                  .id("deck-workspace-reticle-bar")
-                                  .w_full()
-                                  .h(20)
-                                  .pr(6)
-                                  .gap(5)
-                                  .items_center()
-                                  .bg("#040406")
-                                  .border_1()
-                                  .border_color(rf ? withAlpha(rfColor, "44") : "#1b1c23")
-                                  .overflow_hidden()
-                                  .child(
-                                    div()
-                                      .w(2)
-                                      .h_full()
-                                      .flex_none()
-                                      .bg(rf ? rfColor : "#2d303a"),
-                                  )
-                                  .when(Boolean(rf), (bar) =>
-                                    bar
-                                      .cursor_pointer()
-                                      .hover((s) => s.bg("#040406").border_color("#cbd5e1b0"))
-                                      .on_mouse_down("left", stop)
-                                      .on_click((_ev, cx) => this.selectFileDiff(rf, cx))
-                                      .child(
-                                        (() => {
-                                          const dot = div()
-                                            .size(3.5)
-                                            .rounded_full()
-                                            .flex_none()
-                                            .bg(rfColor);
-                                          return mp.ambient
-                                            ? dot.loop("opacity", {
-                                                from: 0.3,
-                                                to: 1.0,
-                                                period: 900,
-                                                easing: "ease-in-out",
-                                              })
-                                            : dot;
-                                        })(),
-                                      )
-                                      .child(
-                                        div()
-                                          .flex_none()
-                                          .font_family(monoFont())
-                                          .text_size(8)
-                                          .font_bold()
-                                          .text_color(rfColor)
-                                          .child(`⊹ [${rfMark}]`),
-                                      )
-                                      .child(
-                                        div()
-                                          .flex_1()
-                                          .min_w(0)
-                                          .truncate()
-                                          .font_family(monoFont())
-                                          .text_size(8)
-                                          .text_color("#eceae4")
-                                          .child(rfPath),
-                                      )
-                                      .child(
-                                        div()
-                                          .flex_none()
-                                          .font_family(monoFont())
-                                          .text_size(8)
-                                          .font_bold()
-                                          .text_color(GYRO_CHROMATIC.mineralIce)
-                                          .child(`+${rfAdded}`),
-                                      )
-                                      .child(
-                                        div()
-                                          .flex_none()
-                                          .font_family(monoFont())
-                                          .text_size(8)
-                                          .font_bold()
-                                          .text_color(GYRO_CHROMATIC.ember)
-                                          .child(`-${rfRemoved}`),
-                                      )
-                                      .child(
-                                        div()
-                                          .flex_none()
-                                          .font_family(monoFont())
-                                          .text_size(7.5)
-                                          .font_bold()
-                                          .text_color(t.accent || GYRO_CHROMATIC.vermilion)
-                                          .child("[DIFF]"),
-                                      ),
-                                  )
-                                  .when(!rf, (bar) =>
-                                    bar.child(
-                                      div()
-                                        .w_full()
-                                        .truncate()
-                                        .font_family(monoFont())
-                                        .text_size(8)
-                                        .text_color("#646874")
-                                        .child(
-                                          `⊹ RETICLE READY // ${filteredTouched.length} FILES · CLICK FOR DIFF`,
-                                        ),
-                                    ),
-                                  );
-                              })(),
-                            )
-                            .child(
-                              v_flex()
-                                .relative()
-                                .w_full()
-                                .gap(4)
-                                .children(
-                                  visibleRows.map((f) =>
-                                    this.renderTouchedFileRow(f, currentTurn, t, maxChurn),
-                                  ),
-                                )
-                              .when(overflowFiles.length > 0, (list) =>
-                                list.child(
-                                  h_flex()
-                                    .id("deck-touched-fingerprint-strip")
-                                    .w_full()
-                                    .h(22)
-                                    .px(6)
-                                    .gap(4)
-                                    .items_center()
-                                    .justify_between()
-                                    .bg("#040406")
-                                    .border_1()
-                                    .border_color("#181a22")
-                                    .child(
-                                      h_flex()
-                                        .flex_1()
-                                        .min_w(0)
-                                        .gap(2)
-                                        .items_center()
-                                        .overflow_hidden()
-                                        .children(
-                                          overflowFiles.slice(0, 14).map((f) => {
-                                            const fHot =
-                                              currentTurn > 0 && f.lastTurn >= currentTurn;
-                                            const cellCol = fHot
-                                              ? t.accent || GYRO_CHROMATIC.vermilion
-                                              : f.mark === "N"
-                                                ? GYRO_CHROMATIC.mineralSlate
-                                                : f.mark === "D"
-                                                  ? GYRO_CHROMATIC.emberRust
-                                                  : GYRO_CHROMATIC.titaniumRule;
-                                            const slitCol = fHot
-                                              ? cellCol
-                                              : f.mark === "N"
-                                                ? "#586965"
-                                                : f.mark === "D"
-                                                  ? "#6e3b3a"
-                                                  : "#434754";
-                                            const barEl = div()
-                                              .id(`deck-touched-fp-${f.key}`)
-                                              .relative()
-                                              .w(10)
-                                              .h(8)
-                                              .flex_none()
-                                              .bg("#040406")
-                                              .border_1()
-                                              .border_color(
-                                                fHot ? withAlpha(cellCol, "98") : "#1e2028",
-                                              )
-                                              .overflow_hidden()
-                                              .cursor_pointer()
-                                              .hover((s) =>
-                                                s.border_color(fHot ? cellCol : "#cbd5e1b8"),
-                                              )
-                                              .child(
-                                                div()
-                                                  .absolute()
-                                                  .left(0)
-                                                  .right(0)
-                                                  .bottom(0)
-                                                  .h(2)
-                                                  .bg(slitCol),
-                                              )
-                                              .on_mouse_down("left", stop)
-                                              .on_hover((over, cx) => {
-                                                if (this.closed || !over) return;
-                                                if (this._workspaceReticleKey !== f.key) {
-                                                  this._workspaceReticleKey = f.key;
-                                                  cx.notify();
-                                                }
-                                              })
-                                              .on_click((_ev, cx) => this.selectFileDiff(f, cx));
-
-                                            return barEl;
-                                          }),
-                                        ),
-                                    )
-                                    .child(
-                                      renderObsidianLightKey({
-                                        id: "deck-touched-show-all",
-                                        label: `+${overflowFiles.length}`,
-                                        height: 15,
-                                        px: 5,
-                                        lit: false,
-                                        onMouseDown: stop,
-                                        onClick: (_ev, cx) => {
-                                          cx?.stop_propagation?.();
-                                          this.touchedShowAll = true;
-                                          cx.notify();
-                                        },
-                                      }),
-                                    ),
+                                  .w(10)
+                                  .flex_none()
+                                  .font_family(monoFont())
+                                  .text_size(7.5)
+                                  .font_bold()
+                                  .text_color(markCol)
+                                  .child(f.mark || "M"),
+                              )
+                              .child(
+                                div()
+                                  .flex_1()
+                                  .min_w(0)
+                                  .truncate()
+                                  .font_family(monoFont())
+                                  .text_size(8)
+                                  .text_color("#c2c4ca")
+                                  .child(f.relPath || name),
+                              )
+                              .when(fAdd > 0, (r) =>
+                                r.child(
+                                  div()
+                                    .flex_none()
+                                    .font_family(monoFont())
+                                    .text_size(7.5)
+                                    .text_color("#5e7d74")
+                                    .child(`+${formatCompactNum(fAdd)}`),
                                 ),
                               )
-                              .when(this.touchedShowAll && hasOverflowFiles, (list) =>
-                                list.child(
-                                  h_flex()
-                                    .w_full()
-                                    .h(20)
-                                    .px(4)
-                                    .items_center()
-                                    .justify_end()
-                                    .bg(MONOLITH_SURFACE.baseBg)
-                                    .border_t(1)
-                                    .border_color("#ffffff0a")
-                                    .child(
-                                      renderKeycap({
-                                        id: "deck-touched-show-top8",
-                                        height: 15,
-                                        px: 5,
-                                        onMouseDown: stop,
-                                        onClick: (_ev, cx) => {
-                                          cx?.stop_propagation?.();
-                                          this.touchedShowAll = false;
-                                          cx.notify();
-                                        },
-                                        child: div()
-                                          .font_family(monoFont())
-                                          .text_size(8)
-                                          .font_bold()
-                                          .text_color(t.muted)
-                                          .child("▴ TOP 5"),
-                                      }),
-                                    ),
+                              .when(fRem > 0, (r) =>
+                                r.child(
+                                  div()
+                                    .flex_none()
+                                    .font_family(monoFont())
+                                    .text_size(7.5)
+                                    .text_color("#84504e")
+                                    .child(`-${formatCompactNum(fRem)}`),
                                 ),
                               ),
-                            ),
                           );
+                        }
+                        if (hiddenCount > 0) {
+                          lensBody.push(
+                            div()
+                              .w_full()
+                              .pt(2)
+                              .font_family(monoFont())
+                              .text_size(7.5)
+                              .text_color("#5c606c")
+                              .child(`+${hiddenCount} more files — open ALL DIFF to inspect full list`),
+                          );
+                        }
+                        const lensFooter = [];
+                        if (isFiltered) {
+                          lensFooter.push(
+                            renderLensActionButton({
+                              id: "deck-touched-reset-filter",
+                              label: "RESET",
+                              onClick: (_ev, cx) => {
+                                cx?.stop_propagation?.();
+                                this.touchedActorFilter = "all";
+                                cx.notify();
+                              },
+                              t,
+                              pal,
+                            }),
+                          );
+                        }
+                        lensFooter.push(
+                          renderLensActionButton({
+                            id: "deck-touched-all",
+                            label: "ALL DIFF ▸",
+                            primary: true,
+                            accentCol: "#6d8c83",
+                            onClick: (_ev, cx) => this.selectCombinedDiff(filteredTouched, cx),
+                            t,
+                            pal,
+                          }),
+                        );
+                        return renderOpticalLensShell({
+                          width: 264,
+                          accentCol: "#6d8c83",
+                          eyebrow: "WORKSPACE // DIFF SUMMARY",
+                          title: isFiltered
+                            ? `${filteredTouched.length}/${touchedFiles.length} files · ${String(activeActor).toUpperCase()}`
+                            : `${filteredTouched.length} ${filteredTouched.length === 1 ? "file" : "files"} touched`,
+                          t,
+                          pal,
+                          body: lensBody,
+                          footer: lensFooter,
                         });
+                      };
+
+                      const summaryLensEl = wrapLazyPopoverLens({
+                        owner: this,
+                        stateKey: "_activePopoverId",
+                        id: "deck-workspace-summary-popover",
+                        anchor: "bottom_left",
+                        trigger: summaryBarTrigger,
+                        buildContent: buildWorkspaceLens,
+                      });
+
+                      return v_flex()
+                        .w_full()
+                        .flex_1()
+                        .gap(0)
+                        .child(
+                          renderBulkheadSection({
+                            id: "deck-workspace-bay",
+                            topSeam: true,
+                            bg: "#040406",
+                            px: 12,
+                            pt: 12,
+                            pb: 14,
+                            gap: 8,
+                            children: [headerEl, summaryLensEl],
+                          }),
+                        )
+                        .child(
+                          this.renderMechaChassisFooter(targetId, t, 36, {
+                            clean: false,
+                          }),
+                        );
                     })(),
                   ),
                   );

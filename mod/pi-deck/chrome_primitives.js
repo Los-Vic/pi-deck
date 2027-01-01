@@ -49,7 +49,7 @@ export function getCachedLinearGradient(angle, fromColor, toColor, colorSpace = 
   return lruSet(_bgCache, key, bg);
 }
 
-function getCachedStopGradient(angle, color0, stop0, color1, stop1, colorSpace = "oklab") {
+export function getCachedStopGradient(angle, color0, stop0, color1, stop1, colorSpace = "oklab") {
   if (typeof Background?.linear_gradient !== "function") return color0;
   const s0 = Number(stop0);
   const s1 = Number(stop1);
@@ -66,6 +66,28 @@ function getCachedStopGradient(angle, color0, stop0, color1, stop1, colorSpace =
     : Background.linear_gradient(angle, color0, color1);
   if (colorSpace && typeof bg.color_space === "function") bg = bg.color_space(colorSpace);
   return lruSet(_bgCache, key, bg);
+}
+
+/**
+ * MK-VI smoked-glass 2-stop panel backlight gradient (safe for GPUI's 2-stop limit).
+ */
+export function getSmokedPanelGradient(
+  angle,
+  accentCol,
+  peakAlphaHex = "30",
+  stopEnd = 0.76,
+  baseHex = "#040406",
+) {
+  const safeAccent =
+    typeof accentCol === "string" && accentCol.trim() ? accentCol : "#e35d3c";
+  return getCachedStopGradient(
+    angle,
+    withAlpha(safeAccent, peakAlphaHex),
+    0.0,
+    baseHex,
+    stopEnd,
+    "oklab",
+  );
 }
 
 function getCachedCheckerboard(color, size) {
@@ -758,7 +780,7 @@ export function renderBayArmorFrame({
 
   const defaults =
     mode === "neural"
-      ? { cutX: 3.4, cutY: 9.0, fillFrom: "#10141a", fillTo: "#07090e", gradAngle: 155, strokeW: 1.1 }
+      ? { cutX: 3.4, cutY: 9.0, fillFrom: "#0d0d0f", fillTo: "#040406", gradAngle: 155, strokeW: 1.1 }
       : mode === "workspace"
         ? { cutX: 3.8, cutY: 5.2, fillFrom: "#121318", fillTo: "#06070b", gradAngle: 170, strokeW: 1.15 }
         : { cutX: 3.8, cutY: 6.2, fillFrom: "#13151a", fillTo: "#08090d", gradAngle: 165, strokeW: 1.15 };
@@ -1301,22 +1323,20 @@ export function renderBulkheadSection({
     el = el.id(id);
   }
   if (topSeam) {
-    el = el.child(div().absolute().top(0).left(0).right(0).h(1).bg("#181a22"));
+    el = el.child(div().absolute().top(0).left(0).right(0).h(1).bg("#1d1d20"));
   }
   if (bottomSeam) {
     el = el.child(div().absolute().bottom(0).left(0).right(0).h(1).bg("#000000"));
   }
   if (leftRailCol) {
-    const railLoop = resolveRailLoop(leftRailPulse, active);
     el = el.child(
       div()
         .absolute()
         .top(topSeam ? 1 : 0)
         .bottom(0)
         .left(0)
-        .w(2)
-        .bg(leftRailCol)
-        .when(Boolean(railLoop), (r) => r.loop("opacity", railLoop)),
+        .w(1)
+        .bg(leftRailCol),
     );
   }
   if (child !== undefined && child !== null && child !== false) {
@@ -1355,16 +1375,22 @@ export function renderBulkheadLabelRow({
   if (id !== undefined && id !== null && id !== "") {
     row = row.id(id);
   }
+  const emitterPip = div()
+    .size(6.5)
+    .flex_none()
+    .rounded_full()
+    .when(Boolean(active), (el) => el.bg(accentCol))
+    .when(!active, (el) => el.border_1().border_color("#3d3c3a"));
   row = row
-    .child(div().w(2).h(9).flex_none().bg(active ? accentCol : "#3a3936"))
+    .child(emitterPip)
     .child(
       div()
         .flex_none()
         .font_family(monoFont())
-        .text_size(8)
+        .text_size(10.5)
         .font_bold()
         .line_height(1)
-        .text_color(active ? "#e8e4dc" : "#8a8882")
+        .text_color(active ? "#f2efe9" : "#85837f")
         .child(String(label ?? "").toUpperCase()),
     );
   if (tag !== null && tag !== undefined && tag !== "") {
@@ -1372,13 +1398,18 @@ export function renderBulkheadLabelRow({
       div()
         .flex_none()
         .font_family(monoFont())
-        .text_size(7.5)
+        .text_size(9.5)
         .line_height(1)
-        .text_color("#52504c")
+        .text_color("#6e6d6a")
         .child(String(tag)),
     );
   }
-  row = row.child(div().flex_1().min_w(0).h(1).bg("#18181d"));
+  const ruleLine = div()
+    .flex_1()
+    .min_w(0)
+    .h(1)
+    .bg("#1d1d20");
+  row = row.child(ruleLine);
   if (rightItems.length > 0) {
     row = row.child(h_flex().flex_none().items_center().gap(4).children(rightItems));
   }
@@ -1396,6 +1427,8 @@ export function renderDoglegSeam({
   upperBg = "#040406",
   lowerBg = "#040406",
   accentCol = "#e35d3c",
+  active = false,
+  pulse = null,
   canPaint = true,
 } = {}) {
   const usePaint = Boolean(canPaint && globalThis.window?.paint_path);
@@ -1406,14 +1439,14 @@ export function renderDoglegSeam({
       .h(height)
       .flex_none()
       .bg(lowerBg)
-      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000"))
-      .child(div().absolute().top(1).left(0).right(0).h(1).bg("#1d1f27"));
+      .child(div().absolute().top(0).left(0).right(0).h(1).bg("#171a23"));
   }
 
   const s0 = Math.max(5, Math.min(85, Number(splitPct) || 44));
   const s1 = Math.min(95, s0 + 6);
   const leadX = Math.max(0, s0 - 14);
   const p = (x, y) => [`${x.toFixed(2)}%`, `${y.toFixed(2)}%`];
+  const isActive = Boolean(active);
 
   const lowerPoly = buildPolygonFill([
     p(0, 18),
@@ -1423,19 +1456,18 @@ export function renderDoglegSeam({
     p(100, 100),
     p(0, 100),
   ]);
-  const seamLine = buildStrokePath(
-    [p(0, 18), p(s0, 18), p(s1, 82), p(100, 82)],
-    1.0,
-    false,
-  );
+  const fullSpanPts = [p(0, 18), p(s0, 18), p(s1, 82), p(100, 82)];
+  const diagPts = [p(s0, 18), p(s1, 82)];
+  const seamLine = buildStrokePath(fullSpanPts, 1.0, false);
   const bladePath = accentCol
-    ? buildStrokePath([p(leadX, 18), p(s0, 18), p(s1, 82)], 2.0, false)
-    : null;
-  const bladeGlowPath = accentCol
-    ? buildStrokePath([p(leadX, 18), p(s0, 18), p(s1, 82)], 4.2, false)
+    ? buildStrokePath(
+        isActive ? fullSpanPts : [p(leadX, 18), p(s0, 18), p(s1, 82)],
+        1.2,
+        false,
+      )
     : null;
   const bladeCorePath = accentCol
-    ? buildStrokePath([p(s0, 18), p(s1, 82)], 0.8, false)
+    ? buildStrokePath(diagPts, 0.9, false)
     : null;
 
   return div()
@@ -1449,21 +1481,18 @@ export function renderDoglegSeam({
       el.child(globalThis.window.paint_path(lowerPoly, lowerBg).absolute().inset_0()),
     )
     .when(Boolean(seamLine), (el) =>
-      el.child(globalThis.window.paint_path(seamLine, "#1d1f27").absolute().inset_0()),
-    )
-    .when(Boolean(bladeGlowPath), (el) =>
-      el.child(
-        globalThis.window
-          .paint_path(bladeGlowPath, withAlpha(accentCol, "32"))
-          .absolute()
-          .inset_0(),
-      ),
+      el.child(globalThis.window.paint_path(seamLine, "#171a23").absolute().inset_0()),
     )
     .when(Boolean(bladePath), (el) =>
       el.child(globalThis.window.paint_path(bladePath, accentCol).absolute().inset_0()),
     )
     .when(Boolean(bladeCorePath), (el) =>
-      el.child(globalThis.window.paint_path(bladeCorePath, "#ffffffaa").absolute().inset_0()),
+      el.child(
+        globalThis.window
+          .paint_path(bladeCorePath, "#ebe5d8")
+          .absolute()
+          .inset_0(),
+      ),
     );
 }
 

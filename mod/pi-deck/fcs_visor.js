@@ -8,8 +8,6 @@ import {
   buildStrokePath,
   buildPolygonFill,
   getCachedLinearGradient,
-  renderGradientOverlay,
-  renderOpticalGlow,
   renderCrispText,
   renderRegistrationMark,
   renderDoglegSeam,
@@ -18,7 +16,7 @@ import { renderDiscretePipBar } from "./mecha_shapes.js";
 import {
   renderOpticalLensShell,
   renderLensActionButton,
-  wrapLazyHoverLens,
+  wrapLazyPopoverLens,
   renderObsidianLightKey,
 } from "./lens_primitives.js";
 import {
@@ -30,9 +28,7 @@ import {
   buildWingPhaseLogicTrace,
   computeTtftHealthCells,
   motionPolicy,
-  standbyBreathSpec,
   standbySpinMs,
-  standbySweepSpec,
 } from "./deck_model.js";
 
 const GYRO_PATH_CACHE_MAX = 64;
@@ -148,14 +144,14 @@ function buildMonumentalGyroGeometry({
   const cx = canvasW * 0.5;
   const cy = safeH * 0.5;
 
-  const maxVertOuter = Math.min(cy - 6, safeH - cy - 6);
-  const maxHorizOuter = Math.max(60, safeW * 0.5 - tapeClearPx);
+  const maxVertOuter = Math.min(cy - 14, safeH - cy - 14);
+  const maxHorizOuter = Math.max(66, safeW * 0.5 - tapeClearPx);
   const maxAllowedR = Math.min(maxVertOuter, maxHorizOuter);
-  // Ring ratios relative to bezel R: compassR = 1.075 * R, clawOuterR = 1.125 * R
-  const outerR = Math.max(48, Math.min(84, Math.floor((maxAllowedR / 1.125) * 2) / 2));
+  // Ring ratios relative to bezel R: compassR = 1.075 * R, clawOuterR = 1.125 * R, celestial orbitR ~ 1.24 * R
+  const outerR = Math.max(52, Math.min(100, Math.floor((maxAllowedR / 1.24) * 2) / 2));
   const compassR = outerR * 1.075;
   const clawOuterR = outerR * 1.125;
-  const sizeTier = outerR < 65 ? "sm" : outerR >= 78 ? "lg" : "md";
+  const sizeTier = outerR < 68 ? "sm" : outerR >= 84 ? "lg" : "md";
 
   const startDeg = 132;
   const totalSweepDeg = 276; // 132° -> 408° (48°), symmetric 84° bottom aperture throat
@@ -499,6 +495,11 @@ function buildMonumentalGyroStaticPaths({ compactAtPct = null, visorWidth = 260,
     );
     const bezelArcPath = buildBatchedStrokePath(geo.bezelArcs, 1.05, false);
     const innerLensPath = buildStrokePath(geo.innerLensArc, 0.85, false);
+    const equatorRingPath = buildDashedPolyline(
+      sampleArcPoints(geo.cx, geo.cy, geo.outerR * 0.60, 0, 360, geo.canvasW, geo.chamberH, 48),
+      0.8,
+      [3, 4],
+    );
     const splitGatePath = buildStrokePath(geo.splitGatePts, 1.45, false);
     const tickPaths = geo.ticks.map((tk) => ({
       pct: tk.pct,
@@ -543,6 +544,7 @@ function buildMonumentalGyroStaticPaths({ compactAtPct = null, visorWidth = 260,
       fuelSocketStrokePath,
       bezelArcPath,
       innerLensPath,
+      equatorRingPath,
       splitGatePath,
       tickPaths,
       minorTickPath,
@@ -670,201 +672,6 @@ function renderLensMetricRow(label, value, valueCol = "#e6e3dc", labelCol = "#76
         .text_color(valueCol)
         .truncate()
         .child(String(value ?? "")),
-    );
-}
-
-/**
- * Flanked Fighter-Jet Vertical Calibrated HUD Tape (ZERO English labels).
- */
-function renderFighterHudTape({
-  side = "left",
-  width = 28,
-  railH = 160,
-  fillPct = 0,
-  peakPct = null,
-  topLabel = "",
-  readout = "—",
-  barColor,
-  caretColor,
-  peakColor = "#e5a64a",
-  readoutColor,
-  showFillBar = false,
-  canPaint = true,
-  dim = false,
-  vernierSpec = null,
-  vernierCol = "#94a3b8",
-}) {
-  const isLeft = side === "left";
-  const safeRailH = Math.max(80, Math.round(Number(railH) || 160));
-  const clamped = Math.max(0, Math.min(100, Number(fillPct) || 0));
-  const clampedPeak =
-    typeof peakPct === "number" && Number.isFinite(peakPct) && peakPct > 0
-      ? Math.max(0, Math.min(100, peakPct))
-      : null;
-  const tickStops = [0, 8, 17, 25, 33, 42, 50, 58, 67, 75, 83, 92, 100];
-
-  const caretTri = canPaint
-    ? buildPolygonFill(
-        isLeft
-          ? [
-              ["0%", "0%"],
-              ["100%", "50%"],
-              ["0%", "100%"],
-            ]
-          : [
-              ["100%", "0%"],
-              ["0%", "50%"],
-              ["100%", "100%"],
-            ],
-      )
-    : null;
-
-  const caretBottomPx = Math.max(
-    0,
-    Math.min(safeRailH - 6, Math.round((clamped / 100) * safeRailH) - 3),
-  );
-  const peakBottomPx =
-    clampedPeak !== null
-      ? Math.max(0, Math.min(safeRailH - 2, Math.round((clampedPeak / 100) * safeRailH) - 1))
-      : 0;
-
-  return v_flex()
-    .w(width)
-    .h_full()
-    .items_center()
-    .justify_between()
-    .pt(8)
-    .pb(14)
-    .gap(4)
-    .opacity(dim ? 0.54 : 0.96)
-    // Subtle micro top channel label (TX / HIT)
-    .when(Boolean(topLabel), (el) =>
-      el.child(
-        div()
-          .w_full()
-          .flex()
-          .justify_center()
-          .font_family(monoFont())
-          .text_size(7)
-          .font_bold()
-          .line_height(1)
-          .text_color("#707a8a")
-          .child(String(topLabel)),
-      ),
-    )
-    // Vertical calibrated rail zone (exact px height for dead-center caret alignment)
-    .child(
-      div()
-        .relative()
-        .h(safeRailH)
-        .w(16)
-        // Track rail
-        .child(
-          div()
-            .absolute()
-            .top(0)
-            .bottom(0)
-            .when(isLeft, (el) => el.left(2))
-            .when(!isLeft, (el) => el.right(2))
-            .w(showFillBar ? 3.5 : 1.5)
-            .bg("#ffffff12")
-            .overflow_hidden()
-            .when(clamped > 0, (el) =>
-              el.child(
-                div()
-                  .absolute()
-                  .left(0)
-                  .right(0)
-                  .bottom(0)
-                  .h(`${clamped.toFixed(1)}%`)
-                  .bg(barColor),
-              ),
-            ),
-        )
-        // Standby optical micro-vernier gliding silently along the calibrated rail
-        .when(Boolean(vernierSpec) && clamped <= 0, (el) =>
-          el.child(
-            div()
-              .absolute()
-              .top(vernierSpec.from)
-              .when(isLeft, (v) => v.left(1.5))
-              .when(!isLeft, (v) => v.right(1.5))
-              .w(2.5)
-              .h(8)
-              .bg(withAlpha(vernierCol, "88"))
-              .loop("top", vernierSpec),
-          ),
-        )
-        // Calibrated ticks
-        .children(
-          tickStops.map((stop) => {
-            const isMajor = stop === 0 || stop === 50 || stop === 100;
-            const isMid = stop === 25 || stop === 75;
-            const tickW = isMajor ? 7.5 : isMid ? 5.5 : 3;
-            const tickBottomPx = Math.max(
-              0,
-              Math.min(safeRailH - 1, Math.round((stop / 100) * safeRailH)),
-            );
-            return div()
-              .absolute()
-              .bottom(tickBottomPx)
-              .when(isLeft, (el) => el.left(showFillBar ? 6.5 : 4.5))
-              .when(!isLeft, (el) => el.right(showFillBar ? 6.5 : 4.5))
-              .w(tickW)
-              .h(1)
-              .bg(isMajor ? "#ffffff40" : isMid ? "#ffffff24" : "#ffffff12");
-          }),
-        )
-        // Optional subtle peak datum pin (left thrust tape)
-        .when(clampedPeak !== null && !showFillBar, (el) =>
-          el.child(
-            div()
-              .absolute()
-              .bottom(peakBottomPx)
-              .when(isLeft, (p) => p.left(0))
-              .when(!isLeft, (p) => p.right(0))
-              .w(9)
-              .h(1.5)
-              .bg(withAlpha(peakColor, "bb")),
-          ),
-        )
-        // Sliding glowing triangle caret
-        .when(clamped > 0, (el) =>
-          el.child(
-            div()
-              .absolute()
-              .bottom(caretBottomPx)
-              .when(isLeft, (c) => c.left(showFillBar ? 7 : 5))
-              .when(!isLeft, (c) => c.right(showFillBar ? 7 : 5))
-              .w(6)
-              .h(6)
-              .when(Boolean(caretTri), (c) =>
-                c.child(
-                  globalThis.window
-                    .paint_path(caretTri, caretColor)
-                    .absolute()
-                    .inset_0(),
-                ),
-              )
-              .when(!caretTri, (c) =>
-                c.child(div().absolute().top(2).left(0).w(6).h(2).bg(caretColor)),
-              ),
-          ),
-        ),
-    )
-    // Bare crisp numeric readout (ZERO words)
-    .child(
-      div()
-        .w_full()
-        .flex()
-        .justify_center()
-        .font_family(monoFont())
-        .text_size(width <= 24 ? 7.5 : 8)
-        .font_bold()
-        .line_height(1)
-        .text_color(readoutColor || caretColor)
-        .truncate()
-        .child(String(readout ?? "—")),
     );
 }
 
@@ -1404,6 +1211,151 @@ function renderPhaseLogicAnalyzerChannel({
     });
 }
 
+function renderDiamondGlyph({ size = 5, color = "#e08b58", filled = true } = {}) {
+  const canPaint = Boolean(globalThis.window?.paint_path);
+  const paths = canPaint
+    ? getCachedGyroEntry("mk9-diamond-glyph", () => ({
+        stroke: buildStrokePath(
+          [
+            ["50.0%", "8.0%"],
+            ["92.0%", "50.0%"],
+            ["50.0%", "92.0%"],
+            ["8.0%", "50.0%"],
+          ],
+          1.0,
+          true,
+        ),
+        fill: buildPolygonFill([
+          ["50.0%", "0.0%"],
+          ["100.0%", "50.0%"],
+          ["50.0%", "100.0%"],
+          ["0.0%", "50.0%"],
+        ]),
+      }))
+    : null;
+  return div()
+    .relative()
+    .size(size)
+    .flex_none()
+    .when(Boolean(canPaint && paths), (d) =>
+      d.child(
+        globalThis.window
+          .paint_path(filled ? paths.fill : paths.stroke, color)
+          .absolute()
+          .inset_0(),
+      ),
+    );
+}
+
+/**
+ * MK-IX // CELESTIAL ASTROLABE Multi-Ring Planetary Telemetry Orbits.
+ *  - Primary Planetary Orbit: `orbitR = compassR + 8.5`
+ *  - Outer Whisper Halo: `haloR = compassR + 14.5`
+ *  - Left Hemisphere TX Orbit (`130° .. 230°`, full 100° arc) + 11 radial stadia ticks
+ *  - Right Hemisphere HIT Orbit (`-50° .. +50°`, full 100° arc) + 11 radial stadia ticks
+ */
+function buildCelestialOrbitPaths(gyroGeo, txNormPct = 0, cachePct = 0) {
+  const { cx, cy, compassR, canvasW, chamberH } = gyroGeo;
+  const orbitR = compassR + 8.5;
+  const haloR = compassR + 14.5;
+
+  const leftGuidePts = sampleArcPoints(cx, cy, orbitR, 130, 230, canvasW, chamberH, 28);
+  const rightGuidePts = sampleArcPoints(cx, cy, orbitR, -50, 50, canvasW, chamberH, 28);
+  const leftHaloPts = sampleArcPoints(cx, cy, haloR, 140, 220, canvasW, chamberH, 22);
+  const rightHaloPts = sampleArcPoints(cx, cy, haloR, -40, 40, canvasW, chamberH, 22);
+
+  const ptPct = (r, deg) => {
+    const rad = (deg * Math.PI) / 180;
+    const x = cx + Math.cos(rad) * r;
+    const y = cy + Math.sin(rad) * r;
+    return [`${((x / canvasW) * 100).toFixed(2)}%`, `${((y / chamberH) * 100).toFixed(2)}%`];
+  };
+  const ptPx = (r, deg) => {
+    const rad = (deg * Math.PI) / 180;
+    return [cx + Math.cos(rad) * r, cy + Math.sin(rad) * r];
+  };
+
+  // 11 radial stadia ticks per hemisphere (every 10°), major 5.5px at 180° / 0°
+  const tickPolylines = [];
+  for (let i = 0; i <= 10; i++) {
+    const lDeg = 130 + i * 10;
+    const lMajor = lDeg === 180;
+    tickPolylines.push([
+      ptPct(orbitR + 1.5, lDeg),
+      ptPct(orbitR + (lMajor ? 5.5 : 4.2), lDeg),
+    ]);
+    const rDeg = -50 + i * 10;
+    const rMajor = rDeg === 0;
+    tickPolylines.push([
+      ptPct(orbitR + 1.5, rDeg),
+      ptPct(orbitR + (rMajor ? 5.5 : 4.2), rDeg),
+    ]);
+  }
+
+  const txClamped = Math.max(0, Math.min(100, Number(txNormPct) || 0));
+  const hitClamped = Math.max(0, Math.min(100, Number(cachePct) || 0));
+
+  const degTx = 230 - (100 * txClamped) / 100;
+  const degHit = 50 - (100 * hitClamped) / 100;
+
+  const [txSatX, txSatY] = ptPx(orbitR, degTx);
+  const [hitSatX, hitSatY] = ptPx(orbitR, degHit);
+
+  const leftSweepPath =
+    txClamped > 0
+      ? buildStrokePath(
+          sampleArcPoints(
+            cx,
+            cy,
+            orbitR,
+            degTx,
+            230,
+            canvasW,
+            chamberH,
+            Math.max(4, Math.round((txClamped / 100) * 28)),
+          ),
+          2.2,
+          false,
+        )
+      : null;
+
+  const rightSweepPath =
+    hitClamped > 0
+      ? buildStrokePath(
+          sampleArcPoints(
+            cx,
+            cy,
+            orbitR,
+            degHit,
+            50,
+            canvasW,
+            chamberH,
+            Math.max(4, Math.round((hitClamped / 100) * 28)),
+          ),
+          2.2,
+          false,
+        )
+      : null;
+
+  return {
+    orbitR,
+    haloR,
+    guidePath: buildBatchedStrokePath([leftGuidePts, rightGuidePts], 0.95, false),
+    haloPath: buildBatchedStrokePath([leftHaloPts, rightHaloPts], 0.75, false),
+    tickPath: buildBatchedStrokePath(tickPolylines, 0.85, false),
+    leftSweepPath,
+    leftSweepCol: txClamped > 75 ? "#e35d3c" : "#e08b58",
+    rightSweepPath,
+    rightSweepCol: "#84aca0",
+    txSatX,
+    txSatY,
+    hitSatX,
+    hitSatY,
+    txActive: txClamped > 0,
+    hitActive: hitClamped > 0,
+  };
+}
+
 /**
  * Tiny 5-bar Main vs Sub mini histogram for Tier 3 Burn cell.
  */
@@ -1626,12 +1578,11 @@ export function renderPhaseSpectrumOpticalLens({
 }
 
 /**
- * PI-DECK // MONOLITH MK-IV — Purified Optical Visor Viewport
+ * PI-DECK // MK-VIII // ZENITH CHRONO-SCOPE Visor & Click-Popover Lenses
  *
- * Flush pitch-black anti-glare viewport (`#040508`) isolating the 4-ring
- * isotropic gyro core + flanking `TX` / `HIT` calibrated HUD tapes, anchored
- * by a flush machined 4-cell digital counter strip (`COST` | `TTFT` | `TOOLS` | `TURN`).
- * Waveforms & phase spectrum live inside lazy HoverCard Optical Lenses.
+ * Pure negative-space obsidian astrolabe gyroscope flanked by delicate curved
+ * polar horizon vernier arcs and 4 diamond cardinal reticles, paired with a
+ * full-width dual-channel vector oscilloscope and clean Zen lower shelf.
  */
 export function renderMonolithicFcsVisor({
   tel = null,
@@ -1689,6 +1640,7 @@ export function renderMonolithicFcsVisor({
   visorWidth = 260,
   rightRackEl = null,
   rightRackWidth = 78,
+  driveBridgeEl = null,
   modelStripEl = null,
   actionKeysEl = null,
   hoveredSwitchId = null,
@@ -1709,9 +1661,9 @@ export function renderMonolithicFcsVisor({
   const effectiveGyroW = hasSplitRack
     ? Math.max(136, safeVisorW - rightRackWidth - 20)
     : safeVisorW;
-  const tier1H = isNarrow ? 162 : 168;
-  const tapeW = isNarrow ? 25 : 29;
-  const tapeClearPx = 8;
+  const tier1H = isNarrow ? 224 : 248;
+  const dialSize = Math.min(tier1H - 12, Math.max(176, effectiveGyroW - 28));
+  const tapeClearPx = isNarrow ? 12 : 14;
   const bucketW = Math.round(effectiveGyroW / 8) * 8;
 
   const resolvedTel =
@@ -1837,15 +1789,15 @@ export function renderMonolithicFcsVisor({
   const phaseChromaticCol = !isPhaseLocked
     ? "#cbd5e1"
     : isBlocked
-      ? alertCol
+      ? "#c95956"
       : isCompactActive
-        ? "#e2e8f0"
+        ? "#ebe5d8"
         : cockpitPhase === "thinking"
-          ? t.accent || "#e35d3c"
+          ? "#e35d3c"
           : cockpitPhase === "tool"
-            ? pal.cool || t.ansi6 || "#6cc4d4"
+            ? "#84aca0"
             : cockpitPhase === "streaming"
-              ? t.working || t.ansi3 || "#d99b52"
+              ? "#e08b58"
               : activeColor;
   const isCritTone =
     hasPct && (isCompactionDisabled ? clampedPct >= 80 : isOverGate || clampedPct >= gatePct);
@@ -1924,21 +1876,8 @@ export function renderMonolithicFcsVisor({
         tapeClearPx,
       })
     : null;
-  const opticalFieldPaths = canPaint
-    ? buildOpticalFieldStaticPaths({
-        visorWidth: bucketW,
-        tier1H,
-        tapeW,
-        outerR: gyroGeo.outerR,
-        compassR: gyroGeo.compassR,
-        cy: gyroGeo.cy,
-      })
-    : null;
 
-  let nominalBg = isCompactActive ? t.working : t.accent;
-  if (!isCompactActive && canPaint && Background?.linear_gradient) {
-    nominalBg = getCachedLinearGradient(135, t.accent, pal.cool, "oklab");
-  }
+  const nominalBg = isCompactActive ? t.working : t.accent || "#e35d3c";
 
   const needlePaths =
     canPaint && hasValue && gyroGeo.needle
@@ -2064,40 +2003,37 @@ export function renderMonolithicFcsVisor({
       ? formatCompactDuration(now - resolvedSessionStart)
       : null;
 
-  // Hero readout sizing (42px–44px monumental target on md/lg)
+  // Hero readout sizing (MK-IX enlarged center sanctuary)
   const heroIs3Digit = heroPctParts.intText.length >= 3;
   const heroFontSize = heroIs3Digit
-    ? isNarrow
-      ? 26
-      : gyroGeo.sizeTier === "lg"
-        ? 34
-        : 31
-    : isNarrow
-      ? 36
-      : gyroGeo.sizeTier === "lg"
-        ? 44
-        : 42;
-  const heroTopOffset = Math.round(gyroGeo.cy - heroFontSize * 0.56);
+    ? gyroGeo.sizeTier === "lg"
+      ? 32
+      : gyroGeo.sizeTier === "md"
+        ? 28
+        : 24
+    : gyroGeo.sizeTier === "lg"
+      ? 40
+      : gyroGeo.sizeTier === "md"
+        ? 35
+        : 30;
+  const heroDecFontSize = gyroGeo.sizeTier === "lg" ? 16 : 14;
+  const heroTopOffset = Math.round(gyroGeo.cy - heroFontSize * 0.62);
   const coreHitR = Math.round(gyroGeo.outerR);
 
-  // ── 3. Floating Optical Lenses (HoverCard contents, lazy-on-hover) ────────
+  // ── 3. Click-to-Open Optical Popover Lenses (lazy-on-click) ───────────────
   const wrapLazyLens = ({
     id,
     trigger,
     buildContent,
-    anchor = "top_left",
-    openDelay = 120,
-    closeDelay = 220,
+    anchor = "bottom_left",
   }) =>
-    wrapLazyHoverLens({
+    wrapLazyPopoverLens({
       owner: deck,
-      stateKey: "_activeHoverLensId",
+      stateKey: "_activePopoverId",
       id,
       trigger,
       buildContent,
       anchor,
-      openDelay,
-      closeDelay,
     });
 
   const buildCtxLens = () => {
@@ -2231,77 +2167,6 @@ export function renderMonolithicFcsVisor({
 
   const costShortDisplay =
     totalCostText && costInt !== "—" ? `${costInt}${costDec}` : "$0.00";
-  const buildBurnLens = () => {
-    const costDisplayText = totalCostText ? `${costInt}${costDec}` : "$0.00";
-    return renderOpticalLensShell({
-    width: 268,
-    accentCol: t.accent,
-    eyebrow: "COST // SESSION BURN",
-    title: costDisplayText,
-    badge: ledger24hText ? `24H ${ledger24hText}` : undefined,
-    t,
-    pal,
-    body: [
-      hasSubCostBar
-        ? v_flex()
-            .w_full()
-            .gap(3.5)
-            .child(
-              h_flex()
-                .w_full()
-                .h(5)
-                .gap(1)
-                .bg("#ffffff10")
-                .overflow_hidden()
-                .when(mainCostPct > 0, (b) =>
-                  b.child(
-                    div()
-                      .h_full()
-                      .w(`${Math.max(4, mainCostPct).toFixed(0)}%`)
-                      .bg(t.accent),
-                  ),
-                )
-                .when(subCostPct > 0, (b) =>
-                  b.child(
-                    div()
-                      .h_full()
-                      .w(`${Math.max(4, subCostPct).toFixed(0)}%`)
-                      .bg(pal.cool),
-                  ),
-                ),
-            )
-            .child(renderLensMetricRow("MAIN SHARE", `${Math.round(mainCostPct)}%`, t.accent))
-            .child(
-              renderLensMetricRow(
-                "SUB / WORKERS",
-                `${Math.round(subCostPct)}%${subCostText ? ` · ${subCostText}` : ""}`,
-                pal.cool,
-              ),
-            )
-        : renderLensMetricRow("TOTAL", costDisplayText, pal.ink),
-      ledger24hText ? renderLensMetricRow("24H LEDGER", ledger24hText, "#c4bfb5") : null,
-      costTooltip
-        ? div()
-            .w_full()
-            .text_size(8.5)
-            .line_height(1.25)
-            .text_color("#7d8592")
-            .child(String(costTooltip))
-        : null,
-    ],
-    footer: openLedgerFn
-      ? renderLensActionButton({
-          id: "deck-lens-btn-ledger",
-          label: "OPEN LEDGER ▸",
-          accentCol: t.accent,
-          primary: true,
-          onClick: () => openLedgerFn(),
-          t,
-          pal,
-        })
-      : null,
-    });
-  };
 
   const buildCacheLens = () => {
     const cacheDisplayText = cachePct !== null ? `${cacheParts.num}${cacheParts.unit}` : "--%";
@@ -2383,59 +2248,11 @@ export function renderMonolithicFcsVisor({
     });
   };
 
-  const buildToolLens = () => {
+  const buildDiagnosticsLens = () => {
     const errorRatePct =
       resolvedToolCalls > 0
         ? Math.round((resolvedToolErrors / resolvedToolCalls) * 100)
         : 0;
-    return renderOpticalLensShell({
-    width: 264,
-    accentCol: resolvedToolErrors > 0 ? alertCol : pal.cool,
-    eyebrow: "TOOLS // FIREPOWER",
-    title: `${resolvedToolCalls} CALLS`,
-    badge:
-      resolvedToolErrors > 0
-        ? `${resolvedToolErrors} ERR`
-        : activeToolsList.length > 0
-          ? `${activeToolsList.length} LIVE`
-          : "NOMINAL",
-    t,
-    pal,
-    body: [
-      v_flex()
-        .w_full()
-        .gap(3.5)
-        .child(renderLensMetricRow("TOTAL CALLS", String(resolvedToolCalls), pal.ink))
-        .child(
-          renderLensMetricRow(
-            "ERRORS",
-            resolvedToolErrors > 0 ? `${resolvedToolErrors} (${errorRatePct}%)` : "0 (0%)",
-            resolvedToolErrors > 0 ? alertCol : pal.cool,
-          ),
-        )
-        .child(
-          renderLensMetricRow(
-            "CONCURRENCY",
-            activeToolsList.length > 0 ? `${activeToolsList.length} ACTIVE` : "IDLE",
-            activeToolsList.length > 0 ? t.working : "#767e8c",
-          ),
-        )
-        .when(Boolean(activeTool?.name), (el) =>
-          el.child(
-            renderLensMetricRow(
-              "ACTIVE TOOL",
-              activeTool.target
-                ? `${activeTool.name} · ${activeTool.target}`
-                : String(activeTool.name),
-              t.working,
-            ),
-          ),
-        ),
-    ],
-    });
-  };
-
-  const buildTurnLens = () => {
     const freshnessStateLabel = freshness?.stale
       ? `STALE ${freshness.label || ""}`.trim()
       : freshness?.label
@@ -2443,830 +2260,715 @@ export function renderMonolithicFcsVisor({
         : isWorking
           ? "ACTIVE"
           : "READY";
+    const diagAccent = isBlocked
+      ? "#c95956"
+      : isPhaseLocked
+        ? phaseChromaticCol
+        : resolvedToolErrors > 0
+          ? alertCol
+          : pal.cool;
     return renderOpticalLensShell({
-    width: 256,
-    accentCol: freshness?.stale ? t.ansi3 : isWorking ? t.accent : pal.steel,
-    eyebrow: "CHRONO // FRESHNESS",
-    title: resolvedTurns !== null ? `TURN ${String(resolvedTurns).padStart(2, "0")}` : "TURN —",
-    badge: freshness?.stale ? "STALE" : isWorking ? "RUN" : "IDLE",
-    t,
-    pal,
-    body: [
-      v_flex()
-        .w_full()
-        .gap(3.5)
-        .child(renderLensMetricRow("TURN COUNT", turnLabel, pal.ink))
-        .child(
-          renderLensMetricRow(
-            "ELAPSED",
-            liveTurnElapsedText ?? "—",
-            isWorking && liveTurnElapsedText ? t.accent : "#767e8c",
+      width: 272,
+      accentCol: diagAccent,
+      eyebrow: "DIAGNOSTICS // SESSION",
+      title: resolvedTurns !== null ? `TURN ${String(resolvedTurns).padStart(2, "0")}` : "TURN —",
+      badge: freshness?.stale ? "STALE" : isWorking ? "RUN" : "IDLE",
+      t,
+      pal,
+      body: [
+        v_flex()
+          .w_full()
+          .gap(3.5)
+          .child(
+            renderLensMetricRow(
+              "TTFT",
+              ttftMs !== null
+                ? `${ttftParts.num}${ttftParts.unit ? ` ${ttftParts.unit}` : ""}`
+                : "—",
+              ttftCellColor,
+            ),
+          )
+          .child(
+            h_flex()
+              .w_full()
+              .items_center()
+              .justify_between()
+              .gap(8)
+              .child(
+                div()
+                  .font_family(monoFont())
+                  .text_size(8.5)
+                  .font_semibold()
+                  .text_color("#767e8c")
+                  .child("TTFT HEALTH"),
+              )
+              .child(
+                div()
+                  .w(44)
+                  .flex_none()
+                  .child(
+                    renderDiscretePipBar({
+                      filled: ttftCells.litCount,
+                      total: ttftCells.count,
+                      activeCol: ttftCellColor,
+                      emptyCol: "#ffffff12",
+                      height: 6,
+                      gap: 2,
+                    }),
+                  ),
+              ),
+          )
+          .child(div().w_full().h(1).bg("#ffffff10"))
+          .child(
+            renderLensMetricRow(
+              "ELAPSED",
+              liveTurnElapsedText ?? "—",
+              isWorking && liveTurnElapsedText ? phaseChromaticCol : "#767e8c",
+            ),
+          )
+          .when(Boolean(sessionAgeText), (el) =>
+            el.child(renderLensMetricRow("SESSION AGE", sessionAgeText, "#c4bfb5")),
+          )
+          .child(
+            renderLensMetricRow(
+              "FRESHNESS",
+              freshnessStateLabel,
+              freshness?.stale ? t.ansi3 : pal.cool,
+            ),
+          )
+          .child(div().w_full().h(1).bg("#ffffff10"))
+          .child(renderLensMetricRow("TOOL CALLS", String(resolvedToolCalls), pal.ink))
+          .child(
+            renderLensMetricRow(
+              "TOOL ERRORS",
+              resolvedToolErrors > 0 ? `${resolvedToolErrors} (${errorRatePct}%)` : "0 (0%)",
+              resolvedToolErrors > 0 ? alertCol : pal.cool,
+            ),
+          )
+          .child(
+            renderLensMetricRow(
+              "CONCURRENCY",
+              activeToolsList.length > 0 ? `${activeToolsList.length} ACTIVE` : "IDLE",
+              activeToolsList.length > 0 ? t.working : "#767e8c",
+            ),
+          )
+          .when(Boolean(activeTool?.name), (el) =>
+            el.child(
+              renderLensMetricRow(
+                "ACTIVE TOOL",
+                activeTool.target
+                  ? `${activeTool.name} · ${activeTool.target}`
+                  : String(activeTool.name),
+                t.working,
+              ),
+            ),
           ),
-        )
-        .when(Boolean(sessionAgeText), (el) =>
-          el.child(renderLensMetricRow("SESSION AGE", sessionAgeText, "#c4bfb5")),
-        )
-        .child(
-          renderLensMetricRow(
-            "FRESHNESS",
-            freshnessStateLabel,
-            freshness?.stale ? t.ansi3 : pal.cool,
-          ),
-        ),
-    ],
+      ],
     });
   };
 
-  // ── 4. Assemble Purified Optical Visor + Machined Counter Strip ───────────
+  // ── 4. Assemble MK-XII // TRIPLE SOLAR ECLIPSE Reactor ─────────────────
+  const txNormPct = Math.max(0, Math.min(100, Number(thrptBarPct) || 0));
+  const hitNormPct =
+    cachePct !== null && Number.isFinite(cachePct)
+      ? Math.max(0, Math.min(100, cachePct))
+      : 0;
+  const txActive = Boolean(speedActive || txNormPct > 0);
+  const scopeTxReadout =
+    leftTapeReadout === "IDLE" || leftTapeReadout === "—" || !leftTapeReadout
+      ? "0.0"
+      : leftTapeReadout;
+  const scopeHitReadout = rightTapeReadout === "—" ? "0%" : rightTapeReadout;
+
+  const coronaStep =
+    hasPct && clampedPct > 0
+      ? Math.max(1, Math.min(48, Math.round((clampedPct / 100) * 48)))
+      : 0;
+  const ctxRingCol =
+    clampedPct >= 85
+      ? "#c95956"
+      : isCompactActive || clampedPct >= gatePct
+        ? "#e08b58"
+        : t.accent || "#e35d3c";
+
+  const dialCx = dialSize * 0.5;
+  const dialCy = dialSize * 0.5;
+  const coronaR = dialSize * (166 / 400);
+  const gateDeg = 130 + (280 * Math.min(100, Math.max(5, gatePct))) / 100;
+  const gateRad = (gateDeg * Math.PI) / 180;
+  const gateX = dialCx + coronaR * Math.cos(gateRad);
+  const gateY = dialCy + coronaR * Math.sin(gateRad);
+
+  const tipDeg = 130 + (280 * coronaStep) / 48;
+  const tipRad = (tipDeg * Math.PI) / 180;
+  const tipX = dialCx + coronaR * Math.cos(tipRad);
+  const tipY = dialCy + coronaR * Math.sin(tipRad);
+
+  // Orbit 2 — Middle COMPACT Remaining Headroom Ring (R = 143)
+  const effectiveCmpCeiling = isCompactionDisabled ? 100 : Math.max(5, gatePct);
+  const compactRemainingRatio = isCompactActive
+    ? 0
+    : !hasPct
+      ? 1
+      : Math.max(0, Math.min(1, (effectiveCmpCeiling - clampedPct) / effectiveCmpCeiling));
+  const compactStep =
+    compactRemainingRatio > 0
+      ? Math.max(1, Math.min(48, Math.round(compactRemainingRatio * 48)))
+      : 0;
+  const compactRingCol = !hasPct
+    ? "#84aca078"
+    : compactRemainingRatio <= 0.22
+      ? "#e08b58"
+      : "#84aca0";
+  const compactPearlCol = !hasPct
+    ? "#a8c7be"
+    : compactRemainingRatio <= 0.22
+      ? "#f5cfa8"
+      : "#d4ebe4";
+  const compactR = dialSize * (143 / 400);
+  const cmpTipDeg = 130 + (280 * compactStep) / 48;
+  const cmpTipRad = (cmpTipDeg * Math.PI) / 180;
+  const cmpTipX = dialCx + compactR * Math.cos(cmpTipRad);
+  const cmpTipY = dialCy + compactR * Math.sin(cmpTipRad);
+  const cmpOriginRad = (130 * Math.PI) / 180;
+  const cmpOriginX = dialCx + compactR * Math.cos(cmpOriginRad);
+  const cmpOriginY = dialCy + compactR * Math.sin(cmpOriginRad);
+  const auraInset = Math.round(dialSize * 0.235);
+  const canPulse = Boolean(motion.pulse ?? (motion.ambient || motion.enabled));
+  const isDialHovered = Boolean(deck?._visorDialHovered);
+
+  const txCalloutTrigger = v_flex()
+    .id("deck-scope-tx-trigger")
+    .gap(2)
+    .cursor_pointer()
+    .hover((h) => h.opacity(0.85))
+    .child(
+      h_flex()
+        .items_center()
+        .gap(4.5)
+        .child(
+          div()
+            .id("deck-tx-live-beacon")
+            .size(5.5)
+            .rounded_full()
+            .bg(txActive ? (txNormPct > 75 ? "#e35d3c" : "#e08b58") : "#2c2c30")
+            .when(txActive && canPulse, (d) =>
+              d.loop("opacity", {
+                from: 0.35,
+                to: 1.0,
+                period: 900,
+                easing: "ease-in-out",
+              }),
+            ),
+        )
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(9)
+            .font_bold()
+            .line_height(1)
+            .text_color("#767572")
+            .child("TX"),
+        ),
+    )
+    .child(
+      h_flex()
+        .items_baseline()
+        .gap(0)
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(15.5)
+            .font_bold()
+            .line_height(1)
+            .text_color(txActive ? "#f5f2eb" : "#4a4947")
+            .child(scopeTxReadout),
+        )
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(10)
+            .line_height(1)
+            .text_color("#767572")
+            .child(" t/s"),
+        ),
+    );
+
+  const hitCalloutTrigger = v_flex()
+    .id("deck-scope-hit-trigger")
+    .items_end()
+    .gap(2)
+    .cursor_pointer()
+    .hover((h) => h.opacity(0.85))
+    .child(
+      div()
+        .font_family(monoFont())
+        .text_size(9)
+        .font_bold()
+        .line_height(1)
+        .text_color("#767572")
+        .child("CACHE"),
+    )
+    .child(
+      div()
+        .font_family(monoFont())
+        .text_size(15.5)
+        .font_bold()
+        .line_height(1)
+        .text_color(hitNormPct > 0 ? "#84aca0" : "#4a4947")
+        .child(scopeHitReadout),
+    );
+
+  const mkxiHeroFontSize = heroIs3Digit
+    ? isNarrow
+      ? 28
+      : 34
+    : isNarrow
+      ? 36
+      : 44;
+  const mkxiHeroDecFontSize = isNarrow ? 14 : 17;
+  const mkxiCoreHitR = Math.round(dialSize * 0.34);
 
   const gyroSightEl = div()
+    .id("deck-gyro-sight-chamber")
     .relative()
     .w_full()
     .h(tier1H)
     .overflow_hidden()
-          // Oversized wide-angle outer azimuth orbit SVG (naturally cropped top & bottom for optical sight depth)
-          .child(
-            (() => {
-              const outerOrbitSize = Math.round(gyroGeo.outerR * 2.86);
-              const outerOrbitSpin = standbySpinMs(motion, "outerOrbit", isWorking);
-              return div()
+    .on_hover((over, cx) => {
+      if (deck && Boolean(deck._visorDialHovered) !== Boolean(over)) {
+        deck._visorDialHovered = Boolean(over);
+        cx?.notify?.();
+      }
+    })
+    // Centered Triple Solar Eclipse Chamber
+    .child(
+      div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+          div()
+            .id("deck-solar-eclipse-dial")
+            .relative()
+            .size(dialSize)
+            .on_hover((over, cx) => {
+              if (deck && Boolean(deck._visorDialHovered) !== Boolean(over)) {
+                deck._visorDialHovered = Boolean(over);
+                cx?.notify?.();
+              }
+            })
+            // Orbit 1: Outer Total Context Corona Track (R = 166)
+            .child(
+              svg("mods/pi-deck/icons/eclipse/corona-track.svg")
                 .absolute()
                 .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .opacity(isWorking ? 0.3 : 0.2)
-                .child(
-                  svg("mods/pi-deck/icons/gyro-outer-orbit.svg")
-                    .size(outerOrbitSize)
-                    .text_color(isPhaseLocked ? phaseChromaticCol : "#94a3b8")
-                    .when(Boolean(outerOrbitSpin), (s) => s.spin(outerOrbitSpin)),
-                );
-            })(),
-          )
-          // Hairline Aerospace HUD Optical Field (0.75px L-brackets, '+' crosshairs, horizontal sightlines)
-          .when(Boolean(canPaint && opticalFieldPaths), (el) => {
-            const fieldCol = tacticalAccentCol
-              ? withAlpha(tacticalAccentCol, isOverdriveAlert ? "66" : "58")
-              : isAlertWave
-                ? withAlpha(alertCol, "48")
-                : isPhaseLocked
-                  ? withAlpha(phaseChromaticCol, "38")
-                  : "#ffffff20";
-            const crossBreath = isAwake ? standbyBreathSpec(motion, "crosshairTick") : null;
-            return el.child(
+                .size(dialSize)
+                .text_color("#161619"),
+            )
+            // Orbit 1: Compaction Gate Hairline Bead
+            .child(
+              div()
+                .id("deck-corona-gate-bead")
+                .absolute()
+                .left(Math.round(gateX - 2.5))
+                .top(Math.round(gateY - 2.5))
+                .size(5)
+                .rounded_full()
+                .bg("#333338"),
+            )
+            // Orbit 1: Outer Continuous Corona Active Arc
+            .when(coronaStep > 0, (el) =>
+              el.child(
+                svg(
+                  `mods/pi-deck/icons/eclipse/corona-${String(coronaStep).padStart(2, "0")}.svg`,
+                )
+                  .absolute()
+                  .inset_0()
+                  .size(dialSize)
+                  .text_color(ctxRingCol),
+              ),
+            )
+            // Orbit 1: Leading Corona Tip Pearl
+            .when(coronaStep > 0, (el) =>
+              el.child(
+                div()
+                  .id("deck-corona-tip-pearl")
+                  .absolute()
+                  .left(Math.round(tipX - 3.5))
+                  .top(Math.round(tipY - 3.5))
+                  .size(7)
+                  .rounded_full()
+                  .bg("#f6f3ec")
+                  .when(Boolean(motion.spring), (p) =>
+                    p
+                      .spring("left", { response: 220, damping: 0.84 })
+                      .spring("top", { response: 220, damping: 0.84 }),
+                  )
+                  .when(!isPhaseLocked && canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.22,
+                      to: 1.0,
+                      period: 2800,
+                      easing: "ease-in-out",
+                    }),
+                  )
+                  .when(isPhaseLocked && canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.45,
+                      to: 1.0,
+                      period: 1100,
+                      easing: "ease-in-out",
+                    }),
+                  ),
+              ),
+            )
+            // Orbit 2: Middle COMPACT Remaining Headroom Track (R = 143)
+            .child(
+              svg("mods/pi-deck/icons/eclipse/compact-track.svg")
+                .absolute()
+                .inset_0()
+                .size(dialSize)
+                .text_color("#131316"),
+            )
+            // Orbit 2: Middle COMPACT Remaining Active Arc
+            .when(compactStep > 0, (el) =>
+              el.child(
+                svg(
+                  `mods/pi-deck/icons/eclipse/compact-${String(compactStep).padStart(2, "0")}.svg`,
+                )
+                  .absolute()
+                  .inset_0()
+                  .size(dialSize)
+                  .text_color(compactRingCol),
+              ),
+            )
+            // Orbit 2: Leading Compact Remaining Tip Pearl
+            .when(compactStep > 0, (el) =>
+              el.child(
+                div()
+                  .id("deck-compact-tip-pearl")
+                  .absolute()
+                  .left(Math.round(cmpTipX - 2.75))
+                  .top(Math.round(cmpTipY - 2.75))
+                  .size(5.5)
+                  .rounded_full()
+                  .bg(compactPearlCol)
+                  .when(Boolean(motion.spring), (p) =>
+                    p
+                      .spring("left", { response: 220, damping: 0.84 })
+                      .spring("top", { response: 220, damping: 0.84 }),
+                  )
+                  .when(!isPhaseLocked && canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.20,
+                      to: 1.0,
+                      period: 2800,
+                      easing: "ease-in-out",
+                    }),
+                  ),
+              ),
+            )
+            // Orbit 2: Depleted / Overdrive Warning Origin Pearl at 130°
+            .when(compactStep === 0 && hasPct, (el) =>
+              el.child(
+                div()
+                  .id("deck-compact-tip-pearl")
+                  .absolute()
+                  .left(Math.round(cmpOriginX - 2.75))
+                  .top(Math.round(cmpOriginY - 2.75))
+                  .size(5.5)
+                  .rounded_full()
+                  .bg("#d95450")
+                  .when(canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.35,
+                      to: 1.0,
+                      period: 1200,
+                      easing: "ease-in-out",
+                    }),
+                  ),
+              ),
+            )
+            // Orbit 3: Inner Celestial Motion Orbit (R = 118, stable .id prevents stopwatch reset)
+            .when(Boolean(isPhaseLocked && motion.spin), (el) =>
+              el.child(
+                div()
+                  .id("deck-eclipse-comet-wrap")
+                  .absolute()
+                  .inset_0()
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .child(
+                    svg("mods/pi-deck/icons/eclipse/comet-orbit.svg")
+                      .id("deck-eclipse-comet-svg")
+                      .size(dialSize)
+                      .text_color(phaseChromaticCol)
+                      .spin(1800),
+                  ),
+              ),
+            )
+            .when(!isPhaseLocked || !motion.spin, (el) =>
+              el.child(
+                div()
+                  .id("deck-eclipse-standby-wrap")
+                  .absolute()
+                  .inset_0()
+                  .flex()
+                  .items_center()
+                  .justify_center()
+                  .child(
+                    svg("mods/pi-deck/icons/eclipse/standby-moonlet.svg")
+                      .id("deck-eclipse-standby-svg")
+                      .size(dialSize)
+                      .text_color("#96cfc0")
+                      .when(Boolean(motion.spin), (s) => s.spin(6800)),
+                  ),
+              ),
+            )
+            // Subtle Breathing Inner Aura Rim
+            .child(
+              div()
+                .id("deck-eclipse-aura-rim")
+                .absolute()
+                .left(auraInset)
+                .top(auraInset)
+                .right(auraInset)
+                .bottom(auraInset)
+                .rounded_full()
+                .border_1()
+                .border_color(
+                  isPhaseLocked
+                    ? withAlpha(phaseChromaticCol, isDialHovered ? "99" : "58")
+                    : isDialHovered
+                      ? "#9ad4c5cc"
+                      : "#84aca088",
+                )
+                .when(!isPhaseLocked && canPulse, (r) =>
+                  r.loop("opacity", {
+                    from: 0.14,
+                    to: 0.96,
+                    period: 2800,
+                    easing: "ease-in-out",
+                  }),
+                )
+                .when(isPhaseLocked && canPulse, (r) =>
+                  r.loop("opacity", {
+                    from: 0.35,
+                    to: 1.0,
+                    period: 1400,
+                    easing: "ease-in-out",
+                  }),
+                ),
+            )
+            // Center Pure #040406 Solar Sanctuary
+            .child(
               div()
                 .absolute()
                 .inset_0()
-                .children(
-                  opticalFieldPaths.viewfinderPaths.map((p) =>
-                    globalThis.window.paint_path(p, fieldCol).absolute().inset_0(),
-                  ),
-                )
-                .children(
-                  opticalFieldPaths.sightlinePaths.map((p) =>
-                    globalThis.window
-                      .paint_path(p, isAwake ? "#ffffff1a" : "#ffffff14")
-                      .absolute()
-                      .inset_0(),
-                  ),
-                )
-                .when(Boolean(opticalFieldPaths.topWitnessPath), (sub) =>
-                  sub.child(
-                    globalThis.window
-                      .paint_path(opticalFieldPaths.topWitnessPath, fieldCol)
-                      .absolute()
-                      .inset_0(),
-                  ),
-                )
-                .when(Boolean(opticalFieldPaths.bottomBaselinePath), (sub) =>
-                  sub.child(
-                    globalThis.window
-                      .paint_path(opticalFieldPaths.bottomBaselinePath, isAwake ? "#ffffff1c" : "#ffffff16")
-                      .absolute()
-                      .inset_0(),
-                  ),
-                )
-                .child(
-                  div()
-                    .absolute()
-                    .inset_0()
-                    .opacity(isWorking ? 0.45 : 0.28)
-                    .when(Boolean(crossBreath), (c) =>
-                      c.loop("opacity", crossBreath),
-                    )
-                    .children(
-                      opticalFieldPaths.crosshairPaths.map((p) =>
-                        globalThis.window
-                          .paint_path(p, isPhaseLocked ? phaseChromaticCol : "#cbd5e1")
-                          .absolute()
-                          .inset_0(),
-                      ),
-                    ),
-                ),
-            );
-          })
-          // Subtle 1px optical vernier scanline slowly sweeping the visor chamber (awake / alert only)
-          .when(isAwake && Boolean(standbySweepSpec(motion, "scanline", 10, tier1H - 28)), (el) => {
-            const scanSpec = standbySweepSpec(motion, "scanline", 10, tier1H - 28);
-            const scanEdge = "#00000000";
-            const scanPeak = isPhaseLocked
-              ? withAlpha(phaseChromaticCol, "2c")
-              : "#cbd5e11c";
-            return el.child(
-              h_flex()
-                .id("deck-visor-scanline")
-                .absolute()
-                .left(tapeW + 8)
-                .right(tapeW + 8)
-                .top(scanSpec.from)
-                .h(1)
-                .loop("top", scanSpec)
-                .child(
-                  div()
-                    .relative()
-                    .flex_1()
-                    .h_full()
-                    .child(
-                      canPaint && Background?.linear_gradient
-                        ? renderGradientOverlay(90, scanEdge, scanPeak)
-                        : div().size_full().bg(scanPeak),
-                    ),
-                )
-                .child(
-                  div()
-                    .relative()
-                    .flex_1()
-                    .h_full()
-                    .child(
-                      canPaint && Background?.linear_gradient
-                        ? renderGradientOverlay(90, scanPeak, scanEdge)
-                        : div().size_full().bg(scanPeak),
-                    ),
-                ),
-            );
-          })
-          // Subtle 6px corner registration ticks
-          .child(
-            div()
-              .absolute()
-              .top(0)
-              .left(0)
-              .size(6)
-              .border_t(1)
-              .border_l(1)
-              .border_color(cornerCol),
-          )
-          .child(
-            div()
-              .absolute()
-              .top(0)
-              .right(0)
-              .size(6)
-              .border_t(1)
-              .border_r(1)
-              .border_color(cornerCol),
-          )
-          // Inner orbital tracking reticle SVG (22s dual-speed gyro nested inside core aperture)
-          .child(
-            (() => {
-              const innerReticleSize = Math.round(gyroGeo.outerR * 1.44);
-              const innerSpin = isAwake ? standbySpinMs(motion, "innerReticle", isWorking) : null;
-              const reticleBreath = isWorking
-                ? motion.ambient
-                  ? { from: 0.14, to: 0.3, period: 2200, easing: "ease-in-out" }
-                  : standbyBreathSpec(motion, "reticleBreath")
-                : standbyBreathSpec(motion, "reticleBreath");
-              return div()
-                .absolute()
-                .inset_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .pb(Math.max(0, Math.round((tier1H * 0.5 - gyroGeo.cy) * 2)))
-                .opacity(isWorking ? 0.24 : 0.16)
-                .when(Boolean(reticleBreath), (el) => el.loop("opacity", reticleBreath))
                 .child(
-                  svg("mods/pi-deck/icons/gyro-inner-reticle.svg")
-                    .size(innerReticleSize)
-                    .text_color(isPhaseLocked ? phaseChromaticCol : "#cbd5e1")
-                    .when(Boolean(innerSpin), (s) => s.spin(innerSpin)),
-                );
-            })(),
-          )
-          // Centered Enlarged 4-Ring Isotropic Mecha Gyro Assembly
-          .child(
-            div()
-              .absolute()
-              .inset_0()
-              .flex()
-              .items_center()
-              .justify_center()
-              .child(
-                div()
-                  .relative()
-                  .w(gyroGeo.canvasW)
-                  .h(gyroGeo.chamberH)
-                  .when(Boolean(canPaint && staticPaths?.coreShieldPath), (el) =>
-                    el.child(
-                      globalThis.window
-                        .paint_path(staticPaths.coreShieldPath, "#040507c8")
-                        .absolute()
-                        .inset_0(),
-                    ),
-                  )
-                  .child(
-                    (() => {
-                      const idleGlowSpec = standbyBreathSpec(motion, "gyroGlow");
-                      const activeGlowSpec =
-                        (isWorking || isCompactState) && motion.ambient
-                          ? {
-                              from: isCompactState ? 0.2 : 0.18,
-                              to: isCompactState ? 0.48 : 0.4,
-                              period: isCompactState ? 1100 : 1900,
-                              easing: "ease-in-out",
-                            }
-                          : idleGlowSpec;
-                      return renderOpticalGlow(t, {
-                        tone: isBlocked || isOverdriveAlert
-                          ? "alert"
-                          : isCompactActive || cockpitPhase === "tool" || isCompactState
-                            ? "cool"
-                            : isCritTone
-                              ? "alert"
-                              : "accent",
-                        opacity: isPhaseLocked
-                          ? 0.36
-                          : activeGlowSpec
-                            ? activeGlowSpec.to
-                            : 0.14,
-                        size: Math.round(gyroGeo.outerR * 2.05),
-                        left: Math.round(gyroGeo.cx - gyroGeo.outerR * 1.025),
-                        top: Math.round(gyroGeo.cy - gyroGeo.outerR * 1.025),
-                        pulse: activeGlowSpec,
-                      });
-                    })(),
-                  )
-                  .when(Boolean(canPaint && staticPaths), (el) =>
-                    el
-                      // Ring 0: Delicate double-arc aviation compass bezel + 60-tooth ticks + fine cardinal notches (batched)
-                      .when(Boolean(staticPaths.compassOuterPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(
-                              staticPaths.compassOuterPath,
-                              isPhaseLocked
-                                ? withAlpha(phaseChromaticCol, "54")
-                                : isCritTone
-                                  ? withAlpha(alertCol, "44")
-                                  : "#ffffff1a",
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(staticPaths.compassSubPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(staticPaths.compassSubPath, isAwake ? "#ffffff10" : "#ffffff0c")
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(staticPaths.compassMinorTickPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(
-                              staticPaths.compassMinorTickPath,
-                              withAlpha("#ffffff", isWorking ? "26" : isCritTone ? "22" : "13"),
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(staticPaths.compassMajorTickPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(
-                              staticPaths.compassMajorTickPath,
-                              withAlpha("#cbd5e1", isWorking ? "7a" : isCritTone ? "68" : "3a"),
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(staticPaths.lockClawFillPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(
-                              staticPaths.lockClawFillPath,
-                              withAlpha(clawCol, isWorking ? "70" : "2c"),
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(staticPaths.lockClawStrokePath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(
-                              staticPaths.lockClawStrokePath,
-                              withAlpha(clawCol, isWorking ? "c8" : "50"),
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(staticPaths.lockClawNotchPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(
-                              staticPaths.lockClawNotchPath,
-                              withAlpha(clawCol, isWorking ? "dc" : "60"),
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      // Ring 1: Interrupted ballistic compass bezel + inner lens ring
-                      .when(Boolean(staticPaths.bezelArcPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(staticPaths.bezelArcPath, isAwake ? "#ffffff23" : "#ffffff1c")
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(staticPaths.innerLensPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(staticPaths.innerLensPath, isAwake ? "#ffffff10" : "#ffffff0c")
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      // Ring 2 sockets: 32 radial trapezoid armor power plates (batched into 2 paths)
-                      .when(Boolean(staticPaths.segmentSocketFillPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(staticPaths.segmentSocketFillPath, "#14151ce0")
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(staticPaths.segmentSocketStrokePath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(staticPaths.segmentSocketStrokePath, isAwake ? "#ffffff14" : "#ffffff10")
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      // Ring 2 lit armor segments (batched & cached by geoKey + colorSig)
-                      .children(
-                        (() => {
-                          const colorSig = `${isCompactActive ? 1 : 0}|${alertCol}|${t.working}|${typeof nominalBg === "string" ? nominalBg : `grad:${t.accent}:${pal.cool}`}`;
-                          const cached = getCachedGyroEntry(
-                            `gyroRing2|${geoKey}|${colorSig}`,
-                            () => {
-                              const fullByColor = new Map();
-                              const partials = [];
-                              for (const seg of gyroGeo.segments) {
-                                if (!seg || !seg.lit || seg.fillRatio < 0.14) continue;
-                                const segBg = isCompactActive
-                                  ? t.working
-                                  : seg.zone === "critical"
-                                    ? alertCol
-                                    : seg.zone === "elevated"
-                                      ? t.working
-                                      : nominalBg;
-                                if (seg.fillRatio >= 0.99) {
-                                  let arr = fullByColor.get(segBg);
-                                  if (!arr) {
-                                    arr = [];
-                                    fullByColor.set(segBg, arr);
-                                  }
-                                  arr.push(seg.poly);
-                                } else {
-                                  const p = buildPolygonFill(seg.poly);
-                                  if (p) {
-                                    partials.push({
-                                      path: p,
-                                      bg: segBg,
-                                      opacity: Math.max(0.4, seg.fillRatio),
-                                    });
-                                  }
-                                }
-                              }
-                              const full = [];
-                              for (const [color, polys] of fullByColor) {
-                                const batched = buildBatchedPolygonFill(polys);
-                                if (batched) full.push({ path: batched, bg: color });
-                              }
-                              return { full, partials };
-                            },
-                          );
-                          const els = cached.full.map((item) =>
-                            globalThis.window
-                              .paint_path(item.path, item.bg)
-                              .absolute()
-                              .inset_0(),
-                          );
-                          for (const item of cached.partials) {
-                            els.push(
-                              globalThis.window
-                                .paint_path(item.path, item.bg)
-                                .absolute()
-                                .inset_0()
-                                .opacity(item.opacity),
-                            );
-                          }
-                          return els;
-                        })(),
-                      )
-                      // Ring 3 sockets: 12 concentric curved TO CMP depleting fuel plates (batched into 2 paths)
-                      .when(Boolean(staticPaths.fuelSocketFillPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(staticPaths.fuelSocketFillPath, "#0d0f15e4")
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(staticPaths.fuelSocketStrokePath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(
-                              staticPaths.fuelSocketStrokePath,
-                              isOverGate ? withAlpha(alertCol, "2e") : "#ffffff11",
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      // Ring 3 lit & draining TO CMP fuel cells (batched & cached by geoKey + fuelColor)
-                      .children(
-                        (() => {
-                          const cached = getCachedGyroEntry(
-                            `gyroRing3|${geoKey}|${fuelColor}`,
-                            () => {
-                              const byColor = new Map();
-                              for (const fs of gyroGeo.fuelSegments) {
-                                if (!fs.full && !fs.partial) continue;
-                                const poly = fs.full ? fs.trackPoly : fs.fillPoly;
-                                if (!poly) continue;
-                                let arr = byColor.get(fuelColor);
-                                if (!arr) {
-                                  arr = [];
-                                  byColor.set(fuelColor, arr);
-                                }
-                                arr.push(poly);
-                              }
-                              const full = [];
-                              for (const [color, polys] of byColor) {
-                                const batched = buildBatchedPolygonFill(polys);
-                                if (batched) full.push({ path: batched, color });
-                              }
-                              return { full };
-                            },
-                          );
-                          return cached.full.map((item) =>
-                            globalThis.window
-                              .paint_path(item.path, item.color)
-                              .absolute()
-                              .inset_0()
-                              .when(!hasPct, (p) => p.opacity(0.45)),
-                          );
-                        })(),
-                      )
-                      .when(Boolean(staticPaths.splitGatePath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(staticPaths.splitGatePath, withAlpha(pal.steel, "88"))
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(staticPaths.minorTickPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(staticPaths.minorTickPath, withAlpha(t.muted, isAwake ? "38" : "2e"))
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .children(
-                        staticPaths.tickPaths
-                          .filter((tk) => Boolean(tk.path))
-                          .map((tk) =>
-                            globalThis.window
-                              .paint_path(tk.path, tickTint(tk.pct))
-                              .absolute()
-                              .inset_0(),
-                          ),
-                      )
-                      .when(Boolean(staticPaths.compactionGatePath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(staticPaths.compactionGatePath, withAlpha(t.working, "f4"))
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(needleGlowPath), (sub) => {
-                        const needleBreath =
-                          isPhaseLocked && motion.ambient
-                            ? { from: 0.45, to: 1.0, period: 1100, easing: "ease-in-out" }
-                            : standbyBreathSpec(motion, "needleGlow");
-                        return sub.child(
-                          globalThis.window
-                            .paint_path(
-                              needleGlowPath,
-                              withAlpha(
-                                isPhaseLocked ? phaseChromaticCol : activeColor,
-                                isPhaseLocked ? "88" : "78",
-                              ),
-                            )
-                            .absolute()
-                            .inset_0()
-                            .when(Boolean(needleBreath), (g) => g.loop("opacity", needleBreath)),
-                        );
-                      })
-                      .when(Boolean(needleCorePath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(
-                              needleCorePath,
-                              isPhaseLocked ? phaseChromaticCol : "#ffffff",
-                            )
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      // Sapphire curved glass optical specular & inner reflection arcs (cached)
-                      .when(Boolean(staticPaths.glassGlintTopPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(staticPaths.glassGlintTopPath, isAwake ? "#ffffff1a" : "#ffffff12")
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      )
-                      .when(Boolean(staticPaths.glassGlintBottomPath), (sub) =>
-                        sub.child(
-                          globalThis.window
-                            .paint_path(staticPaths.glassGlintBottomPath, isAwake ? "#ffffff0c" : "#ffffff08")
-                            .absolute()
-                            .inset_0(),
-                        ),
-                      ),
-                  )
-                  .when(Boolean(gyroGeo.compactionGate), (el) =>
-                    el.child(
-                      div()
-                        .absolute()
-                        .left(gyroGeo.compactionGate.pinXPx - 2)
-                        .top(gyroGeo.compactionGate.pinYPx - 2)
-                        .size(4)
-                        .bg(t.working),
-                    ),
-                  )
-                  .child(
-                    div()
-                      .absolute()
-                      .inset_0()
-                      .flex()
-                      .items_center()
-                      .justify_center()
-                      .child(renderRegistrationMark("#ffffff14", 8)),
-                  )
-                  // Monumental Center Readout (42px–44px) — alert badge ONLY on compacting / stale
-                  .child(
-                    v_flex()
-                      .absolute()
-                      .left(0)
-                      .right(0)
-                      .top(heroTopOffset)
-                      .items_center()
-                      .gap(3)
-                      .child(
-                        h_flex()
-                          .items_end()
-                          .gap(0)
-                          .child(
-                            renderCrispText({
-                              text: heroPctParts.intText,
-                              font: displayFont(),
-                              size: heroFontSize,
-                              weight: 800,
-                              lineHeight: 0.9,
-                              color: heroPctColor,
-                            }),
-                          )
-                          .when(Boolean(heroPctParts.decText), (el) =>
-                            el.child(
-                              div()
-                                .mb(2.5)
-                                .font_family(monoFont())
-                                .text_size(isNarrow ? 10.5 : 12.5)
-                                .line_height(1.0)
-                                .font_bold()
-                                .text_color(withAlpha(heroPctColor, "99"))
-                                .child(heroPctParts.decText),
-                            ),
-                          )
-                          .when(Boolean(heroPctParts.unitText), (el) =>
-                            el.child(
-                              div()
-                                .mb(3)
-                                .ml(0.5)
-                                .font_family(monoFont())
-                                .text_size(isNarrow ? 8.5 : 9)
-                                .line_height(1.0)
-                                .font_bold()
-                                .text_color(withAlpha("#94a3b8", "78"))
-                                .child(heroPctParts.unitText),
-                            ),
-                          ),
-                      )
-                      .when(isCompactActive, (el) =>
-                        el.child(
-                          div()
-                            .px(4)
-                            .py(0.5)
-                            .bg(withAlpha(t.working, "28"))
-                            .border_1()
-                            .border_color(withAlpha(t.working, "88"))
-                            .font_family(monoFont())
-                            .text_size(7)
-                            .font_bold()
-                            .text_color(t.working)
-                            .when(motion.ambient, (b) =>
-                              b.loop("opacity", {
-                                from: 0.4,
-                                to: 1.0,
-                                period: 760,
-                                easing: "ease-in-out",
-                              }),
-                            )
-                            .child("COMPACTING"),
-                        ),
-                      )
-                      .when(
-                        !isCompactActive && Boolean(freshness?.stale && freshness?.label),
-                        (el) =>
+                  v_flex()
+                    .items_center()
+                    .gap(5)
+                    .child(
+                      h_flex()
+                        .items_end()
+                        .gap(0)
+                        .child(
+                          renderCrispText({
+                            text: heroPctParts.intText,
+                            font: displayFont(),
+                            size: mkxiHeroFontSize,
+                            weight: 800,
+                            lineHeight: 0.9,
+                            color: "#f5f2eb",
+                          }),
+                        )
+                        .when(Boolean(heroPctParts.decText), (el) =>
                           el.child(
                             div()
-                              .px(3.5)
-                              .py(0.5)
-                              .bg("#040406")
-                              .border_1()
-                              .border_color(withAlpha("#e08b58", "88"))
+                              .mb(2)
                               .font_family(monoFont())
-                              .text_size(6.5)
+                              .text_size(mkxiHeroDecFontSize)
+                              .line_height(1.0)
                               .font_bold()
-                              .text_color(t.ansi3)
-                              .child(`STALE ${freshness.label}`),
+                              .text_color("#787774")
+                              .child(heroPctParts.decText),
                           ),
-                      ),
-                  )
-                  // Optical Probe Zone 1: Center Gyro Core → Context & Compaction Lens
-                  .child(
-                    div()
-                      .absolute()
-                      .left(Math.max(0, Math.round(gyroGeo.cx - coreHitR)))
-                      .top(Math.max(0, Math.round(gyroGeo.cy - coreHitR)))
-                      .w(coreHitR * 2)
-                      .h(coreHitR * 2)
-                      .child(
-                        wrapLazyLens({
-                          id: "deck-visor-lens-ctx",
-                          anchor: "top_left",
-                          trigger: div()
-                            .id("deck-visor-hit-ctx")
-                            .w_full()
-                            .h_full()
-                            .cursor_pointer()
-                            .hover((h) => h.bg("#ffffff06")),
-                          buildContent: buildCtxLens,
-                        }),
-                      ),
-                  ),
-              ),
-          )
-          // Bottom-Left Corner Optical Readout (Thrust tok/s)
-          .child(
-            div()
-              .absolute()
-              .bottom(4)
-              .left(4)
-              .child(
-                wrapLazyLens({
-                  id: "deck-visor-lens-tape-tx",
-                  anchor: "top_left",
-                  trigger: v_flex()
-                    .id("deck-tape-tx")
-                    .px(4)
-                    .py(2)
-                    .gap(1)
-                    .cursor_pointer()
-                    .hover((h) => h.bg("#ffffff08"))
-                    .child(
-                      div()
-                        .font_family(monoFont())
-                        .text_size(6.5)
-                        .font_bold()
-                        .line_height(1)
-                        .text_color("#585651")
-                        .child("TX"),
-                    )
-                    .child(
-                      div()
-                        .font_family(monoFont())
-                        .text_size(9.5)
-                        .font_bold()
-                        .line_height(1)
-                        .text_color(
-                          speedLive
-                            ? t.working || "#e08b58"
-                            : speedActive
-                              ? "#d8d5ce"
-                              : "#5e5c57",
                         )
-                        .child(leftTapeReadout),
-                    )
-                    .child(
-                      div()
-                        .relative()
-                        .w(18)
-                        .h(1.5)
-                        .bg("#191920")
-                        .overflow_hidden()
-                        .child(
-                          div()
-                            .h_full()
-                            .w(`${Math.max(0, Math.min(100, Number(thrptBarPct) || 0)).toFixed(1)}%`)
-                            .bg(t.working || "#e08b58"),
+                        .when(Boolean(heroPctParts.unitText), (el) =>
+                          el.child(
+                            div()
+                              .mb(2)
+                              .ml(1)
+                              .font_family(monoFont())
+                              .text_size(mkxiHeroDecFontSize)
+                              .line_height(1.0)
+                              .font_bold()
+                              .text_color("#787774")
+                              .child(heroPctParts.unitText),
+                          ),
                         ),
-                    ),
-                  buildContent: buildThrptLens,
-                }),
-              ),
-          )
-          // Bottom-Right Corner Optical Readout (Cache HIT %)
-          .child(
-            div()
-              .absolute()
-              .bottom(4)
-              .right(4)
-              .child(
-                wrapLazyLens({
-                  id: "deck-visor-lens-tape-cache",
-                  anchor: "top_left",
-                  trigger: v_flex()
-                    .id("deck-tape-cache")
-                    .items_end()
-                    .px(4)
-                    .py(2)
-                    .gap(1)
-                    .cursor_pointer()
-                    .hover((h) => h.bg("#ffffff08"))
+                    )
+                    // Token Ratio
                     .child(
                       div()
                         .font_family(monoFont())
-                        .text_size(6.5)
+                        .text_size(11)
                         .font_bold()
                         .line_height(1)
-                        .text_color("#585651")
-                        .child("HIT"),
+                        .text_color("#8c8a85")
+                        .child(`${tokensText} / ${winText}`),
                     )
+                    // Centered Corona Breath Bar
                     .child(
                       div()
-                        .font_family(monoFont())
-                        .text_size(9.5)
-                        .font_bold()
-                        .line_height(1)
-                        .text_color(cachePct !== null ? "#84aca0" : "#5e5c57")
-                        .child(rightTapeReadout),
-                    )
-                    .child(
-                      div()
-                        .relative()
-                        .w(18)
-                        .h(1.5)
-                        .bg("#191920")
-                        .overflow_hidden()
-                        .child(
-                          div()
-                            .h_full()
-                            .w(`${Math.max(0, Math.min(100, Number(effectiveCacheFill) || 0)).toFixed(1)}%`)
-                            .bg("#84aca0"),
+                        .id("deck-eclipse-breath-bar")
+                        .w(isPhaseLocked ? (isDialHovered ? 52 : 38) : (isDialHovered ? 46 : 26))
+                        .h(3)
+                        .rounded_full()
+                        .bg(isPhaseLocked ? phaseChromaticCol : "#84aca0")
+                        .when(Boolean(motion.spring), (b) =>
+                          b.spring("width", { response: 240, damping: 0.82 }),
+                        )
+                        .when(!isPhaseLocked && canPulse, (b) =>
+                          b.loop("opacity", {
+                            from: 0.14,
+                            to: 1.0,
+                            period: 2800,
+                            easing: "ease-in-out",
+                          }),
+                        )
+                        .when(isPhaseLocked && canPulse, (b) =>
+                          b.loop("opacity", {
+                            from: 0.32,
+                            to: 1.0,
+                            period: 1200,
+                            easing: "ease-in-out",
+                          }),
                         ),
                     ),
-                  buildContent: buildCacheLens,
-                }),
-              ),
-          );
+                ),
+            )
+            // Optical Probe Zone 1: Center Core → Context & Compaction Popover
+            .child(
+              div()
+                .absolute()
+                .left(Math.max(0, Math.round(dialCx - mkxiCoreHitR)))
+                .top(Math.max(0, Math.round(dialCy - mkxiCoreHitR)))
+                .w(mkxiCoreHitR * 2)
+                .h(mkxiCoreHitR * 2)
+                .child(
+                  wrapLazyLens({
+                    id: "deck-visor-popover-ctx",
+                    anchor: "top_left",
+                    trigger: div()
+                      .id("deck-visor-hit-ctx")
+                      .w_full()
+                      .h_full()
+                      .rounded_full()
+                      .cursor_pointer()
+                      .hover((h) => h.bg("#ffffff06"))
+                      .on_hover((over, cx) => {
+                        if (deck && Boolean(deck._visorDialHovered) !== Boolean(over)) {
+                          deck._visorDialHovered = Boolean(over);
+                          cx?.notify?.();
+                        }
+                      }),
+                    buildContent: buildCtxLens,
+                  }),
+                ),
+            ),
+        ),
+    )
+    // Clean Leica Viewfinder 4-Corner Pairings (Zero Clutter)
+    .child(
+      div()
+        .absolute()
+        .top(10)
+        .left(12)
+        .child(
+          wrapLazyLens({
+            id: "deck-visor-popover-tx",
+            anchor: "top_left",
+            trigger: txCalloutTrigger,
+            buildContent: buildThrptLens,
+          }),
+        ),
+    )
+    .child(
+      div()
+        .absolute()
+        .top(10)
+        .right(12)
+        .child(
+          wrapLazyLens({
+            id: "deck-visor-popover-cache",
+            anchor: "top_left",
+            trigger: hitCalloutTrigger,
+            buildContent: buildCacheLens,
+          }),
+        ),
+    )
+    .child(
+      h_flex()
+        .absolute()
+        .bottom(8)
+        .left(12)
+        .items_center()
+        .gap(4)
+        .child(div().size(5).rounded_full().bg(compactRingCol))
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(8.5)
+            .font_bold()
+            .line_height(1)
+            .text_color("#6e6d6a")
+            .child("TO COMPACT"),
+        )
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(11.5)
+            .font_bold()
+            .line_height(1)
+            .text_color(fuelColor)
+            .child(fuelValText || `${Math.round(compactRemainingRatio * 100)}%`),
+        ),
+    )
+    .child(
+      h_flex()
+        .absolute()
+        .bottom(8)
+        .right(12)
+        .items_baseline()
+        .gap(4)
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(8.5)
+            .font_bold()
+            .line_height(1)
+            .text_color("#5e5d5a")
+            .child("CMP AT"),
+        )
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(11.5)
+            .font_bold()
+            .line_height(1)
+            .text_color("#8a8884")
+            .child(`${Math.round(gatePct)}%`),
+        ),
+    );
 
   const upperSplitEl = hasSplitRack
     ? h_flex()
@@ -3295,222 +2997,203 @@ export function renderMonolithicFcsVisor({
     .overflow_hidden()
     // Subtle 1px top inner shadow for flush viewport recess
     .child(div().absolute().top(0).left(0).right(0).h(1).bg("#000000aa"))
-    // ═══ UPPER · Panoramic Split Gyro Sight + Vertical Fire-Control Rack ═══
+    // ═══ UPPER · MK-XI Solar Eclipse Zero-Cut-Line Reactor ═══════════════
     .child(upperSplitEl)
-    // ═══ MIDDLE · 45° Stepped Laser Seam + Model Strip ═══════════════════
-    .when(Boolean(modelStripEl), (el) =>
-      el
-        .child(
-          renderDoglegSeam({
-            height: 10,
-            splitPct: hasSplitRack ? 64 : 46,
-            upperBg: "#040406",
-            lowerBg: "#040406",
-            accentCol: isPhaseLocked ? phaseChromaticCol : t.accent || "#e35d3c",
-          }),
-        )
-        .child(div().w_full().bg("#040406").child(modelStripEl)),
+    // ═══ DRIVE BRIDGE · Seamless Full-Bleed Mode Bridge Slot ═════════════
+    .when(Boolean(driveBridgeEl), (el) =>
+      el.child(
+        div()
+          .id("deck-drive-mode-bridge")
+          .w_full()
+          .bg("#040406")
+          .child(driveBridgeEl),
+      ),
     )
-    // ═══ LOWER · Asymmetric Instrument & Action Shelf ════════════════════
+    // ═══ MIDDLE · Model Strip ════════════════════════════════════════════
+    .when(Boolean(modelStripEl), (el) =>
+      el.child(
+        div()
+          .w_full()
+          .border_t(1)
+          .border_color("#1d1d20")
+          .bg("#040406")
+          .child(modelStripEl),
+      ),
+    )
+    // ═══ LOWER · 3-Column Telemetry Triad (COST | TTFT | TOOLS) ══════════
     .child((() => {
-      // Part 1 · Left Hero Burn Black Light-Key
-      const burnKeyEl = div()
-            .flex_none()
-            .w(isNarrow ? 74 : 84)
+      const ttftValueText =
+        ttftMs !== null ? `${ttftParts.num}${ttftParts.unit || ""}` : "—";
+
+      const costColEl = v_flex()
+        .id("deck-burn-ledger")
+        .flex_1()
+        .min_w(0)
+        .pr(10)
+        .gap(3)
+        .cursor_pointer()
+        .hover((h) => h.opacity(0.85))
+        .on_click(() => {
+          if (openLedgerFn) openLedgerFn();
+        })
+        .child(
+          h_flex()
+            .gap(4)
+            .items_center()
             .child(
-              wrapLazyLens({
-                id: "deck-visor-lens-burn",
-                anchor: "top_left",
-                trigger: renderObsidianLightKey({
-                  id: "deck-burn-ledger",
-                  eyebrow: "BURN",
-                  label: costShortDisplay,
-                  lit: resolvedCostNum > 0,
-                  bladeCol: t.accent || "#e35d3c",
-                  bladeSide: "bottom",
-                  cutBR: 18,
-                  height: 32,
-                  px: 7,
-                  fullWidth: true,
-                  hovered: hoveredSwitchId === "deck-burn-ledger",
-                  onHover: onHoverSwitch
-                    ? (over, cx) => onHoverSwitch("deck-burn-ledger", over, cx)
-                    : undefined,
-                  onClick: () => {
-                    if (openLedgerFn) openLedgerFn();
-                  },
-                }),
-                buildContent: buildBurnLens,
-              }),
-            );
-      // Part 2 · Center Open Borderless Staggered Telemetry
-      const telemetryEl = v_flex()
-            .flex_1()
-            .min_w(0)
-            .gap(3)
-            // Top Hairline Row · TTFT + TURN
-            .child(
-              h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(4)
-                .child(
-                  wrapLazyLens({
-                    id: "deck-visor-lens-ttft",
-                    anchor: "top_left",
-                    trigger: h_flex()
-                      .id("deck-ttft-matrix-cell")
-                      .gap(3)
-                      .items_baseline()
-                      .cursor_pointer()
-                      .child(
-                        div()
-                          .font_family(monoFont())
-                          .text_size(6.5)
-                          .font_bold()
-                          .line_height(1)
-                          .text_color("#5c5a55")
-                          .child("TTFT"),
-                      )
-                      .child(
-                        div()
-                          .font_family(monoFont())
-                          .text_size(8.5)
-                          .font_bold()
-                          .line_height(1)
-                          .text_color(ttftMs !== null ? ttftCellColor : "#5c5a55")
-                          .child(ttftBareText),
-                      ),
-                    buildContent: buildCacheLens,
-                  }),
-                )
-                .child(
-                  wrapLazyLens({
-                    id: "deck-visor-lens-turn",
-                    anchor: "top_left",
-                    trigger: h_flex()
-                      .id("deck-turn-chrono-cell")
-                      .gap(2.5)
-                      .items_baseline()
-                      .cursor_pointer()
-                      .child(
-                        div()
-                          .font_family(monoFont())
-                          .text_size(8.5)
-                          .font_bold()
-                          .line_height(1)
-                          .text_color("#d8d5ce")
-                          .child(turnLabel),
-                      )
-                      .when(Boolean(isWorking && liveTurnElapsedText), (el) =>
-                        el.child(
-                          div()
-                            .font_family(monoFont())
-                            .text_size(7.5)
-                            .font_bold()
-                            .line_height(1)
-                            .text_color(t.accent)
-                            .child(liveTurnElapsedText),
-                        ),
-                      ),
-                    buildContent: buildTurnLens,
-                  }),
-                ),
+              div()
+                .size(5)
+                .rounded_full()
+                .bg(resolvedCostNum > 0 ? "#e08b58" : "#3a3936"),
             )
-            // Middle 1px Hairline Divider
-            .child(div().w_full().h(1).bg("#16161c"))
-            // Bottom Hairline Row · TOOLS
             .child(
-              wrapLazyLens({
-                id: "deck-visor-lens-tools",
-                anchor: "top_left",
-                trigger: h_flex()
-                  .id("deck-tool-firepower-cell")
-                  .w_full()
-                  .items_center()
-                  .justify_between()
-                  .gap(4)
-                  .cursor_pointer()
+              div()
+                .font_family(monoFont())
+                .text_size(9)
+                .font_bold()
+                .line_height(1)
+                .text_color("#767572")
+                .child("COST"),
+            ),
+        )
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(15.5)
+            .font_bold()
+            .line_height(1)
+            .text_color("#f5f2eb")
+            .child(costShortDisplay),
+        );
+
+      const ttftTurnColEl = div()
+        .flex_1()
+        .min_w(0)
+        .child(
+          wrapLazyLens({
+            id: "deck-visor-popover-counters",
+            anchor: "top_left",
+            trigger: v_flex()
+              .id("deck-counters-well")
+              .w_full()
+              .px(10)
+              .gap(3)
+              .cursor_pointer()
+              .hover((h) => h.opacity(0.85))
+              .child(
+                div()
+                  .id("deck-turn-chrono-cell")
+                  .font_family(monoFont())
+                  .text_size(9)
+                  .font_bold()
+                  .line_height(1)
+                  .text_color(isWorking ? phaseChromaticCol : "#767572")
+                  .child(`TTFT · ${turnLabel}`),
+              )
+              .child(
+                h_flex()
+                  .id("deck-ttft-matrix-cell")
+                  .items_baseline()
+                  .gap(0)
                   .child(
                     div()
                       .font_family(monoFont())
-                      .text_size(6.5)
+                      .text_size(15.5)
                       .font_bold()
                       .line_height(1)
-                      .text_color("#5c5a55")
-                      .child("TOOLS"),
+                      .text_color(ttftMs !== null ? "#f5f2eb" : "#585754")
+                      .child(ttftValueText),
                   )
-                  .child(
-                    h_flex()
-                      .gap(3)
-                      .items_center()
-                      .child(
-                        div()
-                          .font_family(monoFont())
-                          .text_size(8.5)
-                          .font_bold()
-                          .line_height(1)
-                          .text_color("#c8c5be")
-                          .child(`▸ ${resolvedToolCalls}`),
-                      )
-                      .when(resolvedToolErrors > 0, (el) =>
-                        el.child(
-                          div()
-                            .font_family(monoFont())
-                            .text_size(8)
-                            .font_bold()
-                            .line_height(1)
-                            .text_color("#c95956")
-                            .child(`!${resolvedToolErrors}`),
-                        ),
-                      ),
+                  .when(Boolean(liveTurnElapsedText), (el) =>
+                    el.child(
+                      div()
+                        .font_family(monoFont())
+                        .text_size(12)
+                        .font_bold()
+                        .line_height(1)
+                        .text_color("#c8c5be")
+                        .child(` · ${liveTurnElapsedText}`),
+                    ),
                   ),
-                buildContent: buildToolLens,
-              }),
-            );
-      const stackActionShelf = safeVisorW < 224 && Boolean(actionKeysEl);
-      if (stackActionShelf) {
+              ),
+            buildContent: buildDiagnosticsLens,
+          }),
+        );
+
+      const toolsColEl = v_flex()
+        .id("deck-tool-firepower-cell")
+        .flex_none()
+        .min_w(64)
+        .pl(10)
+        .items_end()
+        .gap(3)
+        .child(
+          div()
+            .font_family(monoFont())
+            .text_size(9)
+            .font_bold()
+            .line_height(1)
+            .text_color("#767572")
+            .child("TOOLS"),
+        )
+        .child(
+          h_flex()
+            .items_baseline()
+            .gap(0)
+            .child(
+              div()
+                .font_family(monoFont())
+                .text_size(15.5)
+                .font_bold()
+                .line_height(1)
+                .text_color("#f5f2eb")
+                .child(String(resolvedToolCalls)),
+            )
+            .when(resolvedToolErrors > 0, (el) =>
+              el.child(
+                div()
+                  .font_family(monoFont())
+                  .text_size(12.5)
+                  .font_bold()
+                  .line_height(1)
+                  .text_color("#c95956")
+                  .child(` !${resolvedToolErrors}`),
+              ),
+            ),
+        );
+
+      const triadRowEl = h_flex()
+        .w_full()
+        .h(54)
+        .px(12)
+        .py(6)
+        .items_center()
+        .border_t(1)
+        .border_b(1)
+        .border_color("#1d1d20")
+        .bg("#040406")
+        .child(costColEl)
+        .child(div().w(1).h(26).flex_none().bg("#1d1d20"))
+        .child(ttftTurnColEl)
+        .child(div().w(1).h(26).flex_none().bg("#1d1d20"))
+        .child(toolsColEl);
+
+      if (actionKeysEl) {
         return v_flex()
           .w_full()
-          .px(8)
-          .py(6)
-          .gap(6)
           .bg("#040406")
-          .border_t(1)
-          .border_color("#171920")
+          .child(triadRowEl)
           .child(
             h_flex()
               .w_full()
-              .gap(8)
-              .items_center()
-              .child(burnKeyEl)
-              .child(telemetryEl),
-          )
-          .child(
-            h_flex()
-              .w_full()
-              .pt(4)
-              .border_t(1)
-              .border_color("#141419")
+              .px(12)
+              .py(5)
+              .bg("#040406")
               .justify_end()
               .child(actionKeysEl),
           );
       }
-      return h_flex()
-        .w_full()
-        .px(8)
-        .py(6)
-        .gap(8)
-        .items_center()
-        .bg("#040406")
-        .border_t(1)
-        .border_color("#171920")
-        .child(burnKeyEl)
-        .child(telemetryEl)
-        // Part 3 · Right Action Slot
-        .when(Boolean(actionKeysEl), (el) =>
-          el.child(div().flex_none().child(actionKeysEl)),
-        );
+
+      return triadRowEl;
     })());
 }

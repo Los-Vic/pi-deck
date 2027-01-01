@@ -1,4 +1,4 @@
-import { div, Background, PathBuilder } from "gpui-kit";
+import { div, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, HoverCard, Popover } from "gpui-base";
 import {
   MONOLITH_SURFACE,
@@ -8,20 +8,6 @@ import {
   buildStrokePath,
   buildPolygonFill,
 } from "./chrome_primitives.js";
-
-let _lensUnitRectPath = null;
-function getLensUnitRectPath() {
-  if (_lensUnitRectPath) return _lensUnitRectPath;
-  if (!PathBuilder?.fill) return null;
-  _lensUnitRectPath = PathBuilder.fill()
-    .move_to("0%", "0%")
-    .line_to("100%", "0%")
-    .line_to("100%", "100%")
-    .line_to("0%", "100%")
-    .close()
-    .build();
-  return _lensUnitRectPath;
-}
 
 function appendSlotItems(el, child, children) {
   let out = el;
@@ -46,6 +32,195 @@ function normalizeItems(slot) {
     return slot.filter((item) => item !== undefined && item !== null && item !== false);
   }
   return [slot];
+}
+
+function canPulseMotion(mp) {
+  return Boolean(mp?.pulse ?? (mp?.ambient || mp?.enabled));
+}
+
+// ── MK-VIII // ZENITH CHRONO-SCOPE Faceted Polygonal Primitives ──────────────
+
+const DIAMOND_PTS = [
+  ["50%", "6%"],
+  ["94%", "50%"],
+  ["50%", "94%"],
+  ["6%", "50%"],
+];
+
+/**
+ * Computes true aspect-corrected percentage vertices [[xPct, yPct], ...] so
+ * 45° chamfers stay geometrically true 45° at any button aspect ratio.
+ */
+export function buildFacetedPolygonPoints({
+  widthPx = 76,
+  heightPx = 28,
+  bevelPx = 5.5,
+  shape = "octagon",
+  insetPx = 0,
+} = {}) {
+  const W = Math.max(20, Number(widthPx) || 76);
+  const H = Math.max(14, Number(heightPx) || 28);
+  const ins = Math.max(0, Number(insetPx) || 0);
+  const x0 = (ins / W) * 100;
+  const x1 = 100 - x0;
+  const y0 = (ins / H) * 100;
+  const y1 = 100 - y0;
+  const fmt = (x, y) => [`${x.toFixed(2)}%`, `${y.toFixed(2)}%`];
+
+  if (shape === "lozenge") {
+    const tipPx = Math.min((H - ins * 2) * 0.48, Math.max(5, bevelPx * 1.35));
+    const dx = Math.min(32, (tipPx / W) * 100);
+    const ym = 50;
+    return [
+      fmt(x0 + dx, y0),
+      fmt(x1 - dx, y0),
+      fmt(x1, ym),
+      fmt(x1 - dx, y1),
+      fmt(x0 + dx, y1),
+      fmt(x0, ym),
+    ];
+  }
+
+  const b = Math.max(2, bevelPx - ins * 0.42);
+  const dx = Math.min(28, (b / W) * 100);
+  const dy = Math.min(40, (b / H) * 100);
+  return [
+    fmt(x0 + dx, y0),
+    fmt(x1 - dx, y0),
+    fmt(x1, y0 + dy),
+    fmt(x1, y1 - dy),
+    fmt(x1 - dx, y1),
+    fmt(x0 + dx, y1),
+    fmt(x0, y1 - dy),
+    fmt(x0, y0 + dy),
+  ];
+}
+
+const _jewelPathCache = new Map();
+const _diamondPathCache = new Map();
+
+/**
+ * Renders a crisp 45° diamond reticle glyph (hollow or solid) using PathBuilder.
+ */
+export function renderDiamondGlyph({
+  size = 6,
+  color = "#84aca0",
+  filled = false,
+  strokeWidth = 1.0,
+} = {}) {
+  const canPaint = Boolean(globalThis.window?.paint_path);
+  if (!canPaint) {
+    return div()
+      .relative()
+      .size(size)
+      .flex_none()
+      .flex()
+      .items_center()
+      .justify_center()
+      .child(div().size(2).bg(color));
+  }
+  const cacheKey = `${Boolean(filled)}|${strokeWidth}`;
+  let path = _diamondPathCache.get(cacheKey);
+  if (path === undefined) {
+    path = filled
+      ? buildPolygonFill(DIAMOND_PTS)
+      : buildStrokePath(DIAMOND_PTS, strokeWidth, true);
+    if (_diamondPathCache.size >= 256) {
+      _diamondPathCache.delete(_diamondPathCache.keys().next().value);
+    }
+    _diamondPathCache.set(cacheKey, path);
+  }
+  return div()
+    .relative()
+    .size(size)
+    .flex_none()
+    .when(Boolean(path), (el) =>
+      el.child(globalThis.window.paint_path(path, color).absolute().inset_0()),
+    );
+}
+
+/**
+ * Paints an aspect-corrected faceted polygon (octagon or hexagonal lozenge)
+ * with optional concentric solid inner jewel core separated by negative space.
+ */
+export function paintFacetedJewelCanvas({
+  widthPx = 76,
+  heightPx = 28,
+  bevelPx = 5.5,
+  shape = "octagon",
+  outerFill = "#06070b",
+  outerStroke = "#1e222e",
+  outerStrokeW = 1.0,
+  innerCoreFill = null,
+  innerStroke = null,
+  innerStrokeW = 0.85,
+  innerInsetPx = 3,
+} = {}) {
+  const canPaint = Boolean(globalThis.window?.paint_path);
+  if (!canPaint) {
+    return div()
+      .absolute()
+      .inset_0()
+      .bg(innerCoreFill || outerFill);
+  }
+
+  const hasInner = Boolean(innerCoreFill);
+  const hasInnerStroke = Boolean(innerStroke && innerStrokeW > 0);
+  const cacheKey = `${Math.round(widthPx)}|${Math.round(heightPx)}|${bevelPx}|${shape}|${outerStrokeW}|${innerInsetPx}|${hasInner}|${hasInnerStroke}|${innerStrokeW}`;
+  let cached = _jewelPathCache.get(cacheKey);
+  if (!cached) {
+    const outerInsetPx = Math.max(0.65, (Number(outerStrokeW) || 1) * 0.55);
+    const outerVerts = buildFacetedPolygonPoints({
+      widthPx,
+      heightPx,
+      bevelPx,
+      shape,
+      insetPx: outerInsetPx,
+    });
+    const outerFillPath = buildPolygonFill(outerVerts);
+    const outerStrokePath =
+      outerStrokeW > 0
+        ? buildStrokePath(outerVerts, outerStrokeW, true)
+        : null;
+
+    let innerFillPath = null;
+    let innerStrokePath = null;
+    if (hasInner || hasInnerStroke) {
+      const innerVerts = buildFacetedPolygonPoints({
+        widthPx,
+        heightPx,
+        bevelPx,
+        shape,
+        insetPx: innerInsetPx,
+      });
+      if (hasInner) innerFillPath = buildPolygonFill(innerVerts);
+      if (hasInnerStroke) innerStrokePath = buildStrokePath(innerVerts, innerStrokeW, true);
+    }
+
+    cached = { outerFillPath, outerStrokePath, innerFillPath, innerStrokePath };
+    if (_jewelPathCache.size > 256) {
+      _jewelPathCache.delete(_jewelPathCache.keys().next().value);
+    }
+    _jewelPathCache.set(cacheKey, cached);
+  }
+
+  const { outerFillPath, outerStrokePath, innerFillPath, innerStrokePath } = cached;
+
+  return div()
+    .absolute()
+    .inset_0()
+    .when(Boolean(outerFill && outerFillPath), (el) =>
+      el.child(globalThis.window.paint_path(outerFillPath, outerFill).absolute().inset_0()),
+    )
+    .when(Boolean(outerStroke && outerStrokeW > 0 && outerStrokePath), (el) =>
+      el.child(globalThis.window.paint_path(outerStrokePath, outerStroke).absolute().inset_0()),
+    )
+    .when(Boolean(innerCoreFill && innerFillPath), (el) =>
+      el.child(globalThis.window.paint_path(innerFillPath, innerCoreFill).absolute().inset_0()),
+    )
+    .when(Boolean(innerStroke && !innerCoreFill && innerStrokePath), (el) =>
+      el.child(globalThis.window.paint_path(innerStrokePath, innerStroke).absolute().inset_0()),
+    );
 }
 
 /**
@@ -614,9 +789,8 @@ export function renderDiffBarcode({
 }
 
 /**
- * BLACK-PANEL // RIM & BLADE Obsidian Light-Blade Switch.
- * 100% pure #040406 black interior in all states — expresses idle / hover / lit
- * exclusively via 1px Optical Bright Rims + 2px Emissive Light-Blades.
+ * MK-X // BAUHAUS CHRONOGRAPH Orthogonal Architectural Cell Key.
+ * Crisp square cell + centered capsule light-bar, zero polygon jaggies.
  */
 export function renderObsidianLightKey({
   id,
@@ -629,76 +803,36 @@ export function renderObsidianLightKey({
   bladeSide = "bottom",
   cutTL = 0,
   cutBR = 0,
-  height = 28,
-  px = 8,
+  width = null,
+  height = 34,
+  px = 10,
   flex1 = false,
   fullWidth = false,
   pulse = null,
+  mp = null,
   onClick,
   onMouseDown,
   onHover,
 } = {}) {
   const isLit = Boolean(lit);
   const isHovered = Boolean(hovered);
-  const canPaint = Boolean(globalThis.window?.paint_path);
-  const tl = Math.max(0, Math.min(45, Number(cutTL) || 0));
-  const br = Math.max(0, Math.min(45, Number(cutBR) || 0));
-  const tlX = tl * 0.65;
-  const brX = br * 0.65;
-  const hasChamfer = (tl > 0 || br > 0) && canPaint;
-  const side = bladeSide === "left" || bladeSide === "top" ? bladeSide : "bottom";
-  const rimCol = isLit
-    ? withAlpha(bladeCol, isHovered ? "e0" : "98")
-    : isHovered
-      ? "#cbd5e1b0"
-      : "#1f2129";
   const hasValue = value !== null && value !== undefined && value !== "";
   const hasEyebrow = eyebrow !== null && eyebrow !== undefined && eyebrow !== "";
 
-  let polyFill = null;
-  let polyStroke = null;
-  let topGlintStroke = null;
-  if (hasChamfer) {
-    const verts = [];
-    if (tl > 0) {
-      verts.push(["0.00%", `${tl.toFixed(2)}%`]);
-      verts.push([`${tlX.toFixed(2)}%`, "0.00%"]);
-    } else {
-      verts.push(["0.00%", "0.00%"]);
-    }
-    verts.push(["100.00%", "0.00%"]);
-    if (br > 0) {
-      verts.push(["100.00%", `${(100 - br).toFixed(2)}%`]);
-      verts.push([`${(100 - brX).toFixed(2)}%`, "100.00%"]);
-    } else {
-      verts.push(["100.00%", "100.00%"]);
-    }
-    verts.push(["0.00%", "100.00%"]);
-    polyFill = buildPolygonFill(verts);
-    polyStroke = buildStrokePath(verts, 1.0, true);
-    if (!isLit && !isHovered) {
-      const topStart = tl > 0 ? verts[1] : verts[0];
-      const topEnd = tl > 0 ? verts[2] : verts[1];
-      topGlintStroke = buildStrokePath([topStart, topEnd], 1.0, false);
-    }
-  }
-
-  let el = div()
+  let el = v_flex()
     .relative()
     .h(height)
+    .px(px)
+    .items_center()
+    .justify_center()
+    .gap(4)
     .overflow_hidden()
     .cursor_pointer()
-    .bg(hasChamfer ? "#00000000" : "#040406")
-    .when(!hasChamfer, (d) =>
-      d
-        .border_1()
-        .border_color(rimCol)
-        .hover((h) => h.border_color(isLit ? bladeCol : "#cbd5e1b0").text_color("#f4f1ea")),
-    )
-    .when(hasChamfer, (d) => d.hover((h) => h.text_color("#f4f1ea")))
-    .when(hasChamfer && Boolean(polyFill), (d) =>
-      d.child(globalThis.window.paint_path(polyFill, "#040406").absolute().inset_0()),
-    );
+    .bg("#040406")
+    .border_1()
+    .border_color(isLit ? withAlpha(bladeCol, "66") : "#1d1d20")
+    .hover((h) => h.bg("#0e0e11"))
+    .when(Boolean(width) && !flex1 && !fullWidth, (d) => d.w(width));
 
   if (id !== undefined && id !== null && id !== "") {
     el = el.id(id);
@@ -711,140 +845,98 @@ export function renderObsidianLightKey({
     el = el.flex_none();
   }
 
-  if (hasChamfer && polyStroke) {
-    el = el.child(
-      globalThis.window.paint_path(polyStroke, rimCol).absolute().inset_0(),
+  const barCol = isLit
+    ? bladeCol
+    : isHovered
+      ? withAlpha(bladeCol, "cc")
+      : "#222226";
+  const labelCol = isLit ? "#f5f2eb" : isHovered ? "#e8e5de" : "#767572";
+  const capsuleBar = div()
+    .id(`${id}-bar`)
+    .h(!isLit && isHovered ? 2.5 : 2)
+    .w(isLit ? (isHovered ? 34 : 26) : isHovered ? 28 : 12)
+    .rounded_full()
+    .bg(barCol)
+    .when(Boolean(mp?.spring), (b) =>
+      b.spring("width", { response: 200, damping: 0.8 }),
+    )
+    .when(isLit && canPulseMotion(mp), (b) =>
+      b.loop("opacity", {
+        from: 0.24,
+        to: 1.0,
+        period: 2800,
+        easing: "ease-in-out",
+      }),
     );
-  }
-  if (hasChamfer && topGlintStroke) {
-    el = el.child(
-      globalThis.window.paint_path(topGlintStroke, "#ffffff1e").absolute().inset_0(),
-    );
-  }
 
-  // Light-blade emitter or dormant optical slit
-  const bladeTop = hasChamfer && tl > 0 ? `${tl.toFixed(2)}%` : 0;
-  const bladeLeft = hasChamfer && tl > 0 ? `${tlX.toFixed(2)}%` : 0;
-  const bladeRight = hasChamfer && br > 0 ? `${brX.toFixed(2)}%` : 0;
-  if (isLit) {
-    if (side === "left") {
-      el = el
-        .child(
-          div()
-            .absolute()
-            .top(bladeTop)
-            .bottom(0)
-            .left(0)
-            .w(2)
-            .bg(bladeCol)
-            .when(Boolean(pulse), (b) => b.loop("opacity", pulse)),
-        )
-        .child(div().absolute().top(bladeTop).bottom(0).left(0).w(1).bg("#ffffffa8"));
-    } else if (side === "top") {
-      el = el
-        .child(
-          div()
-            .absolute()
-            .top(0)
-            .left(bladeLeft)
-            .right(bladeRight)
-            .h(2)
-            .bg(bladeCol)
-            .when(Boolean(pulse), (b) => b.loop("opacity", pulse)),
-        )
-        .child(div().absolute().top(0).left(bladeLeft).right(bladeRight).h(1).bg("#ffffffa8"));
-    } else {
-      el = el
-        .child(
-          div()
-            .absolute()
-            .bottom(0)
-            .left(0)
-            .right(bladeRight)
-            .h(2)
-            .bg(bladeCol)
-            .when(Boolean(pulse), (b) => b.loop("opacity", pulse)),
-        )
-        .child(div().absolute().bottom(0).left(0).right(bladeRight).h(1).bg("#ffffffa8"));
-    }
-  } else {
-    if (!hasChamfer && !isHovered) {
-      el = el.child(div().absolute().top(0).left(0).right(0).h(1).bg("#ffffff1c"));
-    }
-    const dormantCol = isHovered ? "#686e7c" : "#282b34";
-    if (side === "left") {
-      el = el.child(div().absolute().top(bladeTop).bottom(0).left(0).w(1.5).bg(dormantCol));
-    } else if (side === "top") {
-      el = el.child(div().absolute().top(0).left(bladeLeft).right(bladeRight).h(1.5).bg(dormantCol));
-    } else {
-      el = el.child(div().absolute().bottom(0).left(0).right(bladeRight).h(1.5).bg(dormantCol));
-    }
-  }
-
-  // Foreground content
   if (hasEyebrow) {
     const primaryText = hasValue ? value : label;
-    el = el.child(
-      v_flex()
-        .relative()
-        .size_full()
-        .px(px)
-        .justify_center()
-        .gap(1)
-        .child(
-          div()
-            .font_family(monoFont())
-            .text_size(6.5)
-            .font_bold()
-            .line_height(1)
-            .truncate()
-            .text_color("#686662")
-            .child(String(eyebrow)),
-        )
-        .child(
-          div()
-            .font_family(monoFont())
-            .text_size(9)
-            .font_bold()
-            .line_height(1.05)
-            .truncate()
-            .text_color(isLit || isHovered ? "#f4f1ea" : "#c8c6c0")
-            .child(String(primaryText ?? "")),
-        ),
-    );
-  } else {
-    el = el.child(
-      h_flex()
-        .relative()
-        .size_full()
-        .px(px)
-        .gap(5)
-        .items_center()
-        .when(hasValue, (r) => r.justify_between())
-        .child(
-          div()
-            .flex_none()
-            .font_family(monoFont())
-            .text_size(8.5)
-            .font_bold()
-            .line_height(1)
-            .text_color(isLit || isHovered ? "#f4f1ea" : "#8e939d")
-            .child(String(label ?? "")),
-        )
-        .when(hasValue, (r) =>
-          r.child(
+    el = el
+      .child(
+        div()
+          .font_family(monoFont())
+          .text_size(8.5)
+          .font_bold()
+          .line_height(1)
+          .truncate()
+          .text_color("#767572")
+          .child(String(eyebrow)),
+      )
+      .child(
+        div()
+          .font_family(monoFont())
+          .text_size(11)
+          .font_bold()
+          .line_height(1)
+          .truncate()
+          .text_color(labelCol)
+          .child(String(primaryText ?? "")),
+      )
+      .child(capsuleBar);
+  } else if (hasValue) {
+    el = el
+      .child(
+        h_flex()
+          .w_full()
+          .gap(6)
+          .items_center()
+          .justify_between()
+          .child(
+            div()
+              .flex_none()
+              .font_family(monoFont())
+              .text_size(11)
+              .font_bold()
+              .line_height(1)
+              .text_color(labelCol)
+              .child(String(label ?? "")),
+          )
+          .child(
             div()
               .min_w(0)
               .truncate()
               .font_family(monoFont())
-              .text_size(8.5)
+              .text_size(11)
               .font_bold()
               .line_height(1)
-              .text_color(isLit || isHovered ? "#f4f1ea" : "#c8c6c0")
+              .text_color(isLit || isHovered ? "#f5f2eb" : "#c8c6c0")
               .child(String(value)),
           ),
-        ),
-    );
+      )
+      .child(capsuleBar);
+  } else {
+    el = el
+      .child(
+        div()
+          .flex_none()
+          .font_family(monoFont())
+          .text_size(11)
+          .font_bold()
+          .line_height(1)
+          .text_color(labelCol)
+          .child(String(label ?? "")),
+      )
+      .child(capsuleBar);
   }
 
   if (typeof onMouseDown === "function") {
@@ -900,7 +992,7 @@ export function renderAnnunciatorPlate({
     .overflow_hidden()
     .bg("#040406")
     .border_1()
-    .border_color(isLit ? litBorderCol : "#1f2129");
+    .border_color(isLit ? litBorderCol : "#1e2028");
 
   if (centerLabel) {
     el = el.justify_center().pt(5);
@@ -921,22 +1013,13 @@ export function renderAnnunciatorPlate({
   }
 
   if (isLit) {
-    // 2.5px high-intensity top Emissive Light-Blade + 1px hot filament center
+    // 100% opaque solid top optical bar + left 4px solid block
     el = el
-      .child(
-        div()
-          .absolute()
-          .top(0)
-          .left(0)
-          .right(0)
-          .h(2.5)
-          .bg(color)
-          .when(Boolean(pulse), (b) => b.loop("opacity", pulse)),
-      )
-      .child(div().absolute().top(0.75).left(0).right(0).h(1).bg("#ffffffaa"));
+      .child(div().absolute().top(0).left(0).right(0).h(3).bg(color))
+      .child(div().absolute().top(0).bottom(0).left(0).w(4).bg(color));
   } else {
-    // Dormant optical slit
-    el = el.child(div().absolute().top(0).left(0).right(0).h(1.5).bg("#282b34"));
+    // Dead-front dormant optical slot
+    el = el.child(div().absolute().top(0).left(0).right(0).h(1.5).bg("#262932"));
   }
 
   if (hasIndex) {
@@ -989,11 +1072,12 @@ export function renderAnnunciatorPlate({
       div()
         .relative()
         .flex_none()
+        .when(isLit, (b) => b.px(4).py(1).bg(color))
         .font_family(monoFont())
         .text_size(8)
         .font_bold()
         .line_height(1)
-        .text_color(isLit ? "#f5f2ec" : "#34332f")
+        .text_color(isLit ? "#040406" : "#34332f")
         .child(String(rightText)),
     );
   }
@@ -1009,10 +1093,8 @@ export function renderAnnunciatorPlate({
 }
 
 /**
- * BLACK-PANEL // RIM & BLADE Asymmetric Stepped 45° Laser Light-Hood.
- * Mode 1: Full-width Caution Override on pure #040406 with dual top/bottom 2px light-blades.
- * Mode 2: Continuous kinked 2px laser light-blade across (0%,8%)->(54%,8%)->(60%,24%)->(100%,24%)
- *         + #ffffff99 filament core + left 2.5px × 10px emitter blade + inline THK / EXE / STR / CMP.
+ * MK-X // BAUHAUS CHRONOGRAPH Asymmetric 62:38 Architectural Header.
+ * Flush orthogonal grid with rounded_full precision lens and centered micro capsule bars.
  */
 export function renderMasterAnnunciatorBank({
   id = "deck-master-annunciator",
@@ -1023,6 +1105,9 @@ export function renderMasterAnnunciatorBank({
   tacticalAlert = null,
   activeTool = null,
   activeToolElapsedText = null,
+  turnElapsedText = null,
+  widthPx = 280,
+  cursor = false,
   mp = null,
   t,
   pal,
@@ -1035,7 +1120,6 @@ export function renderMasterAnnunciatorBank({
   const isIntercept = Boolean(pendingAsk) || tacticalAlert === "intercept";
   const isOverdriveOrBlocked = phase === "blocked" || tacticalAlert === "overdrive";
   const isOverride = isIntercept || isOverdriveOrBlocked;
-  const canPaint = Boolean(globalThis.window?.paint_path);
 
   let hood = v_flex()
     .id(id)
@@ -1043,17 +1127,17 @@ export function renderMasterAnnunciatorBank({
     .flex_none()
     .bg("#040406")
     .border_b(1)
-    .border_color("#181a22")
+    .border_color("#1d1d20")
     .overflow_hidden();
 
   if (isOverride) {
     const isAsk = isIntercept;
     const overrideCol = isAsk ? streamCol : alertCol;
     const overrideLabel = isAsk
-      ? "▲ INTERCEPT"
+      ? "INTERCEPT"
       : phase === "blocked"
-        ? "◼ BLOCKED"
-        : "⚠ OVERDRIVE";
+        ? "BLOCKED"
+        : "OVERDRIVE";
     const overrideRight = isAsk
       ? pendingAsk?.title
         ? String(pendingAsk.title).toUpperCase().slice(0, 18)
@@ -1062,37 +1146,54 @@ export function renderMasterAnnunciatorBank({
         ? "HALTED"
         : "CTX CRITICAL";
 
+    const strobeBeacon = div()
+      .w(10)
+      .flex_none()
+      .font_family(monoFont())
+      .text_size(10)
+      .font_bold()
+      .line_height(1)
+      .text_color(overrideCol)
+      .child("●")
+      .when(Boolean(mp?.frames), (s) =>
+        s.frames(["●", " ", "●", " ", " ", " ", " ", " "], 110),
+      );
+
     const overrideBar = h_flex()
       .id(`${id}-override`)
       .relative()
       .w_full()
-      .h(36)
-      .px(9)
+      .h(44)
+      .px(12)
       .items_center()
       .justify_between()
-      .bg("#040406")
+      .bg("#0b0607")
+      .border_b(1)
+      .border_color(overrideCol)
       .overflow_hidden()
-      // Dual glowing top & bottom emissive light-blades (pure black interior)
-      .child(div().absolute().top(0).left(0).right(0).h(2).bg(overrideCol))
-      .child(div().absolute().top(0.5).left(0).right(0).h(1).bg("#ffffff99"))
-      .child(div().absolute().bottom(0).left(0).right(0).h(2).bg(overrideCol))
-      .child(div().absolute().bottom(0.5).left(0).right(0).h(1).bg("#ffffff88"))
       .child(
-        div()
-          .relative()
-          .font_family(displayFont())
-          .text_size(10.5)
-          .font_bold()
-          .line_height(1)
-          .text_color("#f7f4ee")
-          .child(overrideLabel),
+        h_flex()
+          .flex_none()
+          .items_center()
+          .gap(8)
+          .child(div().size(8).flex_none().rounded_full().bg(overrideCol))
+          .child(
+            div()
+              .font_family(monoFont())
+              .text_size(12)
+              .font_bold()
+              .line_height(1)
+              .text_color(overrideCol)
+              .child(overrideLabel),
+          )
+          .child(strobeBeacon),
       )
       .child(
         div()
           .relative()
           .flex_none()
           .font_family(monoFont())
-          .text_size(8)
+          .text_size(10)
           .font_bold()
           .line_height(1)
           .text_color(overrideCol)
@@ -1127,28 +1228,75 @@ export function renderMasterAnnunciatorBank({
             ? "STREAMING"
             : "THINKING";
 
-    const railPoints = [
-      ["0.00%", "8.00%"],
-      ["54.00%", "8.00%"],
-      ["60.00%", "24.00%"],
-      ["100.00%", "24.00%"],
-    ];
-    const railPath = canPaint
-      ? buildStrokePath(railPoints, isLit ? 2.0 : 1.0, false)
-      : null;
-    const railGlowPath =
-      canPaint && isLit ? buildStrokePath(railPoints, 4.5, false) : null;
-    const filamentPath =
-      canPaint && isLit
-        ? buildStrokePath(
-            [
-              ["0.00%", "8.00%"],
-              ["54.00%", "8.00%"],
-            ],
-            0.9,
-            false,
-          )
-        : null;
+    const lensDot = div()
+      .id(`${id}-lens`)
+      .size(8)
+      .flex_none()
+      .rounded_full()
+      .when(isLit, (d) => d.bg(activeCol))
+      .when(!isLit, (d) => d.border(1.5).border_color("#84aca0").bg("#84aca033"))
+      .when(!isLit && canPulseMotion(mp), (d) =>
+        d.loop("opacity", {
+          from: 0.16,
+          to: 0.96,
+          period: 2800,
+          easing: "ease-in-out",
+        }),
+      )
+      .when(isLit && canPulseMotion(mp), (d) =>
+        d.loop("opacity", {
+          from: 0.28,
+          to: 1.0,
+          period: 1100,
+          easing: "ease-in-out",
+        }),
+      );
+
+    const leftCluster = h_flex()
+      .flex_1()
+      .min_w(0)
+      .gap(8)
+      .items_center()
+      .child(lensDot)
+      .child(
+        div()
+          .flex_none()
+          .font_family(monoFont())
+          .text_size(12.5)
+          .font_bold()
+          .line_height(1)
+          .text_color(isLit ? "#f5f2eb" : "#767572")
+          .child(headlineText),
+      );
+
+    if (isLit) {
+      leftCluster.child(
+        div()
+          .w(8)
+          .flex_none()
+          .font_family(monoFont())
+          .text_size(10)
+          .font_bold()
+          .line_height(1)
+          .text_color(activeCol)
+          .child("•")
+          .when(Boolean(mp?.frames), (s) =>
+            s.frames(["•", " ", "•", " ", " ", " ", " ", " ", " ", " "], 115),
+          ),
+      );
+      if (turnElapsedText) {
+        leftCluster.child(
+          div()
+            .flex_none()
+            .font_family(monoFont())
+            .text_size(11.5)
+            .font_bold()
+            .line_height(1)
+            .text_color("#d8d5ce")
+            .child(String(turnElapsedText)),
+        );
+      }
+    }
 
     const microDefs = isCompacting
       ? [
@@ -1162,98 +1310,77 @@ export function renderMasterAnnunciatorBank({
           { key: "stream", label: "STR", col: streamCol },
         ];
 
+    const phaseIdx =
+      activeKey === "exec"
+        ? 1
+        : activeKey === "stream" || activeKey === "cmp"
+          ? 2
+          : 0;
+    const phaseBeamW = isLit ? 20 : 0;
+    const phaseBeamLeft = phaseIdx * 34 + Math.round((34 - phaseBeamW) / 2);
+
     const microRow = h_flex()
+      .id(`${id}-micro-bank`)
+      .relative()
+      .w(102)
+      .h(30)
       .flex_none()
+      .gap(0)
       .items_center()
-      .gap(6)
-      .pt(13)
       .children(
         microDefs.map((m) => {
           const litMicro = activeKey === m.key;
           return v_flex()
             .id(`${id}-${m.key}`)
+            .w(34)
+            .h(30)
             .flex_none()
             .items_center()
-            .gap(2)
-            .child(div().w(6).h(2).bg(litMicro ? m.col : "#1e1e24"))
+            .justify_center()
+            .pb(4)
             .child(
               div()
                 .font_family(monoFont())
-                .text_size(7)
+                .text_size(9)
                 .font_bold()
                 .line_height(1)
-                .text_color(litMicro ? m.col : "#363532")
+                .text_color(litMicro ? "#f5f2eb" : "#52514f")
                 .child(m.label),
             );
         }),
+      )
+      .child(
+        div()
+          .id(`${id}-phase-beam`)
+          .absolute()
+          .bottom(3)
+          .left(phaseBeamLeft)
+          .w(phaseBeamW)
+          .h(2)
+          .rounded_full()
+          .bg(activeCol)
+          .when(Boolean(mp?.spring), (b) =>
+            b
+              .spring("left", { response: 200, damping: 0.8 })
+              .spring("width", { response: 200, damping: 0.82 }),
+          ),
       );
 
-    let mainHood = div()
+    const mainHood = h_flex()
       .id(`${id}-hood`)
       .relative()
       .w_full()
-      .h(38)
+      .h(44)
+      .px(12)
+      .items_center()
+      .justify_between()
+      .gap(8)
       .bg("#040406")
-      .overflow_hidden();
-
-    if (canPaint && railPath) {
-      mainHood = mainHood
-        .when(Boolean(railGlowPath), (el) =>
-          el.child(
-            globalThis.window
-              .paint_path(railGlowPath, withAlpha(activeCol, "2e"))
-              .absolute()
-              .inset_0(),
-          ),
-        )
-        .child(
-          globalThis.window
-            .paint_path(railPath, isLit ? activeCol : "#1d1d24")
-            .absolute()
-            .inset_0(),
-        )
-        .when(Boolean(filamentPath), (el) =>
-          el.child(
-            globalThis.window
-              .paint_path(filamentPath, "#ffffff99")
-              .absolute()
-              .inset_0(),
-          ),
-        );
-    } else {
-      // Clean stepped div fallback
-      const railCol = isLit ? activeCol : "#1d1d24";
-      mainHood = mainHood
-        .child(div().absolute().top(3).left(0).w("54%").h(isLit ? 2 : 1).bg(railCol))
-        .child(div().absolute().top(9).left("54%").right(0).h(isLit ? 2 : 1).bg(railCol));
-    }
-
-    mainHood = mainHood.child(
-      h_flex()
-        .relative()
-        .size_full()
-        .px(9)
-        .items_center()
-        .justify_between()
-        .child(
-          h_flex()
-            .flex_none()
-            .items_center()
-            .gap(6)
-            .pt(5)
-            .child(div().w(2.5).h(10).flex_none().bg(isLit ? activeCol : "#2c2c34"))
-            .child(
-              div()
-                .font_family(displayFont())
-                .text_size(10.5)
-                .font_bold()
-                .line_height(1)
-                .text_color(isLit ? "#f4f1ea" : "#5c5a55")
-                .child(headlineText),
-            ),
-        )
-        .child(microRow),
-    );
+      .overflow_hidden()
+      .when(cursor, (el) => el.cursor_pointer().hover((h) => h.bg("#0d0d0f")))
+      .child(leftCluster)
+      .child(div().w(1).h(20).flex_none().bg("#1d1d20"))
+      .child(microRow);
 
     hood = hood.child(mainHood);
   }
@@ -1262,19 +1389,35 @@ export function renderMasterAnnunciatorBank({
     let strip = h_flex()
       .relative()
       .w_full()
-      .h(20)
-      .px(9)
-      .gap(6)
+      .h(28)
+      .px(12)
+      .gap(7)
       .items_center()
-      .bg("#040406")
+      .bg("#08080a")
       .border_t(1)
-      .border_color("#181a22")
-      .child(div().absolute().top(0).bottom(0).left(0).w(2).bg("#84aca0"))
+      .border_color("#1a1a1d")
+      .overflow_hidden()
+      .child(
+        div()
+          .id(`${id}-tool-dot`)
+          .size(6)
+          .flex_none()
+          .rounded_full()
+          .bg("#84aca0")
+          .when(canPulseMotion(mp), (d) =>
+            d.loop("opacity", {
+              from: 0.22,
+              to: 1.0,
+              period: 950,
+              easing: "ease-in-out",
+            }),
+          ),
+      )
       .child(
         div()
           .flex_none()
           .font_family(monoFont())
-          .text_size(7.5)
+          .text_size(10)
           .font_bold()
           .line_height(1)
           .text_color("#84aca0")
@@ -1282,12 +1425,13 @@ export function renderMasterAnnunciatorBank({
       )
       .child(
         div()
+          .relative()
           .flex_1()
           .min_w(0)
           .truncate()
           .font_family(monoFont())
-          .text_size(8)
-          .text_color("#c8c6c0")
+          .text_size(10.5)
+          .text_color("#dcd9d2")
           .child(String(activeTool.target ?? "")),
       );
     if (
@@ -1297,9 +1441,10 @@ export function renderMasterAnnunciatorBank({
     ) {
       strip = strip.child(
         div()
+          .relative()
           .flex_none()
           .font_family(monoFont())
-          .text_size(8)
+          .text_size(10)
           .font_bold()
           .text_color("#84aca0")
           .child(String(activeToolElapsedText)),
@@ -1312,51 +1457,58 @@ export function renderMasterAnnunciatorBank({
 }
 
 /**
- * BLACK-PANEL // RIM & BLADE Chamfered Obsidian Interlock Switch Bank.
- * Outer well is borderless pure #040406 so chamfered triggers float cleanly.
+ * MK-X // BAUHAUS CHRONOGRAPH Flush Architectural Interlock Switch Bank.
+ * Zero gaps between cells, partitioned by crisp 20px inset hairlines,
+ * centered capsule light-bars with spring width animation.
  */
 export function renderInterlockKeyBank({
   id = "deck-interlock-bank",
   items = [],
-  height = 30,
+  height = 46,
+  bankWidthPx = 216,
   orientation = "horizontal",
+  energized = false,
+  mp = null,
   flex1 = true,
 } = {}) {
   const isVertical = orientation === "vertical";
-  const canPaint = Boolean(globalThis.window?.paint_path);
   let well = (isVertical ? v_flex() : h_flex())
     .id(id)
-    .p(0)
-    .gap(4)
-    .bg("#040406");
+    .relative()
+    .bg("#040406")
+    .overflow_hidden()
+    .when(!isVertical, (el) => el.h(height).items_center());
 
   if (flex1 && !isVertical) {
     well = well.flex_1().min_w(0);
   }
 
-  const verts = [
-    ["0.00%", "24.00%"],
-    ["14.00%", "0.00%"],
-    ["100.00%", "0.00%"],
-    ["100.00%", "100.00%"],
-    ["0.00%", "100.00%"],
-  ];
-  const polyFill = canPaint ? buildPolygonFill(verts) : null;
-  const polyStroke = canPaint ? buildStrokePath(verts, 1.0, true) : null;
-  const topGlint = canPaint
-    ? buildStrokePath([verts[1], verts[2]], 1.0, false)
-    : null;
-  const bladeEdge = canPaint
-    ? buildStrokePath([verts[4], verts[0], verts[1]], 2.5, false)
-    : null;
-  const bladeCore = canPaint
-    ? buildStrokePath([verts[4], verts[0], verts[1]], 1.0, false)
-    : null;
-  const dormantSlit = canPaint
-    ? buildStrokePath([verts[4], verts[0]], 1.5, false)
-    : null;
+  const count = Math.max(1, items.length);
+  const activeIndex = Math.max(0, items.findIndex((it) => Boolean(it?.latched)));
+  const activeItem = items[activeIndex] || items[0] || {};
+  const activeLampCol = activeItem?.queued
+    ? "#e08b58"
+    : activeItem?.accentCol || "#e35d3c";
+  const isLiveBank = Boolean(energized && activeItem?.latched);
+  const slotW = Math.max(44, Math.floor(bankWidthPx / count));
+  const beamW = isLiveBank
+    ? Math.max(36, slotW - 14)
+    : Math.min(44, Math.max(24, Math.round(slotW * 0.48)));
+  const beamH = isLiveBank ? 3.5 : 3;
+  const beamLeft = Math.round(activeIndex * slotW + (slotW - beamW) / 2);
+  const topW = isLiveBank ? slotW : 0;
+  const topLeft = Math.round(activeIndex * slotW + (slotW - topW) / 2);
 
-  for (let i = 0; i < items.length; i++) {
+  const N = items.length;
+  for (let i = 0; i < N; i++) {
+    if (i > 0) {
+      well = well.child(
+        isVertical
+          ? div().w_full().h(1).flex_none().bg("#1d1d20")
+          : div().w(1).h(18).flex_none().bg("#1d1d20"),
+      );
+    }
+
     const item = items[i] || {};
     const keyId = item.id || `${id}-key-${i}`;
     const label = String(item.label ?? "");
@@ -1364,91 +1516,70 @@ export function renderInterlockKeyBank({
     const queued = Boolean(item.queued);
     const isActive = latched || queued;
     const isHovered = Boolean(item.hovered);
+    const isLiveCore = Boolean(energized && latched);
     const accentCol = item.accentCol || "#e35d3c";
     const lampCol = queued ? "#e08b58" : accentCol;
     const displayLabel = queued ? `↻ ${label}` : label;
-    const rimCol = isActive
-      ? withAlpha(lampCol, isHovered ? "e0" : "98")
-      : isHovered
-        ? "#cbd5e1b0"
-        : "#1f2129";
-    const dormantSlitCol = isHovered ? "#686e7c" : "#282b34";
 
-    let slot = div()
+    let slot = v_flex()
       .id(keyId)
       .relative()
       .h(height)
-      .overflow_hidden()
+      .items_center()
+      .justify_center()
       .cursor_pointer()
-      .bg(canPaint ? "#00000000" : "#040406")
-      .when(isVertical, (s) => s.w_full())
-      .when(!isVertical, (s) => s.flex_1().min_w(0))
-      .when(!canPaint, (s) =>
-        s
-          .border_1()
-          .border_color(rimCol)
-          .hover((h) => h.border_color(isActive ? lampCol : "#cbd5e1b0")),
-      )
-      .when(canPaint && Boolean(polyFill), (s) =>
-        s.child(
-          globalThis.window.paint_path(polyFill, "#040406").absolute().inset_0(),
-        ),
-      )
-      .when(canPaint && Boolean(polyStroke), (s) =>
-        s.child(
-          globalThis.window.paint_path(polyStroke, rimCol).absolute().inset_0(),
-        ),
-      )
-      .when(!isActive && !isHovered && canPaint && Boolean(topGlint), (s) =>
-        s.child(
-          globalThis.window.paint_path(topGlint, "#ffffff1e").absolute().inset_0(),
-        ),
-      );
-
-    if (isActive) {
-      if (canPaint && bladeEdge) {
-        slot = slot
-          .child(
-            globalThis.window.paint_path(bladeEdge, lampCol).absolute().inset_0(),
-          )
-          .child(
-            globalThis.window.paint_path(bladeCore, "#ffffffaa").absolute().inset_0(),
-          );
-      } else {
-        slot = slot
-          .child(div().absolute().top("24%").bottom(0).left(0).w(2.5).bg(lampCol))
-          .child(div().absolute().top("24%").bottom(0).left(0).w(1).bg("#ffffffaa"));
-      }
-    } else {
-      if (canPaint && dormantSlit) {
-        slot = slot.child(
-          globalThis.window.paint_path(dormantSlit, dormantSlitCol).absolute().inset_0(),
-        );
-      } else {
-        slot = slot.child(
-          div().absolute().top("24%").bottom(0).left(0).w(1.5).bg(dormantSlitCol),
-        );
-      }
-    }
+      .bg(isLiveCore ? "#0c0909" : "#040406")
+      .hover((h) => h.bg("#0e0e11"))
+      .when(!isVertical, (s) => s.flex_1().min_w(0).pb(4))
+      .when(isVertical, (s) => s.w_full().gap(5));
 
     slot = slot.child(
-      h_flex()
-        .relative()
-        .size_full()
-        .px(isVertical ? 8 : 6)
-        .items_center()
-        .justify_center()
-        .child(
-          div()
-            .font_family(monoFont())
-            .text_size(8.5)
-            .font_bold()
-            .line_height(1)
-            .text_color(isActive || isHovered ? "#f4f1ea" : "#8e939d")
-            .truncate()
-            .child(displayLabel),
-        ),
+      div()
+        .font_family(monoFont())
+        .text_size(12.5)
+        .font_bold()
+        .line_height(1)
+        .text_color(
+          isActive ? "#f5f2eb" : isHovered ? "#dfddd6" : "#706f6c",
+        )
+        .truncate()
+        .child(displayLabel),
     );
+
+    if (isVertical) {
+      slot = slot.child(
+        div()
+          .id(`${keyId}-bar`)
+          .w(isLiveCore ? 42 : isActive ? 26 : isHovered ? 18 : 10)
+          .h(isActive ? 3 : 1.5)
+          .rounded_full()
+          .bg(isActive ? lampCol : isHovered ? "#52514f" : "#1c1c1f")
+          .when(Boolean(mp?.spring), (b) =>
+            b.spring("width", { response: 210, damping: 0.82 }),
+          ),
+      );
+    } else {
+      slot = slot.child(
+        h_flex()
+          .absolute()
+          .bottom(4.5)
+          .left(0)
+          .right(0)
+          .justify_center()
+          .child(
+            div()
+              .id(`${keyId}-detent`)
+              .w(!isActive && isHovered ? 36 : 10)
+              .h(!isActive && isHovered ? 2.5 : 1.5)
+              .rounded_full()
+              .bg(!isActive && isHovered ? withAlpha(lampCol, "cc") : "#222226")
+              .opacity(isActive ? 0 : 1)
+              .when(Boolean(mp?.spring), (d) =>
+                d.spring("width", { response: 200, damping: 0.8 }),
+              ),
+          ),
+      );
+    }
 
     if (typeof item.onMouseDown === "function") {
       slot = slot.on_mouse_down("left", item.onMouseDown);
@@ -1460,6 +1591,57 @@ export function renderInterlockKeyBank({
       slot = slot.on_hover(item.onHover);
     }
     well = well.child(slot);
+  }
+
+  if (!isVertical) {
+    well = well
+      .child(
+        div()
+          .id(`${id}-magnetic-top-beam`)
+          .absolute()
+          .top(0)
+          .left(topLeft)
+          .w(topW)
+          .h(2)
+          .bg(activeLampCol)
+          .when(Boolean(mp?.spring), (b) =>
+            b
+              .spring("left", { response: 210, damping: 0.78 })
+              .spring("width", { response: 210, damping: 0.82 }),
+          ),
+      )
+      .child(
+        div()
+          .id(`${id}-magnetic-beam`)
+          .absolute()
+          .bottom(4)
+          .left(beamLeft)
+          .w(beamW)
+          .h(beamH)
+          .rounded_full()
+          .bg(activeLampCol)
+          .when(Boolean(mp?.spring), (b) =>
+            b
+              .spring("left", { response: 210, damping: 0.78 })
+              .spring("width", { response: 210, damping: 0.82 }),
+          )
+          .when(!isLiveBank && canPulseMotion(mp), (b) =>
+            b.loop("opacity", {
+              from: 0.22,
+              to: 1.0,
+              period: 2800,
+              easing: "ease-in-out",
+            }),
+          )
+          .when(isLiveBank && canPulseMotion(mp), (b) =>
+            b.loop("opacity", {
+              from: 0.38,
+              to: 1.0,
+              period: 1200,
+              easing: "ease-in-out",
+            }),
+          ),
+      );
   }
 
   return well;
@@ -1570,92 +1752,64 @@ export function renderTactilePushKey({
 }
 
 /**
- * BLACK-PANEL // RIM & BLADE Guarded [HALT] safety kill switch.
- * Safe: 100% pure #040406 black block, #181a21 border, #3e414a HALT.
- * Armed: 100% pure #040406 black block sliced by dual #c95956 crimson light-blades.
+ * MK-X // BAUHAUS CHRONOGRAPH Paired Right Architectural Kill Switch Cell.
+ * Flush divider, precision circular lens, top armed hairline, centered capsule light-bar.
  */
 export function renderGuardedKillSwitch({
   id = "deck-guarded-halt",
   armed = false,
   hovered = false,
   label = "HALT",
-  height = 34,
-  width = 58,
+  height = 46,
+  width = 88,
   onTrigger,
   onHover,
   mp,
   t,
 } = {}) {
-  const isHovered = Boolean(hovered);
+  const labelText = String(label ?? "HALT");
+  const isArmed = Boolean(armed);
 
-  if (!armed) {
-    return div()
-      .id(id)
-      .relative()
-      .flex_none()
-      .w(width)
-      .h(height)
-      .bg("#040406")
-      .border_1()
-      .border_color("#181a21")
-      .overflow_hidden()
-      .cursor_default()
-      .child(
-        div()
-          .absolute()
-          .inset_0()
-          .flex()
-          .items_center()
-          .justify_center()
-          .font_family(monoFont())
-          .text_size(7.5)
-          .font_bold()
-          .line_height(1)
-          .text_color("#3e414a")
-          .child(String(label ?? "HALT")),
-      );
-  }
-
-  const crimson = "#c95956";
-
-  let el = div()
+  let el = h_flex()
     .id(id)
     .relative()
     .flex_none()
     .w(width)
     .h(height)
-    .bg("#040406")
-    .border_1()
-    .border_color(withAlpha(crimson, isHovered ? "e0" : "98"))
+    .border_l(1)
+    .border_color(isArmed ? "#d94e47" : "#1d1d20")
+    .bg(isArmed ? "#d94e47" : "#040406")
+    .items_center()
+    .justify_center()
+    .gap(5)
     .overflow_hidden()
-    .cursor_pointer()
-    .hover((h) => h.border_color("#e06c68"))
-    // Dual glowing crimson light-blades (top & bottom) with hot filament cores
-    .child(div().absolute().top(0).left(0).right(0).h(2).bg(crimson))
-    .child(div().absolute().top(0.5).left(0).right(0).h(1).bg("#ffccc888"))
-    .child(div().absolute().bottom(0).left(0).right(0).h(2).bg(crimson))
-    .child(div().absolute().bottom(0.5).left(0).right(0).h(1).bg("#ffccc888"))
+    .when(isArmed, (e) => e.cursor_pointer().hover((h) => h.bg("#e85b54")))
+    .when(!isArmed, (e) => e.cursor_default())
+    .child(
+      isArmed
+        ? div().size(7.5).flex_none().rounded(1.5).bg("#040406")
+        : div().size(7).flex_none().rounded_full().border_1().border_color("#3a3a3e"),
+    )
     .child(
       div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .font_family(monoFont())
-        .text_size(8.5)
-        .font_bold()
+        .text_size(isArmed ? 12 : 11.5)
+        .font_weight(isArmed ? 800 : 700)
         .line_height(1)
-        .text_color("#e27874")
-        .child(`◼ ${String(label ?? "HALT")}`),
-    )
-    .on_mouse_down("left", (_e, cx) => {
-      if (cx && typeof cx.stop_propagation === "function") cx.stop_propagation();
-    })
-    .on_click((e, cx) => {
-      if (cx && typeof cx.stop_propagation === "function") cx.stop_propagation();
-      if (typeof onTrigger === "function") onTrigger(e, cx);
-    });
+        .text_color(isArmed ? "#040406" : "#4a4947")
+        .child(labelText),
+    );
+
+  if (isArmed) {
+    el = el
+      .on_mouse_down("left", (_e, cx) => {
+        if (cx && typeof cx.stop_propagation === "function") cx.stop_propagation();
+      })
+      .on_click((e, cx) => {
+        if (cx && typeof cx.stop_propagation === "function") cx.stop_propagation();
+        if (typeof onTrigger === "function") onTrigger(e, cx);
+      });
+  }
 
   if (typeof onHover === "function") {
     el = el.on_hover(onHover);

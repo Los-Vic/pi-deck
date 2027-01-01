@@ -29,7 +29,9 @@ import {
   renderKeycap,
   renderOpticalLensShell,
   renderLensActionButton,
-  wrapLazyHoverLens,
+  wrapLazyPopoverLens,
+  renderDiamondGlyph,
+  paintFacetedJewelCanvas,
 } from "./lens_primitives.js";
 import {
   motionPolicy,
@@ -40,7 +42,7 @@ import {
   standbyBreathSpec,
 } from "./deck_model.js";
 
-const _chromeHoverState = { activeId: null };
+const _chromePopoverState = { activeId: null };
 
 function stopProp(_e, cx) {
   cx?.stop_propagation?.();
@@ -240,7 +242,7 @@ function buildSystemLens(t, pal, info, titleText) {
       }),
       renderLensActionButton({
         id: "deck-brand-lens-settings",
-        label: "SETTINGS",
+        label: "APP SETTINGS ▸",
         primary: info.hasUpdate,
         accentCol: t.accent,
         t,
@@ -362,36 +364,25 @@ function microToggleKeycap(t, pal, narrow, anchor = "top_right") {
     : mode === "hide"
       ? "Hide sidebar"
       : "Fold sidebar";
-  const trigger = renderKeycap({
-    id: "deck-sidebar-toggle",
-    height: 18,
-    px: 4,
-    gap: 0,
-    onMouseDown: stopProp,
-    onClick: toggleSidebar,
-    child: deckIcon("sidebar", 10.5).text_color(t.muted),
-  })
-    .w(20)
-    .justify_center();
+  const trigger = h_flex()
+    .id("deck-sidebar-toggle")
+    .relative()
+    .w(24)
+    .h(24)
+    .items_center()
+    .justify_center()
+    .rounded(3)
+    .bg("#0b0b0d")
+    .border_1()
+    .border_color("#202024")
+    .overflow_hidden()
+    .cursor_pointer()
+    .hover((h) => h.bg("#121215").border_color("#3e3e44"))
+    .on_mouse_down("left", stopProp)
+    .on_click(toggleSidebar)
+    .child(deckIcon("sidebar", 11).relative().text_color(t.muted));
 
-  return wrapLazyHoverLens({
-    owner: _chromeHoverState,
-    stateKey: "activeId",
-    id: "deck-sidebar-toggle-lens",
-    anchor,
-    openDelay: 220,
-    closeDelay: 180,
-    trigger,
-    buildContent: () =>
-      buildCompactActionLens(t, pal, {
-        id: "deck-toggle-lens-btn",
-        eyebrow: "VIEW // SIDEBAR",
-        title: label,
-        badge: narrow ? "RAIL" : mode.toUpperCase(),
-        actionLabel: narrow ? "EXPAND" : mode === "hide" ? "HIDE" : "FOLD",
-        onAction: toggleSidebar,
-      }),
-  });
+  return trigger;
 }
 
 export function renderSidebarSearch(t, mac, width) {
@@ -403,46 +394,39 @@ export function renderSidebarSearch(t, mac, width) {
   const shortGlyph = compactShortcut(rawKeys, mac);
   const showGlyphText = typeof width !== "number" || width >= 175;
 
-  const trigger = renderKeycap({
-    id: "deck-sidebar-search",
-    height: 18,
-    px: showGlyphText ? 5 : 4,
-    gap: 3,
-    onMouseDown: stopProp,
-    onClick: () => run("app.palette"),
-    children: [
-      deckIcon("search", 9.5).text_color(t.muted),
-      showGlyphText
-        ? div()
-            .flex_none()
-            .font_family(monoFont())
-            .text_size(8.5)
-            .font_bold()
-            .line_height(1)
-            .text_color(pal.ink)
-            .child(shortGlyph)
-        : null,
-    ],
-  });
+  const trigger = h_flex()
+    .id("deck-sidebar-search")
+    .relative()
+    .h(24)
+    .px(showGlyphText ? 7 : 5)
+    .gap(4)
+    .items_center()
+    .justify_center()
+    .rounded(3)
+    .bg("#0b0b0d")
+    .border_1()
+    .border_color("#202024")
+    .overflow_hidden()
+    .cursor_pointer()
+    .hover((h) => h.bg("#121215").border_color("#3e3e44"))
+    .on_mouse_down("left", stopProp)
+    .on_click(() => run("app.palette"))
+    .child(deckIcon("search", 10).relative().text_color(t.muted))
+    .when(showGlyphText, (el) =>
+      el.child(
+        div()
+          .relative()
+          .flex_none()
+          .font_family(monoFont())
+          .text_size(9.5)
+          .font_bold()
+          .line_height(1)
+          .text_color(pal.ink)
+          .child(shortGlyph),
+      ),
+    );
 
-  return wrapLazyHoverLens({
-    owner: _chromeHoverState,
-    stateKey: "activeId",
-    id: "deck-sidebar-search-lens",
-    anchor: "top_right",
-    openDelay: 200,
-    closeDelay: 180,
-    trigger,
-    buildContent: () =>
-      buildCompactActionLens(t, pal, {
-        id: "deck-search-lens-open",
-        eyebrow: "COMMAND // PALETTE",
-        title: "Quick search & run",
-        badge: fullHint,
-        actionLabel: "OPEN",
-        onAction: () => run("app.palette"),
-      }),
-  });
+  return trigger;
 }
 
 export function renderSidebarTop(t, narrow, mac, width) {
@@ -455,11 +439,11 @@ export function renderSidebarTop(t, narrow, mac, width) {
     .id("deck-sidebar-top")
     .relative()
     .size_full()
-    .min_h(26)
+    .min_h(34)
     .overflow_hidden()
     .bg("#040406")
     .border_b(1)
-    .border_color("#181a22");
+    .border_color("#1d1d20");
 
   if (narrow) {
     return hasLights && window()?.titlebar === "none"
@@ -472,72 +456,79 @@ export function renderSidebarTop(t, narrow, mac, width) {
 
   if (hasLights) {
     return shell
-      .pr(6)
+      .pr(10)
       .items_center()
       .justify_end()
       .child(microToggleKeycap(t, pal, false, "top_right"));
   }
 
-  const brandKeycap = renderKeycap({
-    id: "deck-sidebar-brand",
-    height: 18,
-    px: 6,
-    gap: 4.5,
-    onMouseDown: stopProp,
-    onClick: () => run("app.settings"),
-    children: [
-      (() => {
-        const agentList = typeof agents === "function" ? agents() : [];
-        const hasWorkingAgent =
-          Array.isArray(agentList) &&
-          agentList.some((a) => a?.status === "working" || a?.status === "running");
-        const barCol = hasWorkingAgent ? (t.working || "#e08b58") : (t.accent || "#e35d3c");
-        const mp = motionPolicy(shared("pi-deck.motion"));
-        return div()
-          .w(2)
-          .h(10)
-          .flex_none()
-          .bg(barCol)
-          .when(hasWorkingAgent && mp.ambient, (bar) =>
-            bar.loop("opacity", {
-              from: 0.35,
-              to: 1.0,
-              period: 1100,
-              easing: "ease-in-out",
-            }),
-          );
-      })(),
+  const agentList = typeof agents === "function" ? agents() : [];
+  const hasWorkingAgent =
+    Array.isArray(agentList) &&
+    agentList.some((a) => a?.status === "working" || a?.status === "running");
+  const barCol = hasWorkingAgent ? (t.working || "#e08b58") : (t.accent || "#e35d3c");
+  const mp = motionPolicy(shared("pi-deck.motion") || "full");
+  const canPulse = Boolean(mp.ambient || mp.enabled);
+  const isBusy = Boolean(info.anyWorking || info.anyBlocked || hasWorkingAgent);
+
+  const brandKeycap = h_flex()
+    .id("deck-sidebar-brand")
+    .relative()
+    .h(24)
+    .px(8)
+    .gap(6)
+    .items_center()
+    .rounded(3)
+    .bg("#0b0b0d")
+    .border_1()
+    .border_color(hasWorkingAgent ? withAlpha(barCol, "99") : "#202024")
+    .overflow_hidden()
+    .cursor_pointer()
+    .hover((h) => h.bg("#121215").border_color("#3e3e44"))
+    .on_mouse_down("left", stopProp)
+    .on_click(() => run("app.settings"))
+    .child(
       div()
+        .id("deck-brand-pulse-dot")
+        .flex_none()
+        .size(6)
+        .rounded_full()
+        .bg(barCol)
+        .when(canPulse, (d) =>
+          d.loop(
+            "opacity",
+            isBusy
+              ? { from: 0.22, to: 1.0, period: 1100, easing: "ease-in-out" }
+              : { from: 0.18, to: 1.0, period: 3000, easing: "ease-in-out" },
+          ),
+        ),
+    )
+    .child(
+      div()
+        .relative()
         .min_w(0)
         .max_w(122)
         .truncate()
         .font_family(monoFont())
-        .text_size(9.5)
+        .text_size(10.5)
         .font_bold()
         .line_height(1)
         .text_color("#eae7e0")
         .child(titleText),
-    ],
-  })
-    .bg("#040406")
-    .border_1()
-    .border_color("#1f2129")
-    .hover((h) => h.bg("#040406").border_color("#cbd5e1b0"));
+    );
 
-  const brandWithLens = wrapLazyHoverLens({
-    owner: _chromeHoverState,
+  const brandWithLens = wrapLazyPopoverLens({
+    owner: _chromePopoverState,
     stateKey: "activeId",
-    id: "deck-sidebar-brand-lens",
-    anchor: "top_left",
-    openDelay: 140,
-    closeDelay: 220,
+    id: "deck-sidebar-brand-popover",
+    anchor: "bottom_left",
     trigger: brandKeycap,
     buildContent: () => buildSystemLens(t, pal, info, titleText),
   });
 
   return shell
-    .px(6)
-    .gap(4)
+    .px(10)
+    .gap(6)
     .items_center()
     .justify_between()
     .child(brandWithLens)
@@ -545,7 +536,7 @@ export function renderSidebarTop(t, narrow, mac, width) {
       h_flex()
         .flex_none()
         .items_center()
-        .gap(3)
+        .gap(4)
         .child(renderSidebarSearch(t, mac, width))
         .child(microToggleKeycap(t, pal, false, "top_right")),
     );
@@ -586,47 +577,17 @@ export function renderSidebarFooter(t, narrow) {
     .w(narrow ? 18 : 20)
     .justify_center();
 
-  const settingsWithLens = wrapLazyHoverLens({
-    owner: _chromeHoverState,
-    stateKey: "activeId",
-    id: "deck-sidebar-settings-lens",
-    anchor: narrow ? "bottom_left" : "bottom_right",
-    openDelay: 200,
-    closeDelay: 200,
-    trigger: settingsTrigger,
-    buildContent: () =>
-      renderOpticalLensShell({
-        width: 248,
-        accentCol: t.accent,
-        eyebrow: info.hasUpdate ? "SYSTEM // UPDATE" : "SYSTEM // PREFS",
-        title: info.hasUpdate ? "Update ready · Settings" : "Deck & Herdr settings",
-        badge: info.hasUpdate ? "NEW" : null,
-        t,
-        pal,
-        body: [buildMotionSoundRow(t, pal, "deck-settings-lens")],
-        footer: [
-          renderLensActionButton({
-            id: "deck-settings-lens-open",
-            label: "OPEN",
-            primary: true,
-            accentCol: t.accent,
-            t,
-            pal,
-            onClick: () => run("app.settings"),
-          }),
-        ],
-      }),
-  });
+  const settingsWithLens = settingsTrigger;
 
   const shell = h_flex()
     .id("deck-sidebar-footer")
     .relative()
     .size_full()
-    .min_h(20)
+    .min_h(26)
     .overflow_hidden()
     .bg("#040406")
     .border_t(1)
-    .border_color("#181a22");
+    .border_color("#1d1d20");
 
   if (narrow) {
     const railHost = renderKeycap({
@@ -647,67 +608,64 @@ export function renderSidebarFooter(t, narrow) {
       .items_center()
       .justify_center()
       .gap(2)
-      .child(
-        wrapLazyHoverLens({
-          owner: _chromeHoverState,
-          stateKey: "activeId",
-          id: "deck-sidebar-machines-rail-lens",
-          anchor: "bottom_left",
-          openDelay: 160,
-          closeDelay: 220,
-          trigger: railHost,
-          buildContent: () => buildMachinesLens(t, pal, info),
-        }),
-      )
+      .child(railHost)
       .child(settingsWithLens);
   }
 
-  const machineTrigger = renderKeycap({
-    id: "deck-sidebar-machines",
-    height: 15,
-    px: 5,
-    gap: 4,
-    onMouseDown: stopProp,
-    onClick: openMachinesPopup,
-    children: [
+  const mp = motionPolicy(shared("pi-deck.motion") || "full");
+  const canPulse = Boolean(mp.ambient || mp.enabled);
+
+  const machineTrigger = h_flex()
+    .id("deck-sidebar-machines")
+    .relative()
+    .h(20)
+    .px(6)
+    .gap(6)
+    .items_center()
+    .rounded(3)
+    .bg("#040406")
+    .border_1()
+    .border_color("#202024")
+    .overflow_hidden()
+    .cursor_pointer()
+    .hover((h) => h.bg("#121215").border_color("#3e3e44"))
+    .on_mouse_down("left", stopProp)
+    .on_click(openMachinesPopup)
+    .child(
       div()
-        .w(2)
-        .h(8)
+        .id("deck-host-pulse-dot")
         .flex_none()
-        .bg("#84aca0"),
+        .size(6)
+        .rounded_full()
+        .bg("#84aca0")
+        .when(canPulse, (d) =>
+          d.loop("opacity", {
+            from: 0.18,
+            to: 1.0,
+            period: 3000,
+            easing: "ease-in-out",
+          }),
+        ),
+    )
+    .child(
       div()
+        .relative()
         .min_w(0)
         .max_w(160)
         .truncate()
         .font_family(monoFont())
-        .text_size(8.5)
-        .font_semibold()
+        .text_size(9.5)
+        .font_bold()
         .line_height(1)
         .text_color(isMulti || info.activeMachine ? pal.ink : t.muted)
         .child(hostLabel),
-    ],
-  })
-    .bg("#040406")
-    .border_1()
-    .border_color("#1f2129")
-    .hover((h) => h.bg("#040406").border_color("#cbd5e1b0"));
+    );
 
   return shell
-    .px(6)
+    .px(10)
     .gap(4)
     .items_center()
     .justify_between()
-    .child(
-      wrapLazyHoverLens({
-        owner: _chromeHoverState,
-        stateKey: "activeId",
-        id: "deck-sidebar-machines-lens",
-        anchor: "bottom_left",
-        openDelay: 160,
-        closeDelay: 220,
-        trigger: machineTrigger,
-        buildContent: () => buildMachinesLens(t, pal, info),
-      }),
-    )
+    .child(machineTrigger)
     .child(settingsWithLens);
 }

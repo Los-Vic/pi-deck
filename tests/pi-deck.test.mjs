@@ -63,6 +63,7 @@ const {
   motionPolicy,
   standbyBreathSpec,
   standbySpinMs,
+  ignitionPulseSpec,
   standbySweepSpec,
   phaseFramesSpec,
   buildMechaRelayFrames,
@@ -2060,6 +2061,44 @@ test("standbyBreathSpec and standbySpinMs stratify FULL, SUBTLE, and OFF persist
   assert.equal(standbySpinMs(fullMp, "reticle", false), 30000);
   assert.equal(standbySpinMs(fullMp, "reticle", true), 11000);
 
+  // MK-VI ignitionTurbine spin: working-only in FULL (4600) and SUBTLE (7800), null when idle or OFF
+  assert.equal(standbySpinMs(fullMp, "ignitionTurbine", false), null);
+  assert.equal(standbySpinMs(fullMp, "ignitionTurbine", true), 4600);
+  assert.equal(standbySpinMs(subtleMp, "ignitionTurbine", false), null);
+  assert.equal(standbySpinMs(subtleMp, "ignitionTurbine", true), 7800);
+  assert.equal(standbySpinMs(offMp, "ignitionTurbine", true), null);
+
+  // MK-VI ignitionPulseSpec across FULL, SUBTLE, and OFF modes
+  const fullPulseKinds = [
+    "canopyFlood",
+    "shiftRedline",
+    "shiftBoost",
+    "sideRail",
+    "turbineGlow",
+    "coreAfterburner",
+    "modePaddle",
+    "haltStrobe",
+  ];
+  for (const kind of fullPulseKinds) {
+    const spec = ignitionPulseSpec(fullMp, kind);
+    assert.ok(spec, `FULL should enable ignitionPulseSpec(${kind})`);
+    assert.deepEqual(Object.keys(spec).sort(), ["easing", "from", "period", "to"]);
+    assert.ok(spec.to > spec.from, `${kind} pulse should swing upward`);
+    assert.equal(ignitionPulseSpec(offMp, kind), null, `OFF should disable ${kind}`);
+  }
+  assert.equal(ignitionPulseSpec(fullMp, "unknownKind"), null);
+  for (const kind of ["canopyFlood", "sideRail", "turbineGlow", "coreAfterburner", "haltStrobe"]) {
+    assert.deepEqual(ignitionPulseSpec(subtleMp, kind), {
+      from: 0.68,
+      to: 0.95,
+      period: 2400,
+      easing: "ease-in-out",
+    });
+  }
+  assert.equal(ignitionPulseSpec(subtleMp, "shiftRedline"), null);
+  assert.equal(ignitionPulseSpec(subtleMp, "shiftBoost"), null);
+  assert.equal(ignitionPulseSpec(subtleMp, "modePaddle"), null);
+
   // Positional sweeps (optical scanline + counter-phase HUD rail verniers) are FULL-only
   const scan = standbySweepSpec(fullMp, "scanline", 10, 170);
   assert.deepEqual(scan, { from: 10, to: 170, period: 6800, easing: "ease-in-out" });
@@ -3342,14 +3381,15 @@ test("renderBayArmorFrame renders distinct harness/neural/workspace armor layers
   }
 });
 
-test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock keys, guarded halt, ordnance switch", async () => {
+test("MK-XI // SOLAR ECLIPSE primitives: bulkheads, dogleg seam, pure obsidian cells, magnetic beams, inverted halt monolith, ordnance switch", async () => {
   const { registerHooks } = await import("node:module");
   const gpuiKitStub =
     "data:text/javascript," +
     encodeURIComponent(
-      `const mk = (kind) => {
+      `const mk = (kind, arg = null) => {
         const node = {
           kind,
+          arg,
           calls: [],
           kids: [],
           when(cond, fn) { if (cond) fn(proxy); return proxy; },
@@ -3360,6 +3400,7 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
         };
         const proxy = new Proxy(node, {
           get(t, prop) {
+            if (prop === "cursor") throw new TypeError("unknown element method 'cursor'");
             if (prop in t) return t[prop];
             return (...args) => { t.calls.push([String(prop), ...args]); return proxy; };
           },
@@ -3368,9 +3409,10 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
       };
       export const div = () => mk("div");
       export const image = () => mk("image");
-      export const svg = () => mk("svg");
+      export const svg = (p) => mk("svg", p);
       export const PathBuilder = { fill: () => mk("fill"), stroke: () => mk("stroke") };
       export const Background = {
+        stop: (col, pct) => ({ type: "stop", col, pct }),
         linear_gradient: (...args) => ({ type: "linear_gradient", args }),
         pattern_slash: (...args) => ({ type: "pattern_slash", args }),
         checkerboard: (...args) => ({ type: "checkerboard", args }),
@@ -3400,7 +3442,7 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
       export const h_flex = () => mk("h_flex");
       export const v_flex = () => mk("v_flex");
       export const HoverCard = {};
-      export const Popover = {};`,
+      export const Popover = { new: (id) => mk("Popover").id(id) };`,
     );
   const herdrStub =
     "data:text/javascript," +
@@ -3478,7 +3520,7 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
     assert.equal(chromeMod.MONOLITH_SURFACE.switchCapBg, "#040406");
     assert.equal(chromeMod.MONOLITH_SURFACE.switchCapHover, "#040406");
 
-    // renderBulkheadSection
+    // renderBulkheadSection (MK-XI slimmed hairline rail & #1d1d20 neutral carbon top seam)
     const sec = chromeMod.renderBulkheadSection({
       id: "sec-1",
       topSeam: true,
@@ -3489,26 +3531,60 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
     });
     assert.ok(hasCall(sec, "id", "sec-1"));
     assert.ok(hasCall(sec, "bg", "#040406"));
-    assert.ok(sec.kids.some((c) => hasCall(c, "bg", "#181a22") && hasCall(c, "h", 1)));
+    assert.ok(sec.kids.some((c) => hasCall(c, "bg", "#1d1d20") && hasCall(c, "h", 1)));
     assert.ok(sec.kids.some((c) => hasCall(c, "bg", "#000000") && hasCall(c, "h", 1)));
-    assert.ok(sec.kids.some((c) => hasCall(c, "bg", "#e35d3c") && hasCall(c, "w", 2)));
+    assert.ok(sec.kids.some((c) => hasCall(c, "bg", "#e35d3c") && hasCall(c, "w", 1)));
     assert.ok(sec.kids.some((c) => c?.kind === "marker"));
 
-    // renderDoglegSeam (painted)
+    // renderBulkheadLabelRow (MK-XI rounded_full 6.5px dot, 10.5px label, 9.5px tag, #1d1d20 neutral carbon rule)
+    const labelRowIdle = chromeMod.renderBulkheadLabelRow({
+      id: "lbl-idle",
+      label: "status",
+      tag: "01",
+      active: false,
+    });
+    assert.ok(hasCall(labelRowIdle, "id", "lbl-idle"));
+    assert.ok(
+      findAll(labelRowIdle, (n) => hasCall(n, "size", 6.5) && hasCall(n, "rounded_full") && hasCall(n, "border_color", "#3d3c3a")).length === 1,
+      "inactive bulkhead label row must render 6.5px rounded_full hollow circle",
+    );
+    assert.ok(
+      findAll(labelRowIdle, (n) => hasCall(n, "text_size", 10.5) && hasText(n, "STATUS")).length === 1,
+      "bulkhead label row must render 10.5px uppercase label",
+    );
+    assert.ok(
+      findAll(labelRowIdle, (n) => hasCall(n, "text_size", 9.5) && hasText(n, "01")).length === 1,
+      "bulkhead label row must render 9.5px tag",
+    );
+    assert.ok(
+      findAll(labelRowIdle, (n) => hasCall(n, "h", 1) && hasCall(n, "bg", "#1d1d20")).length === 1,
+      "bulkhead label row must render #1d1d20 neutral carbon hairline rule",
+    );
+    const labelRowActive = chromeMod.renderBulkheadLabelRow({
+      label: "active",
+      active: true,
+      accentCol: "#e35d3c",
+    });
+    assert.ok(
+      findAll(labelRowActive, (n) => hasCall(n, "size", 6.5) && hasCall(n, "rounded_full") && hasCall(n, "bg", "#e35d3c")).length === 1,
+      "active bulkhead label row must render filled 6.5px rounded_full accent circle",
+    );
+
+    // renderDoglegSeam (painted: ≥4 vector paths incl. #171a23 hairline, accent thread, #ebe5d8 datum tick)
     painted.length = 0;
     const dogleg = chromeMod.renderDoglegSeam({ height: 12, splitPct: 44, accentCol: "#e35d3c" });
     assert.ok(hasCall(dogleg, "h", 12));
     assert.ok(hasCall(dogleg, "bg", "#040406"));
-    assert.ok(painted.length >= 4, "dogleg seam should paint lower polygon, seam stroke, blade glow, and core");
-    assert.ok(painted.some((e) => e.paint === "#1d1f27"), "dogleg seam stroke must be #1d1f27");
-    assert.ok(painted.some((e) => e.paint === "#e35d3c"), "dogleg seam must ignite diagonal accent blade");
-    assert.ok(painted.some((e) => e.paint === "#ffffffaa"), "dogleg seam must include #ffffffaa filament core");
+    assert.ok(painted.length >= 4, "dogleg seam should paint lower polygon, hairline, accent thread, and datum tick");
+    assert.ok(painted.some((e) => e.paint === "#171a23"), "dogleg seam hairline must be #171a23");
+    assert.ok(painted.some((e) => e.paint === "#e35d3c"), "dogleg seam must ignite solid accent thread");
+    assert.ok(painted.some((e) => e.paint === "#ebe5d8"), "dogleg seam must paint #ebe5d8 datum tick");
 
     // renderDoglegSeam (fallback)
     globalThis.window = {};
     const doglegFb = chromeMod.renderDoglegSeam({ height: 10, lowerBg: "#040406" });
     assert.ok(hasCall(doglegFb, "bg", "#040406"));
-    assert.equal(doglegFb.kids.length, 2);
+    assert.equal(doglegFb.kids.length, 1);
 
     // Restore painter
     globalThis.window = {
@@ -3525,7 +3601,11 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
       },
     };
 
-    // renderObsidianLightKey (unlit, hovered, lit chamfered + eyebrow) — zero interior fill wash
+    // Faceted polygon helper sanity: 8-sided octagon & 6-sided lozenge
+    assert.equal(lensMod.buildFacetedPolygonPoints({ shape: "octagon" }).length, 8);
+    assert.equal(lensMod.buildFacetedPolygonPoints({ shape: "lozenge" }).length, 6);
+
+    // renderObsidianLightKey: MK-X orthogonal cell (h=34), 11px bold label, rounded_full capsule light-bar, ZERO paint_path
     painted.length = 0;
     const lightKeyOff = lensMod.renderObsidianLightKey({
       id: "lk-off",
@@ -3533,11 +3613,23 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
       lit: false,
       bladeSide: "left",
     });
+    assert.equal(painted.length, 0, "lightKeyOff must emit ZERO paint_path calls");
+    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "lightKeyOff must emit ZERO linear_gradient");
+    assert.ok(!painted.some((e) => e.paint?.type === "pattern_slash"), "lightKeyOff must emit ZERO pattern_slash");
     assert.ok(hasCall(lightKeyOff, "bg", "#040406"));
-    assert.ok(hasCall(lightKeyOff, "border_color", "#1f2129"));
-    assert.ok(lightKeyOff.kids.some((c) => hasCall(c, "bg", "#282b34") && hasCall(c, "w", 1.5)));
-    assert.equal(painted.length, 0, "unlit non-chamfered light key must not paint wash");
+    assert.ok(hasCall(lightKeyOff, "h", 34), "MK-XI default light key height must be 34");
+    assert.ok(hasCall(lightKeyOff, "border_1"), "orthogonal light key must use crisp border_1");
+    assert.ok(hasCall(lightKeyOff, "border_color", "#1d1d20"), "unlit light key must use #1d1d20 neutral carbon border");
+    assert.ok(
+      findAll(lightKeyOff, (n) => hasCall(n, "text_size", 11) && hasCall(n, "font_bold") && hasText(n, "MODE")).length === 1,
+      "unlit light key must render 11px bold label",
+    );
+    assert.ok(
+      findAll(lightKeyOff, (n) => hasCall(n, "w", 12) && hasCall(n, "h", 2) && hasCall(n, "rounded_full") && hasCall(n, "bg", "#222226")).length === 1,
+      "unlit light key must render w(12) rounded_full centered capsule light-bar",
+    );
 
+    painted.length = 0;
     const lightKeyHover = lensMod.renderObsidianLightKey({
       id: "lk-hover",
       label: "MODE",
@@ -3545,10 +3637,14 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
       hovered: true,
       bladeSide: "left",
     });
+    assert.equal(painted.length, 0, "lightKeyHover must emit ZERO paint_path calls");
     assert.ok(hasCall(lightKeyHover, "bg", "#040406"), "hovered light key must stay pure #040406 black");
-    assert.ok(hasCall(lightKeyHover, "border_color", "#cbd5e1b0"), "hovered light key must show #cbd5e1b0 bright rim");
-    assert.ok(lightKeyHover.kids.some((c) => hasCall(c, "bg", "#686e7c") && hasCall(c, "w", 1.5)));
+    assert.ok(
+      findAll(lightKeyHover, (n) => hasCall(n, "id", "lk-hover-bar") && hasCall(n, "w", 28) && hasCall(n, "h", 2.5) && hasCall(n, "rounded_full") && hasCall(n, "bg", "#e35d3ccc")).length === 1,
+      "hovered light key must expand capsule light-bar to w(28) h(2.5) and brighten to #e35d3ccc",
+    );
 
+    painted.length = 0;
     const lightKeyLit = lensMod.renderObsidianLightKey({
       id: "lk-on",
       eyebrow: "MODEL",
@@ -3556,20 +3652,28 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
       lit: true,
       bladeCol: "#5cd6b3",
       bladeSide: "left",
-      cutTL: 20,
-      cutBR: 20,
       pulse: { from: 0.4, to: 1, period: 1000, easing: "ease-in-out" },
     });
-    assert.ok(painted.some((e) => e.paint === "#040406"), "chamfered light key must stay pure #040406 black");
-    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "lit light key must NOT paint linear_gradient wash");
-    assert.ok(lightKeyLit.kids.some((c) => hasCall(c, "bg", "#5cd6b3") && hasCall(c, "w", 2)));
-    assert.ok(lightKeyLit.kids.some((c) => hasCall(c, "bg", "#ffffffa8") && hasCall(c, "w", 1)));
+    assert.equal(painted.length, 0, "lightKeyLit must emit ZERO paint_path calls");
+    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "lit light key must paint ZERO linear_gradient washes");
+    assert.ok(!painted.some((e) => e.paint?.type === "pattern_slash"), "lit light key must NOT paint pattern_slash");
+    assert.ok(hasCall(lightKeyLit, "bg", "#040406"), "lit light key must stay pure #040406 black");
+    assert.ok(hasCall(lightKeyLit, "h", 34), "MK-XI default light key height must be 34");
+    assert.ok(hasCall(lightKeyLit, "border_color", "#5cd6b366"), "lit light key must tint border_color");
+    assert.ok(
+      findAll(lightKeyLit, (n) => hasCall(n, "text_size", 11) && hasCall(n, "font_bold") && hasText(n, "gemini-helium")).length === 1,
+      "lit light key must render 11px bold value label",
+    );
+    assert.ok(
+      findAll(lightKeyLit, (n) => hasCall(n, "w", 26) && hasCall(n, "h", 2) && hasCall(n, "rounded_full") && hasCall(n, "bg", "#5cd6b3")).length === 1,
+      "lit light key must render w(26) rounded_full centered capsule light-bar",
+    );
 
-    // renderAnnunciatorPlate dead-front vs lit pure-black light-blade (zero wash/slash)
+    // renderAnnunciatorPlate dead-front vs lit Scheme B (ZERO gradient, ZERO slash)
     painted.length = 0;
     const plateOff = lensMod.renderAnnunciatorPlate({ label: "THINK", lit: false, color: "#e35d3c" });
     assert.ok(hasCall(plateOff, "bg", "#040406"));
-    assert.ok(plateOff.kids.some((c) => hasCall(c, "bg", "#282b34") && hasCall(c, "h", 1.5)));
+    assert.ok(plateOff.kids.some((c) => hasCall(c, "bg", "#262932") && hasCall(c, "h", 1.5)));
     assert.equal(painted.length, 0, "dead-front plate must not paint phosphor gradient");
 
     const plateLit = lensMod.renderAnnunciatorPlate({
@@ -3582,114 +3686,222 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
     assert.ok(hasCall(plateLit, "bg", "#040406"), "lit annunciator plate must stay pure #040406 black");
     assert.ok(hasCall(plateLit, "border_color", "#5cd6b398"), "lit annunciator plate must show 1px colored bright rim");
     assert.ok(
-      plateLit.kids.some((c) => hasCall(c, "bg", "#5cd6b3") && hasCall(c, "h", 2.5)),
-      "lit plate must ignite 2.5px top emissive light-blade",
+      plateLit.kids.some((c) => hasCall(c, "bg", "#5cd6b3") && hasCall(c, "h", 3)),
+      "lit plate must ignite 3px solid top bar",
     );
     assert.ok(
-      plateLit.kids.some((c) => hasCall(c, "bg", "#ffffffaa") && hasCall(c, "h", 1)),
-      "lit plate light-blade must include hot filament core",
+      plateLit.kids.some((c) => hasCall(c, "bg", "#5cd6b3") && hasCall(c, "w", 4)),
+      "lit plate must ignite 4px solid left block",
     );
     assert.ok(
       !painted.some((e) => e.paint?.type === "linear_gradient"),
-      "lit plate must NOT paint linear_gradient wash",
+      "lit plate must paint ZERO linear_gradient washes",
     );
     assert.ok(
       !painted.some((e) => e.paint?.type === "pattern_slash"),
       "lit plate must NOT paint pattern_slash",
     );
 
-    // renderMasterAnnunciatorBank: asymmetric stepped laser light-hood + caution override + activeTool
+    // renderMasterAnnunciatorBank: MK-XI architectural header (h=44), #1d1d20 seam, 8px rounded_full lens, 12.5px bold text, magnetic sliding phase beam, ZERO paint_path
+    painted.length = 0;
+    const bankIdle = lensMod.renderMasterAnnunciatorBank({
+      phase: "idle",
+      isWorking: false,
+      mp: { spring: true, ambient: true },
+    });
+    assert.equal(painted.length, 0, "bankIdle must emit ZERO paint_path calls");
+    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "idle annunciator bank must paint ZERO linear_gradient wash");
+    assert.ok(!painted.some((e) => e.paint?.type === "pattern_slash"), "idle annunciator bank must emit ZERO pattern_slash");
+    assert.ok(hasCall(bankIdle, "bg", "#040406"));
+    assert.ok(hasCall(bankIdle, "border_color", "#1d1d20"), "annunciator bank must use #1d1d20 neutral carbon seam");
+    assert.ok(hasCall(bankIdle.kids[0], "h", 44), "MK-XI idle annunciator main hood must be h(44)");
+    assert.ok(
+      findAll(bankIdle, (n) =>
+        hasCall(n, "id", "deck-master-annunciator-lens") &&
+        hasCall(n, "size", 8) &&
+        hasCall(n, "rounded_full") &&
+        hasCall(n, "border_color", "#84aca0") &&
+        n?.calls?.some(([name, prop, opts]) => name === "loop" && prop === "opacity" && opts?.period === 2800),
+      ).length === 1,
+      "idle bank must render 8px rounded_full standby lens circle with 2800ms opacity breath",
+    );
+    assert.ok(
+      findAll(bankIdle, (n) => hasCall(n, "text_size", 12.5) && hasCall(n, "font_bold") && hasText(n, "STANDBY")).length === 1,
+      "idle bank must render 12.5px bold STANDBY headline",
+    );
+    assert.ok(
+      hasText(bankIdle, "THK") && hasText(bankIdle, "EXE") && hasText(bankIdle, "STR"),
+      "idle hood should show inline THK / EXE / STR micro-cells",
+    );
+    assert.ok(
+      findAll(bankIdle, (n) => hasCall(n, "id", "deck-master-annunciator-phase-beam") && hasCall(n, "w", 0) && n?.calls?.some(([name, prop]) => name === "spring" && prop === "left")).length === 1,
+      "idle hood must mount shared magnetic phase beam with spring('left') at w(0)",
+    );
+
     painted.length = 0;
     const bankStd = lensMod.renderMasterAnnunciatorBank({
       phase: "thinking",
       isWorking: true,
       activeTool: { name: "read", target: "foo.js" },
       activeToolElapsedText: "1.2s",
+      turnElapsedText: "4.2s",
+      mp: { frames: true, spring: true },
     });
+    assert.equal(painted.length, 0, "bankStd must emit ZERO paint_path calls");
+    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "active hood must paint ZERO linear_gradient wash");
+    assert.ok(!painted.some((e) => e.paint?.type === "pattern_slash"), "active hood must NOT paint pattern_slash");
     assert.ok(hasCall(bankStd, "bg", "#040406"));
-    assert.equal(bankStd.kids.length, 2, "standard bank should render stepped light-hood + active tool laser line");
-    assert.ok(hasText(bankStd, "THINKING"), "thinking hood should show THINKING callsign");
+    assert.equal(bankStd.kids.length, 2, "standard bank should render main hood + active tool strip");
+    assert.ok(hasCall(bankStd.kids[0], "h", 44), "MK-XI annunciator main hood must be h(44)");
+    assert.ok(
+      findAll(bankStd, (n) => hasCall(n, "size", 8) && hasCall(n, "rounded_full") && hasCall(n, "bg", "#e35d3c")).length === 1,
+      "active bank must render filled 8px rounded_full lens circle",
+    );
+    assert.ok(
+      findAll(bankStd, (n) => hasCall(n, "text_size", 12.5) && hasCall(n, "font_bold") && hasText(n, "THINKING")).length === 1,
+      "thinking hood should show 12.5px bold THINKING headline",
+    );
+    assert.ok(
+      findAll(bankStd, (n) => n?.calls?.some(([name]) => name === "frames")).length > 0,
+      "active bank must render double-pulse .frames() beacon",
+    );
     assert.ok(
       hasText(bankStd, "THK") && hasText(bankStd, "EXE") && hasText(bankStd, "STR"),
-      "stepped hood should show inline THK / EXE / STR micro-index",
+      "hood should show inline THK / EXE / STR micro-cells",
     );
     assert.ok(
-      !painted.some((e) => e.paint?.type === "linear_gradient"),
-      "active hood must NOT paint downward linear_gradient wash",
-    );
-    assert.ok(
-      painted.some((e) => e.paint === "#ffffff99"),
-      "active hood must include #ffffff99 filament core",
+      findAll(bankStd, (n) =>
+        hasCall(n, "id", "deck-master-annunciator-phase-beam") &&
+        hasCall(n, "w", 20) &&
+        hasCall(n, "bg", "#e35d3c") &&
+        n?.calls?.some(([name, prop]) => name === "spring" && prop === "left") &&
+        n?.calls?.some(([name, prop]) => name === "spring" && prop === "width"),
+      ).length === 1,
+      "active hood must ignite magnetic sliding phase beam (w=20) with spring('left') and spring('width')",
     );
 
+    painted.length = 0;
     const bankOverride = lensMod.renderMasterAnnunciatorBank({
       pendingAsk: { title: "Approve edit" },
       tacticalAlert: "intercept",
+      mp: { frames: true },
     });
+    assert.equal(painted.length, 0, "bankOverride must emit ZERO paint_path calls");
     assert.equal(bankOverride.kids.length, 1);
     const overrideBar = bankOverride.kids[0];
     assert.ok(hasCall(overrideBar, "id", "deck-master-annunciator-override"));
-    assert.ok(hasCall(overrideBar, "bg", "#040406"));
+    assert.ok(hasCall(overrideBar, "h", 44), "override channel must be h(44)");
     assert.ok(
-      overrideBar.kids.some((c) => hasCall(c, "top", 0) && hasCall(c, "h", 2)) &&
-        overrideBar.kids.some((c) => hasCall(c, "bottom", 0) && hasCall(c, "h", 2)),
-      "override hood must have dual top & bottom glowing light-blades",
+      findAll(overrideBar, (n) => n?.calls?.some(([name]) => name === "frames")).length > 0,
+      "override bank must render double-pulse .frames() beacon",
     );
 
-    // renderInterlockKeyBank: borderless pure black well + chamfered triggers (zero interior wash)
+    // renderInterlockKeyBank: MK-XI flush cells (h=46), 1px x 18px #1d1d20 hairlines, 12.5px bold labels, shared magnetic sliding beams, ZERO paint_path
     painted.length = 0;
     const interlockH = lensMod.renderInterlockKeyBank({
+      energized: true,
+      bankWidthPx: 216,
+      mp: { spring: true },
       items: [
         { id: "k-off", label: "PLAN", latched: false },
         { id: "k-hov", label: "REV", latched: false, hovered: true },
         { id: "k-on", label: "EXEC", latched: true },
       ],
     });
+    assert.equal(painted.length, 0, "interlockH must emit ZERO paint_path calls");
+    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "interlock bank must paint ZERO linear_gradient washes");
+    assert.ok(!painted.some((e) => e.paint?.type === "pattern_slash"), "interlock bank must NOT paint pattern_slash");
     assert.equal(interlockH.kind, "h_flex");
-    assert.ok(hasCall(interlockH, "bg", "#040406"));
-    assert.ok(!hasCall(interlockH, "border_1"), "interlock well must NOT have outer border_1");
+    assert.ok(hasCall(interlockH, "bg", "#040406"), "interlock well must use #040406 bg");
+    assert.ok(hasCall(interlockH, "h", 46), "MK-XI interlock bank height must be 46");
     assert.ok(
-      painted.some((e) => e.paint === "#282b34"),
-      "unlatched interlock trigger should paint dormant #282b34 left slit clipped to chamfer",
+      interlockH.kids.filter((c) => hasCall(c, "w", 1) && hasCall(c, "h", 18) && hasCall(c, "bg", "#1d1d20")).length === 2,
+      "3 flush interlock cells must be separated by 2 crisp 1px x 18px #1d1d20 neutral carbon hairlines",
+    );
+    const kOff = interlockH.kids.find((c) => hasCall(c, "id", "k-off"));
+    const kHov = interlockH.kids.find((c) => hasCall(c, "id", "k-hov"));
+    const kOn = interlockH.kids.find((c) => hasCall(c, "id", "k-on"));
+    assert.ok(hasCall(kOff, "h", 46) && hasCall(kOn, "h", 46), "MK-XI interlock cells must be h(46)");
+    assert.ok(
+      findAll(interlockH, (n) => hasCall(n, "text_size", 12.5) && hasCall(n, "font_bold")).length === 3,
+      "all interlock cells must render 12.5px bold labels",
     );
     assert.ok(
-      painted.some((e) => e.paint === "#cbd5e1b0"),
-      "hovered interlock trigger must stroke #cbd5e1b0 bright rim",
+      findAll(kOff, (n) =>
+        hasCall(n, "id", "k-off-detent") &&
+        hasCall(n, "w", 10) &&
+        hasCall(n, "h", 1.5) &&
+        hasCall(n, "bg", "#222226") &&
+        hasCall(n, "opacity", 1) &&
+        n?.calls?.some(([name, prop]) => name === "spring" && prop === "width"),
+      ).length === 1,
+      "inactive interlock cell must mount capacitive 10px x 1.5px #222226 detent tick with spring('width')",
     );
     assert.ok(
-      painted.some((e) => e.paint === "#040406"),
-      "interlock triggers must fill with pure #040406 black",
+      findAll(kHov, (n) =>
+        hasCall(n, "id", "k-hov-detent") &&
+        hasCall(n, "w", 36) &&
+        hasCall(n, "h", 2.5) &&
+        hasCall(n, "bg", "#e35d3ccc") &&
+        hasCall(n, "opacity", 1) &&
+        n?.calls?.some(([name, prop]) => name === "spring" && prop === "width"),
+      ).length === 1,
+      "inactive hovered interlock cell must expand capacitive detent tick to 36px x 2.5px #e35d3ccc with spring('width')",
     );
     assert.ok(
-      !painted.some((e) => e.paint?.type === "linear_gradient"),
-      "latched interlock trigger must NOT paint linear_gradient wash",
+      findAll(kOn, (n) => hasCall(n, "id", "k-on-detent") && hasCall(n, "opacity", 0)).length === 1,
+      "active interlock cell must keep detent permanently mounted at opacity(0)",
     );
+    const beamLive = findAll(interlockH, (n) =>
+      hasCall(n, "id", "deck-interlock-bank-magnetic-beam") &&
+      hasCall(n, "rounded_full") &&
+      hasCall(n, "bg", "#e35d3c") &&
+      n?.calls?.some(([name, prop]) => name === "spring" && prop === "left") &&
+      n?.calls?.some(([name, prop]) => name === "spring" && prop === "width"),
+    );
+    const topBeamLive = findAll(interlockH, (n) =>
+      hasCall(n, "id", "deck-interlock-bank-magnetic-top-beam") &&
+      hasCall(n, "top", 0) &&
+      hasCall(n, "h", 2) &&
+      hasCall(n, "bg", "#e35d3c") &&
+      n?.calls?.some(([name, prop]) => name === "spring" && prop === "left") &&
+      n?.calls?.some(([name, prop]) => name === "spring" && prop === "width"),
+    );
+    assert.equal(beamLive.length, 1, "horizontal interlock bank must mount shared magnetic bottom beam with spring('left') & spring('width')");
+    assert.equal(topBeamLive.length, 1, "horizontal interlock bank must mount shared magnetic top beam with spring('left') & spring('width')");
+    assert.ok(hasCall(beamLive[0], "w", 58), "energized magnetic beam must expand to slotW - 14 (72 - 14 = 58)");
+    assert.ok(hasCall(topBeamLive[0], "w", 72), "energized magnetic top beam must expand to full slotW (72)");
 
-    // Verify !canPaint fallback clips both dormant slit and active blade at top("24%")
-    const savedPaintPath = globalThis.window.paint_path;
-    try {
-      globalThis.window.paint_path = undefined;
-      const interlockFallback = lensMod.renderInterlockKeyBank({
-        items: [
-          { id: "fb-off", label: "PLAN", latched: false },
-          { id: "fb-on", label: "EXEC", latched: true },
-        ],
-      });
-      assert.ok(
-        interlockFallback.kids[0].kids.some(
-          (c) => hasCall(c, "top", "24%") && hasCall(c, "bg", "#282b34") && hasCall(c, "w", 1.5),
-        ),
-        "!canPaint unlatched interlock trigger should clip dormant #282b34 slit at top 24%",
-      );
-      assert.ok(
-        interlockFallback.kids[1].kids.some(
-          (c) => hasCall(c, "top", "24%") && hasCall(c, "w", 2.5),
-        ),
-        "!canPaint active interlock trigger should clip light-blade at top 24%",
-      );
-    } finally {
-      globalThis.window.paint_path = savedPaintPath;
-    }
+    // Standby latched interlock key: narrower magnetic bottom beam, top beam collapsed to w(0)
+    painted.length = 0;
+    const interlockStandby = lensMod.renderInterlockKeyBank({
+      energized: false,
+      bankWidthPx: 216,
+      mp: { spring: true, ambient: true },
+      items: [
+        { id: "k-sb-0", label: "PLAN", latched: true },
+        { id: "k-sb-1", label: "REV", latched: false },
+        { id: "k-sb-2", label: "EXEC", latched: false },
+      ],
+    });
+    assert.equal(painted.length, 0, "interlockStandby must emit ZERO paint_path calls");
+    assert.ok(
+      findAll(interlockStandby, (n) =>
+        hasCall(n, "id", "deck-interlock-bank-magnetic-beam") &&
+        hasCall(n, "w", 35) &&
+        n?.calls?.some(([name, prop]) => name === "spring" && prop === "left") &&
+        n?.calls?.some(([name, prop]) => name === "spring" && prop === "width") &&
+        n?.calls?.some(([name, prop, opts]) => name === "loop" && prop === "opacity" && opts?.period === 2800),
+      ).length === 1,
+      "standby latched interlock bank must contract magnetic beam to ~48% of slotW (35) with 2800ms opacity breath",
+    );
+    assert.ok(
+      findAll(interlockStandby, (n) =>
+        hasCall(n, "id", "deck-interlock-bank-magnetic-top-beam") &&
+        hasCall(n, "w", 0),
+      ).length === 1,
+      "standby latched interlock bank must collapse magnetic top beam to w(0)",
+    );
 
     const interlockV = lensMod.renderInterlockKeyBank({
       id: "stack-v",
@@ -3702,70 +3914,410 @@ test("MK-IV console primitives: bulkheads, dogleg seam, annunciators, interlock 
     assert.equal(interlockV.kind, "v_flex");
     assert.ok(hasCall(interlockV.kids[0], "w_full"));
 
-    // renderGuardedKillSwitch: safe vs armed dual crimson blades (zero hatch/wash)
+    // renderGuardedKillSwitch: MK-XI right architectural cell (h=46, w=88), #040406 safe -> solid #d94e47 inverted monolith with #040406 ink when armed, ZERO paint_path
     painted.length = 0;
-    const haltSafe = lensMod.renderGuardedKillSwitch({ armed: false });
+    const haltSafe = lensMod.renderGuardedKillSwitch({ armed: false, mp: { spring: true } });
+    assert.equal(painted.length, 0, "haltSafe must emit ZERO paint_path calls");
+    assert.ok(!painted.some((e) => e.paint?.type === "pattern_slash"), "safe guard must NOT draw pattern_slash hatch");
+    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "safe guard must NOT paint linear_gradient wash");
+    assert.ok(hasCall(haltSafe, "h", 46), "MK-XI guarded kill switch height must be 46");
+    assert.ok(hasCall(haltSafe, "w", 88), "MK-XI guarded kill switch width must be 88");
+    assert.ok(hasCall(haltSafe, "bg", "#040406"), "safe kill switch must use pure #040406 bg");
+    assert.ok(hasCall(haltSafe, "border_color", "#1d1d20"), "safe kill switch must use #1d1d20 neutral border");
     assert.ok(hasCall(haltSafe, "cursor_default"));
-    assert.ok(hasCall(haltSafe, "bg", "#040406"));
-    assert.ok(hasCall(haltSafe, "border_color", "#181a21"));
     assert.ok(
-      !painted.some((e) => e.paint?.type === "pattern_slash"),
-      "safe guard must NOT draw pattern_slash hatch",
+      findAll(haltSafe, (n) => hasCall(n, "size", 7) && hasCall(n, "rounded_full") && hasCall(n, "border_color", "#3a3a3e")).length === 1,
+      "safe kill switch must render 7px rounded_full hollow circle",
     );
-    assert.ok(hasText(haltSafe, "HALT"), "safe guard must render dim HALT stencil");
+    assert.ok(
+      findAll(haltSafe, (n) => hasCall(n, "text_size", 11.5) && hasCall(n, "text_color", "#4a4947") && hasText(n, "HALT")).length === 1,
+      "safe kill switch must render 11.5px muted HALT label",
+    );
 
     let triggered = false;
     painted.length = 0;
     const haltArmed = lensMod.renderGuardedKillSwitch({
       armed: true,
+      mp: { spring: true },
       onTrigger: () => { triggered = true; },
     });
+    assert.equal(painted.length, 0, "haltArmed must emit ZERO paint_path calls");
+    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "armed halt switch must paint ZERO linear_gradient wash");
+    assert.ok(!painted.some((e) => e.paint?.type === "pattern_slash"), "armed halt switch must NOT paint pattern_slash");
+    assert.ok(hasCall(haltArmed, "h", 46) && hasCall(haltArmed, "w", 88));
+    assert.ok(hasCall(haltArmed, "bg", "#d94e47"), "armed halt switch must render solid #d94e47 monolith block");
+    assert.ok(hasCall(haltArmed, "border_color", "#d94e47"));
     assert.ok(hasCall(haltArmed, "cursor_pointer"));
-    assert.ok(hasCall(haltArmed, "bg", "#040406"), "armed halt switch must stay pure #040406 black");
-    assert.ok(hasCall(haltArmed, "border_color", "#c9595698"), "armed halt switch must show crimson bright rim");
     assert.ok(
-      haltArmed.kids.some((c) => hasCall(c, "top", 0) && hasCall(c, "bg", "#c95956")) &&
-        haltArmed.kids.some((c) => hasCall(c, "bottom", 0) && hasCall(c, "bg", "#c95956")),
-      "armed halt switch must ignite dual #c95956 crimson light-blades",
+      findAll(haltArmed, (n) => hasCall(n, "size", 7.5) && hasCall(n, "bg", "#040406")).length === 1,
+      "armed kill switch must render inverted #040406 7.5px stop block",
     );
     assert.ok(
-      haltArmed.kids.some((c) => hasCall(c, "bg", "#ffccc888") && hasCall(c, "h", 1)),
-      "armed halt switch must include #ffccc888 filament core",
-    );
-    assert.ok(
-      !painted.some((e) => e.paint?.type === "linear_gradient"),
-      "armed halt switch must NOT paint linear_gradient wash",
+      findAll(haltArmed, (n) => hasCall(n, "text_size", 12) && hasCall(n, "font_weight", 800) && hasCall(n, "text_color", "#040406") && hasText(n, "HALT")).length === 1,
+      "armed kill switch must render 12px weight 800 inverted #040406 HALT label",
     );
     const clickCall = haltArmed.calls.find(([n]) => n === "on_click");
     assert.ok(clickCall, "armed halt switch must wire on_click");
     clickCall[1]({}, { stop_propagation() {} });
     assert.equal(triggered, true);
 
-    // renderOrdnanceSwitchKey: 65°-slanted parallelogram pure #040406 black pylon blades
+    // renderOrdnanceSwitchKey: MK-XI architectural cell (h=54), SCOUT/IMPLEMENT/REVIEW eyebrows (9px bold + 6px dot), 16px bold metric, live bottom energy bar, ZERO paint_path
     painted.length = 0;
     const swIdle = shapesMod.renderOrdnanceSwitchKey({ id: "sw-sct", code: "SCT", liveCount: 0, settledCount: 3 });
+    assert.equal(painted.length, 0, "swIdle must emit ZERO paint_path calls");
+    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "idle latch must NOT paint linear_gradient wash");
+    assert.ok(!painted.some((e) => e.paint?.type === "pattern_slash"), "idle latch must NOT paint pattern_slash");
     assert.ok(hasCall(swIdle, "id", "sw-sct"));
-    assert.ok(painted.some((e) => e.paint === "#040406"), "idle pylon must fill with pure #040406 black");
-    assert.ok(painted.some((e) => e.paint === "#282b34"), "idle pylon must stroke #282b34 dormant leading edge");
-    assert.ok(hasText(swIdle, "3"), "idle pylon must show settled count");
+    assert.ok(hasCall(swIdle, "h", 54), "MK-XI ordnance switch height must be 54");
+    assert.ok(hasCall(swIdle, "bg", "#040406"), "idle ordnance switch must use pure #040406 bg");
+    assert.ok(
+      findAll(swIdle, (n) => hasCall(n, "size", 6) && hasCall(n, "rounded_full")).length === 1,
+      "ordnance switch must render 6px rounded_full eyebrow dot",
+    );
+    assert.ok(
+      findAll(swIdle, (n) => hasCall(n, "text_size", 9) && hasCall(n, "font_bold") && hasText(n, "SCOUT")).length === 1,
+      "SCT code must map to 9px bold SCOUT eyebrow",
+    );
+    assert.ok(
+      findAll(swIdle, (n) => hasCall(n, "text_size", 16) && hasCall(n, "font_bold") && hasText(n, "3")).length === 1,
+      "idle latch must show 16px bold settled count",
+    );
+    assert.ok(
+      findAll(swIdle, (n) =>
+        hasCall(n, "id", "sw-sct-energy-bar") &&
+        hasCall(n, "w", 12) &&
+        hasCall(n, "h", 2) &&
+        hasCall(n, "rounded_full") &&
+        n?.calls?.some(([name, prop]) => name === "spring" && prop === "width"),
+      ).length === 1,
+      "idle unhovered ordnance switch must permanently mount w(12) energy bar with spring('width')",
+    );
 
     painted.length = 0;
     const swHover = shapesMod.renderOrdnanceSwitchKey({ id: "sw-sct-h", code: "SCT", hovered: true });
-    assert.ok(painted.some((e) => e.paint === "#040406"), "hovered pylon must stay pure #040406 black");
-    assert.ok(painted.some((e) => e.paint === "#cbd5e1b0"), "hovered pylon must stroke #cbd5e1b0 bright rim");
+    assert.equal(painted.length, 0, "swHover must emit ZERO paint_path calls");
+    assert.ok(
+      findAll(swHover, (n) =>
+        hasCall(n, "id", "sw-sct-h-energy-bar") &&
+        hasCall(n, "w", 48) &&
+        hasCall(n, "h", 2.5) &&
+        hasCall(n, "rounded_full") &&
+        n?.calls?.some(([name, prop]) => name === "spring" && prop === "width"),
+      ).length === 1,
+      "hovered ordnance switch must expand energy bar to w(48) h(2.5) with spring('width')",
+    );
 
     painted.length = 0;
     const swLive = shapesMod.renderOrdnanceSwitchKey({ id: "sw-imp", code: "IMP", liveCount: 2, accentCol: "#e35d3c" });
-    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "live pylon must NOT paint linear_gradient wash");
-    assert.ok(painted.some((e) => e.paint === "#e35d3c"), "live pylon must ignite leading-edge light-blade");
-    assert.ok(painted.some((e) => e.paint === "#ffffff99"), "live pylon must include #ffffff99 hot filament core");
-    assert.ok(hasText(swLive, "2"), "live pylon blade must show live count");
+    assert.equal(painted.length, 0, "swLive must emit ZERO paint_path calls");
+    assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "live latch must paint ZERO linear_gradient wash");
+    assert.ok(!painted.some((e) => e.paint?.type === "pattern_slash"), "live latch must NOT paint pattern_slash");
+    assert.ok(hasCall(swLive, "h", 54), "MK-XI live ordnance switch height must be 54");
+    assert.ok(hasCall(swLive, "bg", "#0b0b0d"), "live ordnance switch must use #0b0b0d elevated carbon bg");
+    assert.ok(
+      findAll(swLive, (n) =>
+        n.kind === "svg" &&
+        n.arg === "mods/pi-deck/icons/eclipse/role-micro-orbit.svg" &&
+        hasCall(n, "id", "sw-imp-live-orbit") &&
+        hasCall(n, "size", 12) &&
+        hasCall(n, "spin", 1400),
+      ).length === 1,
+      "live ordnance switch must mount role-micro-orbit.svg spinning at 1400ms",
+    );
+    assert.ok(
+      findAll(swLive, (n) => hasCall(n, "text_size", 9) && hasCall(n, "font_bold") && hasText(n, "IMPLEMENT")).length === 1,
+      "IMP code must map to 9px bold IMPLEMENT eyebrow",
+    );
+    assert.ok(
+      findAll(swLive, (n) => hasCall(n, "text_size", 16) && hasCall(n, "font_bold") && hasText(n, "2 LIVE")).length === 1,
+      "live latch must show 16px bold '2 LIVE' metric",
+    );
+    assert.ok(
+      findAll(swLive, (n) =>
+        hasCall(n, "id", "sw-imp-energy-bar") &&
+        hasCall(n, "w", 84) &&
+        hasCall(n, "h", 3) &&
+        hasCall(n, "rounded_full") &&
+        hasCall(n, "bg", "#e35d3c") &&
+        n?.calls?.some(([name, prop]) => name === "spring" && prop === "width") &&
+        n?.calls?.some(([name, prop, opts]) => name === "loop" && prop === "opacity" && opts?.period === 1200),
+      ).length === 1,
+      "live ordnance switch must render w(84) 3px rounded_full energy bar with spring('width') and 1200ms opacity loop",
+    );
 
+    painted.length = 0;
     const swBlocked = shapesMod.renderOrdnanceSwitchKey({ id: "sw-rev", code: "REV", blockedCount: 1 });
-    assert.ok(hasText(swBlocked, "!1"), "blocked pylon blade must show '!1' badge");
+    assert.equal(painted.length, 0, "swBlocked must emit ZERO paint_path calls");
+    assert.ok(
+      findAll(swBlocked, (n) => hasCall(n, "text_size", 9) && hasCall(n, "font_bold") && hasText(n, "REVIEW")).length === 1,
+      "REV code must map to 9px bold REVIEW eyebrow",
+    );
+    assert.ok(
+      findAll(swBlocked, (n) => hasCall(n, "text_size", 16) && hasCall(n, "font_bold") && hasText(n, "!1")).length === 1,
+      "blocked latch must show 16px bold '!1' metric",
+    );
+
+    // renderSectorCartridgeShell: MK-XI orthogonal border_1 shell, ZERO paint_path
+    painted.length = 0;
+    const cartActive = shapesMod.renderSectorCartridgeShell({ active: true, spineCol: "#e35d3c" });
+    assert.equal(painted.length, 0, "MK-X sector cartridge shell must emit ZERO paint_path calls");
+    assert.ok(hasCall(cartActive, "border_1"), "active sector cartridge shell must use orthogonal border_1");
+    assert.ok(hasCall(cartActive, "border_color", "#e35d3cb8"), "active sector cartridge shell must tint border_color");
   } finally {
     globalThis.window = prevWindow;
   }
+});
+
+test("MK-XII Triple Solar Eclipse SVGs and renderMonolithicFcsVisor triple-orbit contract", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { registerHooks } = await import("node:module");
+
+  const eclipseDir = fileURLToPath(
+    new URL("../mod/pi-deck/icons/eclipse/", import.meta.url),
+  );
+  const requiredSvgs = [
+    "corona-track.svg",
+    "corona-01.svg",
+    "corona-48.svg",
+    "compact-track.svg",
+    "compact-01.svg",
+    "compact-48.svg",
+    "standby-moonlet.svg",
+    "comet-orbit.svg",
+  ];
+  for (const name of requiredSvgs) {
+    const full = path.join(eclipseDir, name);
+    assert.ok(fs.existsSync(full), `missing Triple Solar Eclipse asset: ${name}`);
+    const content = fs.readFileSync(full, "utf8");
+    assert.ok(content.includes('viewBox="0 0 400 400"'), `${name} must use 400x400 viewBox`);
+  }
+  assert.ok(
+    fs.readFileSync(path.join(eclipseDir, "standby-moonlet.svg"), "utf8").includes('r="118"'),
+    "standby-moonlet.svg must use R=118 inner orbit",
+  );
+  assert.ok(
+    fs.readFileSync(path.join(eclipseDir, "comet-orbit.svg"), "utf8").includes('r="118"'),
+    "comet-orbit.svg must use R=118 inner orbit",
+  );
+  const microOrbitPath = path.join(eclipseDir, "role-micro-orbit.svg");
+  assert.ok(fs.existsSync(microOrbitPath), "missing MK-XIII asset: role-micro-orbit.svg");
+  assert.ok(
+    fs.readFileSync(microOrbitPath, "utf8").includes('viewBox="0 0 24 24"'),
+    "role-micro-orbit.svg must use 24x24 viewBox",
+  );
+
+  const gpuiKitStub =
+    "data:text/javascript," +
+    encodeURIComponent(`
+      const mk = (kind, arg = null) => {
+        const node = { kind, arg, calls: [], kids: [] };
+        const proxy = new Proxy(node, {
+          get(target, prop) {
+            if (prop === "kind" || prop === "arg" || prop === "calls" || prop === "kids") return target[prop];
+            if (prop === "when") return (cond, fn) => { if (cond) fn(proxy); return proxy; };
+            if (prop === "child") return (c) => { if (c != null) target.kids.push(c); return proxy; };
+            if (prop === "children") return (arr) => { for (const c of arr || []) if (c != null) target.kids.push(c); return proxy; };
+            return (...args) => { target.calls.push([String(prop), ...args]); return proxy; };
+          },
+        });
+        return proxy;
+      };
+      export const div = () => mk("div");
+      export const svg = (p) => mk("svg", p);
+      export const PathBuilder = class { move_to() { return this; } line_to() { return this; } build() { return {}; } };
+      export const Background = { LinearGradient: () => ({}), Color: (c) => c };
+    `);
+  const gpuiBaseStub =
+    "data:text/javascript," +
+    encodeURIComponent(`
+      const mk = (kind, arg = null) => {
+        const node = { kind, arg, calls: [], kids: [] };
+        const proxy = new Proxy(node, {
+          get(target, prop) {
+            if (prop === "kind" || prop === "arg" || prop === "calls" || prop === "kids") return target[prop];
+            if (prop === "when") return (cond, fn) => { if (cond) fn(proxy); return proxy; };
+            if (prop === "child") return (c) => { if (c != null) target.kids.push(c); return proxy; };
+            if (prop === "children") return (arr) => { for (const c of arr || []) if (c != null) target.kids.push(c); return proxy; };
+            return (...args) => { target.calls.push([String(prop), ...args]); return proxy; };
+          },
+        });
+        return proxy;
+      };
+      export const h_flex = () => mk("h_flex");
+      export const v_flex = () => mk("v_flex");
+      export const HoverCard = {};
+      export const Popover = { new: (id) => mk("Popover").id(id) };
+    `);
+  const herdrStub =
+    "data:text/javascript," +
+    encodeURIComponent(
+      "export const layout = {}; export const layoutOptions = {}; export const run = () => {}; export const setShared = () => {}; export const settings = () => ({ font_family: 'Mono' }); export const shared = () => null; export const window = () => ({});",
+    );
+
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "gpui-kit") return { url: gpuiKitStub, shortCircuit: true };
+      if (specifier === "gpui-base") return { url: gpuiBaseStub, shortCircuit: true };
+      if (specifier === "herdr") return { url: herdrStub, shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
+
+  let visorMod;
+  try {
+    visorMod = await import(new URL("../mod/pi-deck/fcs_visor.js?mk12-test", import.meta.url).href);
+  } finally {
+    hooks.deregister();
+  }
+
+  const walk = (node, out = [], seen = new Set()) => {
+    if (!node || typeof node !== "object" || seen.has(node)) return out;
+    seen.add(node);
+    out.push(node);
+    if (Array.isArray(node.kids)) {
+      for (const k of node.kids) walk(k, out, seen);
+    }
+    if (Array.isArray(node.calls)) {
+      for (const c of node.calls) {
+        if ((c[0] === "content" || c[0] === "trigger") && c[1] && typeof c[1] === "object") {
+          walk(c[1], out, seen);
+        }
+      }
+    }
+    return out;
+  };
+  const hasCall = (n, name, ...args) =>
+    Array.isArray(n?.calls) &&
+    n.calls.some(([k, ...a]) => k === name && a.length === args.length && a.every((v, i) => v === args[i]));
+
+  const baseProps = {
+    visorWidth: 360,
+    tokensText: "40k",
+    winText: "200k",
+    t: {
+      bg: "#040406",
+      ink: "#f5f2eb",
+      dim: "#6e6d6a",
+      muted: "#5e5d5a",
+      accent: "#e35d3c",
+      working: "#e08b58",
+      blocked: "#c95956",
+    },
+    tel: { context: { percent: 20, tokens: 40000, contextWindow: 200000 } },
+    compactionBudget: {
+      hasCustomGate: true,
+      compactAtPct: 50,
+      compactAtTokens: 100000,
+      toCompactTokens: 60000,
+      toCompactPct: 60,
+      compactionEnabled: true,
+      isOverGate: false,
+    },
+    motionMode: "full",
+  };
+
+  // Standby mode: moonlet 6.8s spin + compact remaining ring + 2.8s deep breathing
+  const standbyTree = visorMod.renderMonolithicFcsVisor({
+    ...baseProps,
+    isWorking: false,
+    cockpit: { phase: "idle" },
+  });
+  const standbyNodes = walk(standbyTree);
+  assert.ok(
+    standbyNodes.some((n) => n.kind === "svg" && n.arg === "mods/pi-deck/icons/eclipse/compact-track.svg"),
+    "standby visor must mount compact-track.svg",
+  );
+  assert.ok(
+    standbyNodes.some((n) => n.kind === "svg" && /^mods\/pi-deck\/icons\/eclipse\/compact-\d{2}\.svg$/.test(String(n.arg))),
+    "standby visor must mount active compact-XX.svg arc",
+  );
+  assert.ok(
+    standbyNodes.some((n) => hasCall(n, "id", "deck-compact-tip-pearl")),
+    "standby visor must mount #deck-compact-tip-pearl",
+  );
+  assert.ok(
+    standbyNodes.some(
+      (n) =>
+        n.kind === "svg" &&
+        n.arg === "mods/pi-deck/icons/eclipse/standby-moonlet.svg" &&
+        hasCall(n, "spin", 6800),
+    ),
+    "standby visor must mount standby-moonlet.svg spinning at 6800ms",
+  );
+  assert.ok(
+    standbyNodes.some(
+      (n) =>
+        hasCall(n, "id", "deck-eclipse-aura-rim") &&
+        Array.isArray(n.calls) &&
+        n.calls.some(([k, prop, opts]) => k === "loop" && prop === "opacity" && opts?.period === 2800),
+    ),
+    "standby visor must breathe #deck-eclipse-aura-rim with 2800ms period",
+  );
+  assert.ok(
+    standbyNodes.some(
+      (n) =>
+        hasCall(n, "id", "deck-eclipse-breath-bar") &&
+        Array.isArray(n.calls) &&
+        n.calls.some(([k, prop, opts]) => k === "loop" && prop === "opacity" && opts?.period === 2800),
+    ),
+    "standby visor must breathe #deck-eclipse-breath-bar with 2800ms period",
+  );
+  assert.ok(
+    standbyNodes.some((n) => Array.isArray(n.calls) && n.calls.some(([k, v]) => k === "child" && v === "TO COMPACT")) ||
+      standbyNodes.some((n) => Array.isArray(n.kids) && n.kids.includes("TO COMPACT")),
+    "standby visor must label bottom-left callout TO COMPACT",
+  );
+
+  // Working mode: comet 1.8s spin
+  const workingTree = visorMod.renderMonolithicFcsVisor({
+    ...baseProps,
+    isWorking: true,
+    cockpit: { phase: "thinking" },
+  });
+  const workingNodes = walk(workingTree);
+  assert.ok(
+    workingNodes.some(
+      (n) =>
+        n.kind === "svg" &&
+        n.arg === "mods/pi-deck/icons/eclipse/comet-orbit.svg" &&
+        hasCall(n, "spin", 1800),
+    ),
+    "working visor must mount comet-orbit.svg spinning at 1800ms",
+  );
+
+  // MK-XIII: capacitive _visorDialHovered expansion (w(26 -> 46)) & #deck-tx-live-beacon
+  assert.ok(
+    standbyNodes.some((n) => hasCall(n, "id", "deck-eclipse-breath-bar") && hasCall(n, "w", 26)),
+    "unhovered standby visor must render #deck-eclipse-breath-bar at w(26)",
+  );
+  assert.ok(
+    standbyNodes.some((n) => hasCall(n, "id", "deck-tx-live-beacon") && hasCall(n, "size", 5.5) && hasCall(n, "rounded_full")),
+    "visor must mount #deck-tx-live-beacon 5.5px rounded_full dot",
+  );
+  const hoveredTree = visorMod.renderMonolithicFcsVisor({
+    ...baseProps,
+    isWorking: false,
+    cockpit: { phase: "idle" },
+    deck: { _visorDialHovered: true },
+    speedActive: true,
+    speedVal: 60,
+  });
+  const hoveredNodes = walk(hoveredTree);
+  assert.ok(
+    hoveredNodes.some((n) => hasCall(n, "id", "deck-eclipse-breath-bar") && hasCall(n, "w", 46)),
+    "hovered standby visor must expand #deck-eclipse-breath-bar to w(46)",
+  );
+  assert.ok(
+    hoveredNodes.some(
+      (n) =>
+        hasCall(n, "id", "deck-tx-live-beacon") &&
+        Array.isArray(n.calls) &&
+        n.calls.some(([k, prop, opts]) => k === "loop" && prop === "opacity" && opts?.period === 900),
+    ),
+    "active TX visor must pulse #deck-tx-live-beacon opacity at 900ms",
+  );
 });
 
 

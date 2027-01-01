@@ -2450,6 +2450,10 @@ export function standbySpinMs(mpOrMode, kind = "reticle", isWorking = false) {
       ? mpOrMode
       : motionPolicy(mpOrMode);
   if (!mp?.spin) return null;
+  if (kind === "ignitionTurbine") {
+    if (!isWorking) return null;
+    return mp.mode === "full" ? 4600 : 7800;
+  }
   if (kind === "outerOrbit") {
     if (isWorking) return mp.mode === "full" ? 16000 : 24000;
     return mp.idleSpin ? 56000 : null;
@@ -2461,6 +2465,45 @@ export function standbySpinMs(mpOrMode, kind = "reticle", isWorking = false) {
   if (kind === "reticle") {
     if (isWorking) return mp.mode === "full" ? 11000 : 15000;
     return mp.idleSpin ? 30000 : null;
+  }
+  return null;
+}
+
+/**
+ * MK-VI // PSYCHO-IGNITION native GPUI `.loop("opacity", ...)` pulse specs.
+ * FULL mode drives high-energy ignition pulses; SUBTLE mode keeps calmer
+ * ambient pulses and suppresses shift/paddle strobes; OFF returns null.
+ */
+export function ignitionPulseSpec(mpOrMode, kind) {
+  const mp =
+    mpOrMode && typeof mpOrMode === "object"
+      ? mpOrMode
+      : motionPolicy(mpOrMode);
+  if (!mp?.enabled) return null;
+
+  if (mp.ambient) {
+    const fullSpecs = {
+      canopyFlood: { from: 0.58, to: 1.0, period: 1450, easing: "ease-in-out" },
+      shiftRedline: { from: 0.38, to: 1.0, period: 680, easing: "ease-in-out" },
+      shiftBoost: { from: 0.5, to: 1.0, period: 920, easing: "ease-in-out" },
+      sideRail: { from: 0.52, to: 1.0, period: 1180, easing: "ease-in-out" },
+      turbineGlow: { from: 0.38, to: 0.84, period: 1320, easing: "ease-in-out" },
+      coreAfterburner: { from: 0.34, to: 0.78, period: 1080, easing: "ease-in-out" },
+      modePaddle: { from: 0.62, to: 1.0, period: 1280, easing: "ease-in-out" },
+      haltStrobe: { from: 0.48, to: 1.0, period: 840, easing: "ease-in-out" },
+    };
+    return fullSpecs[kind] ?? null;
+  }
+
+  const subtleKinds = new Set([
+    "canopyFlood",
+    "sideRail",
+    "turbineGlow",
+    "coreAfterburner",
+    "haltStrobe",
+  ]);
+  if (subtleKinds.has(kind)) {
+    return { from: 0.68, to: 0.95, period: 2400, easing: "ease-in-out" };
   }
   return null;
 }

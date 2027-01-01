@@ -1,4 +1,4 @@
-import { div, PathBuilder, Background } from "gpui-kit";
+import { div, svg, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
   MONOLITH_SURFACE,
@@ -9,6 +9,10 @@ import {
   buildPolygonFill,
   renderSlashOverlay,
 } from "./chrome_primitives.js";
+import {
+  renderDiamondGlyph,
+  paintFacetedJewelCanvas,
+} from "./lens_primitives.js";
 
 const SHAPE_CACHE_MAX = 64;
 const _slashCache = new Map();
@@ -59,125 +63,41 @@ function buildClosedPolyStroke(verts, width) {
 }
 
 /**
- * 1. Top-Right 45° Chamfered Sector Cartridge Shell
- * Polygon: (0,0) -> (100-cutX, 0) -> (100, cutY) -> (100, 100) -> (0, 100)
+ * 1. MK-X // BAUHAUS CHRONOGRAPH Orthogonal Sector Cartridge Shell.
+ * Clean zero-jaggy surface with crisp border and precision circular working dot.
  */
 export function renderSectorCartridgeShell({
-  cutX = 11,
-  cutY = 30,
-  fillFrom = "#040406",
+  cutX = 4.5,
+  cutY = 18,
+  fillFrom = "#06070a",
   fillTo = "#040406",
   borderCol = "#1f2129",
   spineCol = "#e35d3c",
   active = false,
+  working = false,
+  workingCol = null,
   busBreath = null,
   canPaint = true,
 } = {}) {
-  const cx = clamp(cutX, 2, 45);
-  const cy = clamp(cutY, 4, 70);
-  const usePaint = canUsePaint(canPaint);
-
-  if (!usePaint) {
-    return div()
-      .absolute()
-      .inset_0()
-      .bg(fillFrom)
-      .border_1()
-      .border_color(active ? withAlpha(spineCol, "99") : borderCol)
-      .child(div().absolute().left(0).top(0).bottom(0).w(4).bg(spineCol))
-      .child(
-        div()
-          .absolute()
-          .left(4)
-          .right(0)
-          .top(0)
-          .h(1)
-          .bg(active ? "#ffffff30" : "#ffffff18"),
-      )
-      .when(active, (el) =>
-        el
-          .child(
-            div()
-              .absolute()
-              .left(0)
-              .right(0)
-              .bottom(2)
-              .h(3)
-              .bg(withAlpha(spineCol, busBreath ? "78" : "32"))
-              .when(Boolean(busBreath), (g) => g.loop("opacity", busBreath)),
-          )
-          .child(div().absolute().left(0).right(0).bottom(0).h(2).bg(spineCol)),
-      );
-  }
-
-  const ix = 0.2;
-  const iy = 0.4;
-  const verts = [
-    pt(ix, iy),
-    pt(100 - cx, iy),
-    pt(100 - ix, cy),
-    pt(100 - ix, 100 - iy),
-    pt(ix, 100 - iy),
-  ];
-  const polyFill = buildPolygonFill(verts);
-  const polyStroke = buildClosedPolyStroke(verts, active ? 1.35 : 1.0);
-  const fillBg = resolveLinearGrad(180, fillFrom, fillTo);
-  const topSpecular = buildStrokePath(
-    [pt(ix, iy + 0.5), pt(100 - cx, iy + 0.5)],
-    active ? 1.4 : 1.0,
-    false,
-  );
-  const bevelAccent = active
-    ? buildStrokePath([verts[1], verts[2]], 1.4, false)
-    : null;
+  const workIndicatorCol = workingCol || "#e08b58";
+  const strokeCol = active ? withAlpha(spineCol, "b8") : borderCol;
 
   return div()
     .absolute()
     .inset_0()
-    .when(Boolean(polyFill), (el) => el.child(paintPath(polyFill, fillBg)))
-    .when(Boolean(polyStroke), (el) =>
+    .bg(fillFrom)
+    .border_1()
+    .border_color(strokeCol)
+    .when(working, (el) =>
       el.child(
-        paintPath(polyStroke, active ? withAlpha(spineCol, "aa") : borderCol),
+        div()
+          .absolute()
+          .top(6)
+          .right(8)
+          .size(6)
+          .rounded_full()
+          .bg(workIndicatorCol),
       ),
-    )
-    .when(Boolean(topSpecular), (el) =>
-      el.child(paintPath(topSpecular, active ? "#ffffff34" : "#ffffff18")),
-    )
-    .when(Boolean(bevelAccent), (el) =>
-      el.child(paintPath(bevelAccent, spineCol)),
-    )
-    // Bold 4px left solid color spine
-    .child(div().absolute().left(0).top(0).bottom(0).w(4).bg(spineCol))
-    // Active bottom 2px bus-bar + breathing optical halo
-    .when(active, (el) =>
-      el
-        .child(
-          div()
-            .absolute()
-            .left(0)
-            .right(0)
-            .bottom(2)
-            .h(3)
-            .bg(withAlpha(spineCol, busBreath ? "80" : "32"))
-            .when(Boolean(busBreath), (g) => g.loop("opacity", busBreath)),
-        )
-        .child(
-          div()
-            .absolute()
-            .left(0)
-            .right(0)
-            .bottom(0)
-            .h(2)
-            .bg(spineCol)
-            .when(Boolean(busBreath), (b) =>
-              b.loop("opacity", {
-                from: Math.max(0.45, Number(((busBreath.from ?? 0.2) + 0.35).toFixed(2))),
-                to: 1.0,
-                period: busBreath.period ?? 3700,
-                easing: busBreath.easing ?? "ease-in-out",
-              }),
-            ),
-        ),
     );
 }
 
@@ -187,10 +107,11 @@ export function renderSectorCartridgeShell({
  */
 export function renderSlantedPodShell({
   skewPct = 7,
-  fillFrom = "#0a0a0e",
-  fillTo = "#060608",
+  fillFrom = "#06070a",
+  fillTo = "#040406",
   borderCol = "#ffffff1a",
   accentCol = null,
+  glowCol = null,
   engaged = false,
   canPaint = true,
 } = {}) {
@@ -229,7 +150,6 @@ export function renderSlantedPodShell({
   ];
   const polyFill = buildPolygonFill(verts);
   const polyStroke = buildClosedPolyStroke(verts, engaged ? 1.35 : 1.0);
-  const fillBg = engaged ? solidFill : resolveLinearGrad(180, fillFrom, fillTo);
 
   // Crisp 2px mechanical docking notches on top-left and bottom-right edges
   const tlNotchX0 = clamp(sk + 2.0, ix, 90);
@@ -246,20 +166,12 @@ export function renderSlantedPodShell({
     2.0,
     false,
   );
-  const topHighlight = buildStrokePath(
-    [verts[0], verts[1]],
-    engaged ? 1.35 : 0.9,
-    false,
-  );
 
   return div()
     .absolute()
     .inset_0()
-    .when(Boolean(polyFill), (el) => el.child(paintPath(polyFill, fillBg)))
+    .when(Boolean(polyFill), (el) => el.child(paintPath(polyFill, solidFill)))
     .when(Boolean(polyStroke), (el) => el.child(paintPath(polyStroke, strokeCol)))
-    .when(Boolean(topHighlight), (el) =>
-      el.child(paintPath(topHighlight, engaged ? "#ffffff78" : "#ffffff1c")),
-    )
     .when(Boolean(topLeftNotch), (el) => el.child(paintPath(topLeftNotch, notchCol)))
     .when(Boolean(bottomRightNotch), (el) =>
       el.child(paintPath(bottomRightNotch, notchCol)),
@@ -927,9 +839,8 @@ export function computeDiffTreemapRects(files, opts = {}) {
 }
 
 /**
- * 9. Semiconductor DIP Micro-Chip / Neural Cartridge Shell
- * Dual micro-chamfer polygon:
- * (0,0) -> (94,0) -> (100,26) -> (100,100) -> (6,100) -> (0,74)
+ * 9. MK-X // BAUHAUS CHRONOGRAPH Orthogonal Skill Chip Shell.
+ * Clean zero-jaggy orthogonal surface.
  */
 export function renderSkillChipShell({
   status = "full",
@@ -945,71 +856,23 @@ export function renderSkillChipShell({
   const isFull = mode === "full";
   const isPartial = mode === "partial";
   const amberCol = "#9499a3";
-  const fillFrom = "#040406";
-  const fillTo = "#040406";
   const borderCol = isFull
     ? withAlpha(accentCol, "78")
     : isPartial
       ? withAlpha(amberCol, "72")
-      : "#ffffff1a";
-  const pinCol = isFull
-    ? accentCol
-    : isPartial
-      ? amberCol
-      : "#525a68";
-  const pinW = isFull || isPartial ? 2.5 : 2;
-  const notchCol = isFull ? accentCol : isPartial ? withAlpha(amberCol, "cc") : null;
-  const usePaint = canUsePaint(canPaint);
-
-  if (!usePaint) {
-    return div()
-      .absolute()
-      .inset_0()
-      .bg(fillFrom)
-      .border_1()
-      .border_color(borderCol)
-      .child(div().absolute().left(0).top(0).bottom(0).w(pinW).bg(pinCol))
-      .when(Boolean(notchCol), (el) =>
-        el.child(div().absolute().top(2).right(3).w(2).h(2).bg(notchCol)),
-      );
-  }
-
-  const ix = 0.3;
-  const iy = 0.8;
-  const verts = [
-    pt(ix, iy),
-    pt(94, iy),
-    pt(100 - ix, 26),
-    pt(100 - ix, 100 - iy),
-    pt(6, 100 - iy),
-    pt(ix, 74),
-  ];
-  const polyFill = buildPolygonFill(verts);
-  const polyStroke = buildClosedPolyStroke(verts, isFull || isPartial ? 1.0 : 0.9);
-  const fillBg = resolveLinearGrad(180, fillFrom, fillTo);
-  const topRightBevel =
-    isFull || isPartial
-      ? buildStrokePath([verts[1], verts[2]], isFull ? 1.35 : 1.1, false)
-      : null;
+      : "#1d212d";
 
   return div()
     .absolute()
     .inset_0()
-    .when(Boolean(polyFill), (el) => el.child(paintPath(polyFill, fillBg)))
-    .when(Boolean(polyStroke), (el) => el.child(paintPath(polyStroke, borderCol)))
-    .when(Boolean(topRightBevel), (el) =>
-      el.child(paintPath(topRightBevel, isFull ? withAlpha(accentCol, "cc") : withAlpha(amberCol, "aa"))),
-    )
-    // Left metallic contact pin
-    .child(div().absolute().left(0).top("1%").bottom("26%").w(pinW).bg(pinCol))
-    // Tiny 2px top-right corner notch
-    .when(Boolean(notchCol), (el) =>
-      el.child(div().absolute().top(2).right(4).w(2).h(2).bg(notchCol)),
-    );
+    .bg("#06070b")
+    .border_1()
+    .border_color(borderCol);
 }
 
 /**
- * 10. BLACK-PANEL // RIM & BLADE 65°-Slanted Parallelogram Black Pylon Blade for Harness roles (SCT / IMP / REV).
+ * 10. MK-X // BAUHAUS CHRONOGRAPH Architectural Ordnance Cell.
+ * Eyebrow role dot + label, bold 15px metric, bottom centered capsule light-bar.
  */
 export function renderOrdnanceSwitchKey({
   id,
@@ -1020,7 +883,7 @@ export function renderOrdnanceSwitchKey({
   accentCol = "#e35d3c",
   blockedCol = "#c95956",
   hovered = false,
-  height = 36,
+  height = 54,
   mp = null,
   onClick,
   onMouseDown,
@@ -1032,130 +895,121 @@ export function renderOrdnanceSwitchKey({
   const isBlocked = blocked > 0;
   const hasLive = live > 0 || isBlocked;
   const lampCol = isBlocked ? blockedCol : accentCol;
-  const canPaint = Boolean(globalThis.window?.paint_path);
+  const isHovered = Boolean(hovered);
+  const canSpin = mp ? Boolean(mp.spin) : true;
+  const canSpring = mp ? Boolean(mp.spring) : true;
+  const canPulse = mp ? Boolean(mp.pulse ?? (mp.ambient || mp.enabled)) : true;
 
-  const verts = [
-    pt(9.5, 2),
-    pt(98, 2),
-    pt(90.5, 98),
-    pt(2, 98),
-  ];
-  const polyFill = canPaint ? buildPolygonFill(verts) : null;
-  const polyStroke = canPaint ? buildClosedPolyStroke(verts, 1.0) : null;
-  const leadingPts = [pt(9.5, 2), pt(2, 98), pt(44, 98)];
-  const leadingBlade = canPaint ? buildStrokePath(leadingPts, hasLive ? 2.2 : 1.5, false) : null;
-  const leadingCore = canPaint && hasLive ? buildStrokePath(leadingPts, 1.0, false) : null;
-  const bladePulse =
-    hasLive && mp?.ambient
-      ? { from: 0.45, to: 1.0, period: isBlocked ? 720 : 1200, easing: "ease-in-out" }
-      : null;
+  const roleEyebrow =
+    code === "SCT"
+      ? "SCOUT"
+      : code === "IMP"
+        ? "IMPLEMENT"
+        : code === "REV"
+          ? "REVIEW"
+          : code === "VER"
+            ? "VERIFY"
+            : String(code ?? "");
 
-  const baseBg = "#040406";
-  const contourCol = hasLive
-    ? withAlpha(lampCol, hovered ? "e0" : "98")
-    : hovered
-      ? "#cbd5e1b0"
-      : "#1f2129";
-  const idleEdgeCol = hovered ? "#686e7c" : "#282b34";
+  const metricText = isBlocked
+    ? `!${blocked}`
+    : live > 0
+      ? `${live} LIVE`
+      : settled > 0
+        ? String(settled)
+        : "—";
 
-  let rightBadge;
-  if (isBlocked) {
-    rightBadge = div()
-      .flex_none()
-      .font_family(monoFont())
-      .text_size(9)
-      .font_bold()
-      .line_height(1)
-      .text_color(lampCol)
-      .child(`!${blocked}`);
-  } else if (live > 0) {
-    rightBadge = div()
-      .flex_none()
-      .font_family(monoFont())
-      .text_size(9)
-      .font_bold()
-      .line_height(1)
-      .text_color(lampCol)
-      .child(`${live}`);
-  } else if (settled > 0) {
-    rightBadge = div()
-      .flex_none()
-      .font_family(monoFont())
-      .text_size(8.5)
-      .font_bold()
-      .line_height(1)
-      .text_color("#5c606b")
-      .child(String(settled));
-  } else {
-    rightBadge = div()
-      .flex_none()
-      .font_family(monoFont())
-      .text_size(8.5)
-      .line_height(1)
-      .text_color("#2e2d2a")
-      .child("—");
-  }
+  const metricCol = isBlocked
+    ? blockedCol
+    : live > 0
+      ? lampCol
+      : settled > 0
+        ? "#f5f2eb"
+        : "#3c3b39";
 
-  let el = div()
+  let el = v_flex()
     .relative()
     .w_full()
     .h(height)
+    .px(10)
+    .py(6)
+    .justify_between()
+    .bg(hasLive ? "#0b0b0d" : "#040406")
+    .hover((h) => h.bg("#0e0e11"))
     .overflow_hidden()
     .cursor_pointer()
-    .bg(canPaint ? "#00000000" : baseBg)
-    .when(!canPaint, (d) =>
-      d
-        .border_1()
-        .border_color(contourCol)
-        .child(
-          div()
-            .absolute()
-            .top(0)
-            .bottom(0)
-            .left(0)
-            .w(hasLive ? 2.2 : 1.5)
-            .bg(hasLive ? lampCol : idleEdgeCol),
-        )
-        .when(hasLive, (x) =>
-          x.child(div().absolute().top(0).bottom(0).left(0).w(1).bg("#ffffff99")),
-        ),
-    )
-    .when(canPaint && Boolean(polyFill), (d) =>
-      d.child(paintPath(polyFill, baseBg)),
-    )
-    .when(canPaint && Boolean(polyStroke), (d) =>
-      d.child(paintPath(polyStroke, contourCol)),
-    )
-    .when(canPaint && Boolean(leadingBlade), (d) =>
-      d.child(
-        paintPath(leadingBlade, hasLive ? lampCol : idleEdgeCol).when(
-          Boolean(bladePulse),
-          (w) => w.loop("opacity", bladePulse),
-        ),
-      ),
-    )
-    .when(canPaint && Boolean(leadingCore), (d) =>
-      d.child(paintPath(leadingCore, "#ffffff99")),
-    )
     .child(
       h_flex()
-        .relative()
-        .size_full()
-        .px(12)
+        .w_full()
         .items_center()
-        .justify_between()
-        .gap(4)
+        .gap(5)
+        .child(
+          live > 0 && !isBlocked
+            ? svg("mods/pi-deck/icons/eclipse/role-micro-orbit.svg")
+                .id(`${id}-live-orbit`)
+                .size(12)
+                .flex_none()
+                .text_color(lampCol)
+                .when(canSpin, (s) => s.spin(1400))
+            : div()
+                .size(6)
+                .flex_none()
+                .rounded_full()
+                .bg(hasLive ? lampCol : withAlpha(accentCol, isHovered ? "ee" : "98")),
+        )
         .child(
           div()
             .flex_none()
             .font_family(monoFont())
-            .text_size(9.5)
+            .text_size(9)
             .font_bold()
             .line_height(1)
-            .text_color(hasLive || hovered ? "#f4f1ea" : "#8e939d")
-            .child(String(code ?? "")),
-        )
-        .child(rightBadge),
+            .text_color(hasLive || isHovered ? "#c8c5be" : "#767572")
+            .child(roleEyebrow),
+        ),
+    )
+    .child(
+      h_flex()
+        .w_full()
+        .items_baseline()
+        .justify_between()
+        .child(
+          div()
+            .flex_none()
+            .font_family(monoFont())
+            .text_size(16)
+            .font_bold()
+            .line_height(1)
+            .text_color(metricCol)
+            .child(metricText),
+        ),
+    )
+    .child(
+      h_flex()
+        .absolute()
+        .bottom(0)
+        .left(0)
+        .right(0)
+        .justify_center()
+        .child(
+          div()
+            .id(`${id}-energy-bar`)
+            .h(hasLive ? 3 : hovered ? 2.5 : 2)
+            .w(hasLive ? 84 : hovered ? 48 : 12)
+            .rounded_full()
+            .bg(hasLive ? lampCol : hovered ? accentCol : "#222226")
+            .when(canSpring, (b) =>
+              b.spring("width", { response: 210, damping: 0.8 }),
+            )
+            .when(hasLive && canPulse, (b) =>
+              b.loop("opacity", {
+                from: 0.28,
+                to: 1.0,
+                period: 1200,
+                easing: "ease-in-out",
+              }),
+            ),
+        ),
     );
 
   if (id !== undefined && id !== null && id !== "") {
