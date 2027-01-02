@@ -17,6 +17,7 @@ import {
 import {
   roleVisual,
   isInprocWorker,
+  isQueuedWorker,
   formatDuration,
   formatCost,
   formatTokPerSec,
@@ -121,6 +122,7 @@ function renderWorkerOpticalLens({
   const isOverlay = w.isolation === "overlay";
   const isLive = Boolean(w.status === "working" || w.status === "blocked" || w.dagState === "queued" || w.dagState === "verifying");
   const isBlocked = w.status === "blocked";
+  const isQueued = w.dagState === "queued";
   const isBlockedReport = w.reportStatus === "blocked";
   const isSkipped = w.status === "skipped";
   const isOk = !isLive && (w.status === "completed" || w.status === "done") && !isBlockedReport;
@@ -128,7 +130,7 @@ function renderWorkerOpticalLens({
   const modeTag = isInproc ? (isOverlay ? "INPROC · OVL" : "INPROC") : "PTY";
   const statusLabel = isBlocked
     ? "BLOCKED"
-    : w.dagState === "queued"
+    : isQueued
       ? "QUEUED"
       : w.dagState === "verifying"
         ? "VERIFYING"
@@ -144,28 +146,32 @@ function renderWorkerOpticalLens({
 
   const statusCol = isBlocked || isBlockedReport
     ? "#c95956"
-    : isLive
-      ? t.working || "#e08b58"
-      : isOk
-        ? "#84aca0"
-        : isSkipped
-          ? "#9499a3"
-          : "#c95956";
+    : isQueued
+      ? "#949ba8"
+      : isLive
+        ? t.working || "#e08b58"
+        : isOk
+          ? "#84aca0"
+          : isSkipped
+            ? "#9499a3"
+            : "#c95956";
 
   const elapsedMs =
     typeof w.durationMs === "number"
       ? w.durationMs
       : Math.max(0, now - (w.startedAt ?? now));
   const durLabel =
-    w.status === "timeout"
-      ? "T/O"
-      : w.status === "aborted"
-        ? "ABT"
-        : isSkipped
-          ? "SKIP"
-          : formatDuration(elapsedMs);
+    isQueued
+      ? "WAIT"
+      : w.status === "timeout"
+        ? "T/O"
+        : w.status === "aborted"
+          ? "ABT"
+          : isSkipped
+            ? "SKIP"
+            : formatDuration(elapsedMs);
 
-  const toolBadge = isLive ? formatPodToolBadge(w) : null;
+  const toolBadge = isLive && !isQueued ? formatPodToolBadge(w) : null;
   const ctxPct =
     typeof w.subContextPercent === "number" && Number.isFinite(w.subContextPercent)
       ? Math.max(0, Math.min(100, w.subContextPercent))
@@ -175,14 +181,19 @@ function renderWorkerOpticalLens({
   const costText = formatCost(w.subCost);
   const touchedCount = w.subTouchedTotals?.files ?? w.modifiedFilesCount ?? 0;
 
-  const primaryDetail = isLive
-    ? toolBadge?.target
-      ? `${toolBadge.verb} ${toolBadge.target}`
-      : w.taskPreview || toolBadge?.verb || ""
-    : w.skipReason || w.error || w.taskPreview || "";
+  const primaryDetail = isQueued
+    ? w.taskPreview || "Waiting for upstream stage"
+    : isLive
+      ? toolBadge?.target
+        ? `${toolBadge.verb} ${toolBadge.target}`
+        : w.taskPreview || toolBadge?.verb || ""
+      : w.skipReason || w.error || w.taskPreview || "";
 
-  const secondaryDetail =
-    isLive && toolBadge?.target && w.taskPreview
+  const secondaryDetail = isQueued
+    ? Array.isArray(w.dependsOn) && w.dependsOn.length > 0
+      ? `WAIT ◀ ${w.dependsOn.join(", ")}`
+      : ""
+    : isLive && toolBadge?.target && w.taskPreview
       ? clampText(w.taskPreview, 180)
       : "";
 
@@ -311,7 +322,7 @@ function renderWorkerOpticalLens({
 
   return renderOpticalLensShell({
     width: 310,
-    accentCol: isBlocked || isBlockedReport ? "#c95956" : isLive ? (t.working || "#e08b58") : roleCol,
+    accentCol: isBlocked || isBlockedReport ? "#c95956" : isQueued ? "#7d8592" : isLive ? (t.working || "#e08b58") : roleCol,
     eyebrow: `${roleShort} // ${modeTag}`,
     title: rawWorkerCallsign(w),
     badge: h_flex()
@@ -375,11 +386,11 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
     const roleId = isObj ? roleItem.roleId || roleItem.id || "" : String(roleItem ?? "");
     const roleCol = resolveRoleColor(roleId, t, pal);
     const callsign = resolveRoleShortCode(roleId);
-    const stats = roleStats[roleId] ?? { live: 0, working: 0, blocked: 0, settled: 0, total: 0 };
+    const stats = roleStats[roleId] ?? { live: 0, working: 0, blocked: 0, queued: 0, settled: 0, total: 0 };
     const isHovered = deck.hoveredRoleId === roleId;
     const hasLive = stats.live > 0;
     const isBlocked = stats.blocked > 0;
-    const activeCol = isBlocked ? t.blocked : stats.working > 0 ? t.working : roleCol;
+    const activeCol = isBlocked ? t.blocked : stats.working > 0 ? t.working : stats.queued > 0 ? "#8a919e" : roleCol;
 
     const hintParts = [];
     if (isObj && roleItem.model) hintParts.push(String(roleItem.model));
@@ -395,8 +406,10 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
         badge: isBlocked
           ? `!${stats.blocked} BLK`
           : hasLive
-            ? `${stats.live} LIVE`
-            : "READY",
+            ? (stats.queued > 0 ? `${stats.live} LIVE · +${stats.queued}Q` : `${stats.live} LIVE`)
+            : stats.queued > 0
+              ? `${stats.queued} QUE`
+              : "READY",
         t,
         pal,
         body: [
@@ -405,6 +418,9 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
             .gap(4)
             .flex_wrap()
             .child(renderMetricPill(`LIVE ${stats.live}`, hasLive ? activeCol : "#767e8c"))
+            .when(stats.queued > 0, (el) =>
+              el.child(renderMetricPill(`QUE ${stats.queued}`, "#949ba8")),
+            )
             .child(renderMetricPill(`DONE ${stats.settled}`, stats.settled > 0 ? pal.cool : "#767e8c"))
             .when(stats.blocked > 0, (el) =>
               el.child(renderMetricPill(`BLK ${stats.blocked}`, t.blocked)),
@@ -442,6 +458,7 @@ function renderRolesTriggerStrip(deck, configuredRoles, workers, t, pal, mp, cha
       id: `deck-role-bay-${roleId}`,
       code: callsign,
       liveCount: stats.live,
+      queuedCount: stats.queued,
       blockedCount: stats.blocked,
       settledCount: stats.settled,
       accentCol: roleCol,
@@ -590,8 +607,13 @@ function renderLiveArmorKeycap({
     : isVerifying
       ? (t.working || "#e08b58")
       : isQueued
-        ? pal.steel
+        ? "#8a919e"
         : (t.working || "#e08b58");
+
+  const depHint =
+    isQueued && Array.isArray(w.dependsOn) && w.dependsOn.length > 0 && displayCallsign.length <= 16
+      ? `◀ ${String(w.dependsOn[0]).toUpperCase().slice(0, 10)}${w.dependsOn.length > 1 ? `+${w.dependsOn.length - 1}` : ""}`
+      : null;
 
   const buildLens = () =>
     renderWorkerOpticalLens({
@@ -614,11 +636,11 @@ function renderLiveArmorKeycap({
     .items_center()
     .overflow_hidden()
     .rounded(3)
-    .bg("#09090b")
+    .bg(isQueued ? "#050608" : "#09090b")
     .border_1()
-    .border_color(withAlpha(topBarCol, "78"))
+    .border_color(isQueued ? "#232630" : withAlpha(topBarCol, "78"))
     .cursor_pointer()
-    .hover((h) => h.bg("#111114").border_color("#cbd5e1a8"))
+    .hover((h) => h.bg("#111114").border_color(isQueued ? "#8a919ea8" : "#cbd5e1a8"))
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click(() => deck.openWorkerDossier(w, allWorkers, mainTouched))
     // Role circle glyph + role code
@@ -629,12 +651,20 @@ function renderLiveArmorKeycap({
             .flex_none()
             .rounded_full()
             .bg(roleCol)
-        : svg("mods/pi-deck/icons/eclipse/role-micro-orbit.svg")
-            .id(`deck-worker-orbit-${w.id || w.terminal}`)
-            .size(12)
-            .flex_none()
-            .text_color(roleCol)
-            .when(Boolean(mp?.spin ?? true), (s) => s.spin(1400)),
+        : isQueued
+          ? div()
+              .id(`deck-worker-queued-${w.id || w.terminal}`)
+              .size(8)
+              .flex_none()
+              .rounded_full()
+              .border_1()
+              .border_color(withAlpha(roleCol, "72"))
+          : svg("mods/pi-deck/icons/eclipse/role-micro-orbit.svg")
+              .id(`deck-worker-orbit-${w.id || w.terminal}`)
+              .size(12)
+              .flex_none()
+              .text_color(roleCol)
+              .when(Boolean(mp?.spin ?? true), (s) => s.spin(1400)),
     )
     .child(
       div()
@@ -647,7 +677,7 @@ function renderLiveArmorKeycap({
         .text_color(isQueued ? "#6d7280" : roleCol)
         .child(roleShort),
     )
-    // Callsign + Exposed Tool Target
+    // Callsign + Exposed Tool Target / optional dependency hint
     .child(
       h_flex()
         .relative()
@@ -656,27 +686,51 @@ function renderLiveArmorKeycap({
         .items_baseline()
         .gap(6)
         .overflow_hidden()
-        .child(
-          div()
-            .flex_none()
-            .font_family(monoFont())
-            .text_size(11)
-            .font_bold()
-            .text_color(isQueued ? "#686660" : "#f4f1ea")
-            .child(displayCallsign.toUpperCase()),
-        )
-        .child(
-          div()
-            .flex_1()
-            .min_w(0)
-            .font_family(monoFont())
-            .text_size(10)
-            .text_color(isQueued ? "#686660" : toolCol)
-            .truncate()
+        .when(isQueued, (row) =>
+          row
             .child(
-              isQueued
-                ? "QUEUED"
-                : `${toolBadge.verb}${toolBadge.target ? ` ${toolBadge.target}` : ""}`,
+              div()
+                .flex_1()
+                .min_w(0)
+                .truncate()
+                .font_family(monoFont())
+                .text_size(11)
+                .font_bold()
+                .text_color("#8b8d94")
+                .child(displayCallsign.toUpperCase()),
+            )
+            .when(Boolean(depHint), (r) =>
+              r.child(
+                div()
+                  .flex_none()
+                  .font_family(monoFont())
+                  .text_size(8.5)
+                  .text_color("#565b66")
+                  .child(depHint),
+              ),
+            ),
+        )
+        .when(!isQueued, (row) =>
+          row
+            .child(
+              div()
+                .min_w(0)
+                .truncate()
+                .font_family(monoFont())
+                .text_size(11)
+                .font_bold()
+                .text_color("#f4f1ea")
+                .child(displayCallsign.toUpperCase()),
+            )
+            .child(
+              div()
+                .flex_1()
+                .min_w(0)
+                .font_family(monoFont())
+                .text_size(10)
+                .text_color(toolCol)
+                .truncate()
+                .child(`${toolBadge.verb}${toolBadge.target ? ` ${toolBadge.target}` : ""}`),
             ),
         ),
     )
@@ -691,28 +745,30 @@ function renderLiveArmorKeycap({
         .text_color(statusCol)
         .child(statusText),
     )
-    // Bottom centered rounded_full progress capsule
-    .child(
-      div()
-        .absolute()
-        .left("16%")
-        .right("16%")
-        .bottom(2)
-        .h(2)
-        .rounded_full()
-        .bg("#12151e")
-        .overflow_hidden()
-        .child(
-          div()
-            .id(`deck-worker-ctx-${w.id || w.terminal}`)
-            .h_full()
-            .rounded_full()
-            .w(ctxPct !== null && ctxPct > 0 ? `${Math.max(8, Math.min(100, ctxPct)).toFixed(1)}%` : 0)
-            .bg(ctxCol)
-            .when(Boolean(mp?.spring ?? true), (b) =>
-              b.spring("width", { response: 220, damping: 0.84 }),
-            ),
-        ),
+    // Bottom centered rounded_full progress capsule (omitted for queued pods)
+    .when(!isQueued, (el) =>
+      el.child(
+        div()
+          .absolute()
+          .left("16%")
+          .right("16%")
+          .bottom(2)
+          .h(2)
+          .rounded_full()
+          .bg("#12151e")
+          .overflow_hidden()
+          .child(
+            div()
+              .id(`deck-worker-ctx-${w.id || w.terminal}`)
+              .h_full()
+              .rounded_full()
+              .w(ctxPct !== null && ctxPct > 0 ? `${Math.max(8, Math.min(100, ctxPct)).toFixed(1)}%` : 0)
+              .bg(ctxCol)
+              .when(Boolean(mp?.spring ?? true), (b) =>
+                b.spring("width", { response: 220, damping: 0.84 }),
+              ),
+          ),
+      ),
     );
 
   return div()
@@ -1391,17 +1447,24 @@ export function renderHarnessOpticalBay({
   const pal = deckPalette(t);
   const mp = deck._mp ?? motionPolicy(shared("pi-deck.motion"));
 
-  const wingBlocked = resolvedWorkerCounts.blocked > 0;
-  const wingLive = resolvedWorkerCounts.live > 0;
+  const liveCount = resolvedWorkerCounts.live ?? 0;
+  const blockedCount = resolvedWorkerCounts.blocked ?? 0;
+  const queuedCount = resolvedWorkerCounts.queued ?? 0;
+  const settledCount = resolvedWorkerCounts.settled ?? 0;
+  const wingBlocked = blockedCount > 0;
+  const wingLive = liveCount > 0;
+  const wingQueued = queuedCount > 0;
   const chamberAccent = wingBlocked
     ? t.blocked
     : wingLive
       ? t.working
-      : resolvedWorkerCounts.settled > 0
-        ? t.accent
-        : pal.cool;
+      : wingQueued
+        ? "#7d8592"
+        : settledCount > 0
+          ? t.accent
+          : pal.cool;
 
-  const canShowSeq = workers.length >= 2;
+  const canShowSeq = workers.filter((w) => w && !isQueuedWorker(w)).length >= 2;
   const viewMode = canShowSeq && deck.harnessViewMode === "seq" ? "seq" : "pods";
 
   const blockedWorkers = liveWorkers.filter((w) => w.status === "blocked");
@@ -1440,14 +1503,20 @@ export function renderHarnessOpticalBay({
       ).length
     : 0;
   const baySummaryLabel =
-    wingLive || wingBlocked
-      ? resolvedWorkerCounts.settled > 0
-        ? `${resolvedWorkerCounts.live}L · ${resolvedWorkerCounts.settled}D`
+    wingLive || wingBlocked || wingQueued
+      ? queuedCount > 0 || settledCount > 0
+        ? [
+            liveCount > 0 ? `${liveCount}L` : null,
+            queuedCount > 0 ? `${queuedCount}Q` : null,
+            settledCount > 0 ? `${settledCount}D` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")
         : roleCount > 0
           ? `${roleCount} ${roleCount === 1 ? "ROLE" : "ROLES"}`
           : ""
-      : resolvedWorkerCounts.settled > 0
-        ? `${resolvedWorkerCounts.settled} DONE`
+      : settledCount > 0
+        ? `${settledCount} DONE`
         : roleCount > 0
           ? `${roleCount} ${roleCount === 1 ? "ROLE" : "ROLES"}`
           : "";
@@ -1531,15 +1600,18 @@ export function renderHarnessOpticalBay({
   const hasActionKeys = Boolean(abortSwarmKey || seqToggleKey || purgeKey);
   const compactBayHeader = chamberWidth < 250 || (hasActionKeys && chamberWidth < 270);
   const hasBlocked = wingBlocked || blockedWorkers.length > 0;
-  const hasLive = wingLive || liveWorkers.length > 0;
-  const bay2Active = hasBlocked || hasLive;
+  const hasRunningOrBlocked = hasBlocked || wingLive;
+  const bay2Active = hasRunningOrBlocked || wingQueued;
   const bay2ActiveCol = hasBlocked
     ? "#c95956"
-    : hasLive
+    : wingLive
       ? (t.accent || "#e35d3c")
-      : "#5c606b";
+      : wingQueued
+        ? "#8a919e"
+        : "#5c606b";
   const bay2StatusTag = bay2Active
     ? h_flex()
+        .id("deck-harness-status-pill")
         .relative()
         .flex_none()
         .h(22)
@@ -1547,25 +1619,69 @@ export function renderHarnessOpticalBay({
         .gap(4.5)
         .items_center()
         .rounded(3)
-        .bg(withAlpha(bay2ActiveCol, "1f"))
+        .bg(hasRunningOrBlocked ? withAlpha(bay2ActiveCol, "1f") : "#07080b")
         .border_1()
-        .border_color(withAlpha(bay2ActiveCol, "88"))
+        .border_color(hasRunningOrBlocked ? withAlpha(bay2ActiveCol, "88") : "#2e323d")
         .child(
-          div()
-            .size(5.5)
-            .flex_none()
-            .rounded_full()
-            .bg(bay2ActiveCol),
+          hasRunningOrBlocked
+            ? div()
+                .size(5.5)
+                .flex_none()
+                .rounded_full()
+                .bg(bay2ActiveCol)
+            : div()
+                .id("deck-harness-status-queued-ring")
+                .size(6)
+                .flex_none()
+                .rounded_full()
+                .border_1()
+                .border_color("#8a919e"),
         )
-        .child(
-          div()
-            .relative()
-            .font_family(monoFont())
-            .text_size(9)
-            .font_bold()
-            .line_height(1)
-            .text_color(bay2ActiveCol)
-            .child(hasBlocked ? `! ${resolvedWorkerCounts.blocked} BLK` : `${resolvedWorkerCounts.live} LIVE`),
+        .when(hasRunningOrBlocked, (pill) =>
+          pill
+            .child(
+              div()
+                .relative()
+                .font_family(monoFont())
+                .text_size(9)
+                .font_bold()
+                .line_height(1)
+                .text_color(bay2ActiveCol)
+                .child(hasBlocked ? `! ${blockedCount || blockedWorkers.length} BLK` : `${liveCount} LIVE`),
+            )
+            .when(wingQueued, (p) =>
+              p
+                .child(
+                  div()
+                    .font_family(monoFont())
+                    .text_size(8.5)
+                    .font_bold()
+                    .line_height(1)
+                    .text_color("#4b505c")
+                    .child("·"),
+                )
+                .child(
+                  div()
+                    .font_family(monoFont())
+                    .text_size(9)
+                    .font_bold()
+                    .line_height(1)
+                    .text_color("#949ba8")
+                    .child(`${queuedCount} QUE`),
+                ),
+            ),
+        )
+        .when(!hasRunningOrBlocked, (pill) =>
+          pill.child(
+            div()
+              .relative()
+              .font_family(monoFont())
+              .text_size(9)
+              .font_bold()
+              .line_height(1)
+              .text_color("#949ba8")
+              .child(`${queuedCount} QUE`),
+          ),
         )
     : null;
 

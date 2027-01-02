@@ -579,13 +579,23 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
     },
     getLiveWorkerCount: () => {
       if (isSubagent) return 0;
-      return harnessStore.snapshot().filter((w) => w.status === "working" || w.status === "blocked").length;
+      return harnessStore
+        .snapshot()
+        .filter((w) => (w.status === "working" && w.dagState !== "queued") || w.status === "blocked")
+        .length;
+    },
+    getQueuedWorkerCount: () => {
+      if (isSubagent) return 0;
+      return harnessStore
+        .snapshot()
+        .filter((w) => w.status === "working" && w.dagState === "queued")
+        .length;
     },
     getLiveWorkers: () => {
       if (isSubagent) return [];
       return harnessStore
         .snapshot()
-        .filter((w) => w.status === "working" || w.status === "blocked")
+        .filter((w) => (w.status === "working" && w.dagState !== "queued") || w.status === "blocked")
         .map((w) => ({
           role: w.role,
           termName: w.termName,
@@ -655,7 +665,9 @@ export default function piDeckBridgeExtension(pi: ExtensionAPI): void {
           : { items: [] };
         const activeWorkers = isSubagent
           ? []
-          : harnessStore.snapshot().filter((w) => w.status === "working" || w.status === "blocked");
+          : harnessStore
+              .snapshot()
+              .filter((w) => (w.status === "working" && w.dagState !== "queued") || w.status === "blocked");
         return {
           deckTitle: readDeckTitle(),
           terminalId: HC_TERMINAL_ID,

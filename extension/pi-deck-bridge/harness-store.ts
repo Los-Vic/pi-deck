@@ -929,6 +929,7 @@ export class HarnessStore {
         changed = true;
       }
       if (typeof t.status === "string") {
+        const wasQueued = rec.dagState === "queued";
         if (t.status === "pending") {
           if (rec.status !== "working") {
             rec.status = "working";
@@ -945,6 +946,10 @@ export class HarnessStore {
         } else if (t.status === "running") {
           if (rec.status !== "working") {
             rec.status = "working";
+            changed = true;
+          }
+          if (wasQueued && typeof t.startedAt !== "number") {
+            rec.startedAt = now;
             changed = true;
           }
           if (rec.dagState !== undefined) {
@@ -1078,7 +1083,10 @@ export class HarnessStore {
           }
           const fin = typeof t.finishedAt === "number" ? t.finishedAt : now;
           closeOpenWorkerPhase(rec, fin);
-          const dur = Math.max(0, fin - rec.startedAt);
+          const dur =
+            (t.status === "skipped" || wasQueued) && typeof t.startedAt !== "number"
+              ? 0
+              : Math.max(0, fin - rec.startedAt);
           if (rec.finishedAt !== fin) {
             rec.finishedAt = fin;
             changed = true;
@@ -1107,7 +1115,10 @@ export class HarnessStore {
           }
           const fin = typeof t.finishedAt === "number" ? t.finishedAt : now;
           closeOpenWorkerPhase(rec, fin);
-          const dur = Math.max(0, fin - rec.startedAt);
+          const dur =
+            wasQueued && typeof t.startedAt !== "number"
+              ? 0
+              : Math.max(0, fin - rec.startedAt);
           if (rec.finishedAt !== fin) {
             rec.finishedAt = fin;
             changed = true;

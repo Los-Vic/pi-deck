@@ -886,19 +886,27 @@ export function roleVisual(role) {
   return { glyph: "◈", short: r, colorKey };
 }
 
+export function isQueuedWorker(w) {
+  return Boolean(w && w.status === "working" && w.dagState === "queued");
+}
+
 export function partitionWorkers(workers = []) {
   const list = Array.isArray(workers) ? workers : [];
   const live = [];
   const settled = [];
   let working = 0;
   let blocked = 0;
+  let queued = 0;
   let completed = 0;
   let failed = 0;
 
   for (const w of list) {
     if (!w) continue;
     const status = w.status;
-    if (status === "working" || status === "blocked") {
+    if (isQueuedWorker(w)) {
+      live.push(w);
+      queued++;
+    } else if (status === "working" || status === "blocked") {
       live.push(w);
       if (status === "working") working++;
       else blocked++;
@@ -914,9 +922,10 @@ export function partitionWorkers(workers = []) {
     settled,
     counts: {
       total: live.length + settled.length,
-      live: live.length,
+      live: working + blocked,
       working,
       blocked,
+      queued,
       settled: settled.length,
       completed,
       failed,
@@ -1190,6 +1199,7 @@ export function buildWorkerTimeline(workers = [], now = Date.now()) {
   const entries = [];
   for (let i = 0; i < list.length; i++) {
     const w = list[i];
+    if (isQueuedWorker(w)) continue;
     if (!w || typeof w.startedAt !== "number" || !Number.isFinite(w.startedAt) || w.startedAt <= 0) {
       continue;
     }
@@ -2741,7 +2751,7 @@ export function summarizeRoleWorkers(configuredRoles = [], workers = []) {
   for (const item of roles) {
     const roleId = typeof item === "string" ? item : item?.roleId || item?.id || "";
     if (!roleId || Object.prototype.hasOwnProperty.call(summary, roleId)) continue;
-    summary[roleId] = { roleId, live: 0, working: 0, blocked: 0, settled: 0, total: 0 };
+    summary[roleId] = { roleId, live: 0, working: 0, blocked: 0, queued: 0, settled: 0, total: 0 };
     const norm = normalizeRoleKey(roleId);
     if (!keyToRoleIds.has(norm)) keyToRoleIds.set(norm, []);
     keyToRoleIds.get(norm).push(roleId);
@@ -2752,16 +2762,22 @@ export function summarizeRoleWorkers(configuredRoles = [], workers = []) {
     const norm = normalizeRoleKey(w.role);
     const targets = keyToRoleIds.get(norm);
     if (!targets) continue;
-    const isWorking = w.status === "working";
+    const isQueued = isQueuedWorker(w);
+    const isWorking = !isQueued && w.status === "working";
     const isBlocked = w.status === "blocked";
-    const isLive = isWorking || isBlocked;
     for (const rid of targets) {
       const bucket = summary[rid];
       bucket.total += 1;
-      if (isWorking) bucket.working += 1;
-      else if (isBlocked) bucket.blocked += 1;
-      if (isLive) bucket.live += 1;
-      else bucket.settled += 1;
+      if (isQueued) bucket.queued += 1;
+      else if (isWorking) {
+        bucket.working += 1;
+        bucket.live += 1;
+      } else if (isBlocked) {
+        bucket.blocked += 1;
+        bucket.live += 1;
+      } else {
+        bucket.settled += 1;
+      }
     }
   }
 
@@ -3003,7 +3019,7 @@ export function computeDarkCockpitState(tel, workers = [], now = Date.now()) {
       reason: "main_working",
     };
   }
-  if (workerList.some((w) => w?.status === "working")) {
+  if (workerList.some((w) => w?.status === "working" && !isQueuedWorker(w))) {
     return {
       mode: "engaged",
       sectionRestOpacity: 1.0,
@@ -5012,7 +5028,7 @@ export function summarizeSwarmActivity(liveWorkers = []) {
  */
 export function selectSequencerWindow(workers = [], now = Date.now(), liveZoom = true) {
   const valid = (Array.isArray(workers) ? workers : [])
-    .filter((w) => w && typeof w.startedAt === "number" && Number.isFinite(w.startedAt) && w.startedAt > 0)
+    .filter((w) => w && !isQueuedWorker(w) && typeof w.startedAt === "number" && Number.isFinite(w.startedAt) && w.startedAt > 0)
     .sort((a, b) => a.startedAt - b.startedAt);
   if (valid.length < 2) return valid;
   const live = valid.filter((w) => w.status === "working" || w.status === "blocked");

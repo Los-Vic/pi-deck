@@ -818,6 +818,14 @@ try {
       for (const varKey of ["void", "carbon", "slate", "slateRaised"]) {
         assertBaseHex(theme.vars[varKey], `${themeName}.vars.${varKey}`);
       }
+      assert.equal(theme.colors.mdHeading, "silkSilver", "thermal scarcity: mdHeading should be silkSilver");
+      assert.equal(theme.colors.mdListBullet, "textDim", "thermal scarcity: mdListBullet should be textDim");
+      assert.equal(theme.colors.userMessageBg, "#08090d", "userMessageBg should be recessed obsidian #08090d");
+      const agentThemePath = path.join(os.homedir(), ".pi", "agent", "themes", `${themeName}.json`);
+      if (fs.existsSync(agentThemePath)) {
+        const agentTheme = JSON.parse(fs.readFileSync(agentThemePath, "utf8"));
+        assert.deepEqual(agentTheme, theme, `${agentThemePath} must match ${themePath}`);
+      }
       assert.equal(theme.vars.void, "#040406");
       assert.equal(theme.vars.carbon, "#07070a");
       assert.equal(theme.vars.slate, "#0e0f14");
@@ -888,11 +896,12 @@ try {
         assert.equal(tuiVisibleWidth(line), width, `mainHeader width ${tuiVisibleWidth(line)} !== ${width}: ${line}`);
       }
       if (width >= 70) {
-        assert.ok(mainHeader[0].startsWith("◢▍ GRAY'S CONTROL CENTER"));
+        assert.ok(mainHeader[0].startsWith("▍ GRAY'S CONTROL CENTER"));
         assert.ok(mainHeader[0].includes("▂▄▆"));
         assert.ok(!mainHeader[0].includes("//"));
         assert.ok(!mainHeader[0].includes("MAIN"));
-        assert.ok(mainHeader[0].includes("[PLAN]"));
+        assert.ok(mainHeader[0].includes("/PLAN"));
+        assert.ok(!mainHeader[0].includes("[PLAN]"));
       }
 
       const subHeader = formatHeaderLines(
@@ -916,10 +925,11 @@ try {
         assert.equal(tuiVisibleWidth(line), width, `subHeader width ${tuiVisibleWidth(line)} !== ${width}: ${line}`);
       }
       if (width >= 70) {
-        assert.ok(subHeader[0].startsWith("▍ [IMPLEMENTER · R/W]"));
+        assert.ok(subHeader[0].startsWith("▍ IMPLEMENTER·R/W"));
         assert.ok(subHeader[0].includes("▂▄"));
         assert.ok(subHeader[0].includes("↑t3x"));
         assert.ok(!subHeader[0].includes("//"));
+        assert.ok(!subHeader[0].includes("[IMPLEMENTER · R/W]"));
       }
 
       const topBorderMain = formatEditorTopBorder(
@@ -928,6 +938,7 @@ try {
         {
           isSubagent: false,
           terminalId: "t3x",
+          modelId: "google-vertex/gemini-4-neon",
           thinkingLevel: "high",
           activeTier: "plan",
           isBashMode: false,
@@ -937,9 +948,14 @@ try {
       );
       assert.equal(tuiVisibleWidth(topBorderMain), width, `topBorderMain width mismatch at ${width}`);
       assert.ok(!topBorderMain.includes("COMMAND"));
+      if (width >= 70) {
+        assert.ok(topBorderMain.includes("· gemini-4-neon"));
+      }
       if (width >= 40) {
-        assert.ok(topBorderMain.includes("[▂▄▆ HIGH]"));
-        assert.ok(topBorderMain.includes("[/PLAN]"));
+        assert.ok(topBorderMain.includes("▂▄▆ HIGH"));
+        assert.ok(topBorderMain.includes("/PLAN"));
+        assert.ok(!topBorderMain.includes("[▂▄▆ HIGH]"));
+        assert.ok(!topBorderMain.includes("[/PLAN]"));
       }
 
       const topBorderOff = formatEditorTopBorder(
@@ -975,8 +991,8 @@ try {
 
       const botBorder = formatEditorBottomBorder(width, 3, true, borderColor, plainTheme);
       assert.equal(tuiVisibleWidth(botBorder), width, `botBorder width mismatch at ${width}`);
-      assert.ok(botBorder.includes("█ EXEC"));
-      if (width >= 36) assert.ok(botBorder.includes("[ESC]"));
+      assert.ok(botBorder.includes("▍ EXEC"));
+      if (width >= 36) assert.ok(botBorder.includes("ESC"));
       assert.ok(!botBorder.includes("TRANSMIT"));
 
       const botIdle = formatEditorBottomBorder(width, 0, false, borderColor, plainTheme);
@@ -1005,9 +1021,9 @@ try {
       );
       assert.ok(tuiVisibleWidth(footer) <= width, `footer width ${tuiVisibleWidth(footer)} > ${width}: ${footer}`);
       assert.ok(!footer.includes("\n"));
-      assert.ok(!footer.includes("CTX "));
       assert.ok(!footer.includes("CMP "));
       assert.ok(!footer.includes("CH "));
+      assert.ok(!footer.includes("▰"));
     }
 
     const bashLine = formatToolCallHeader(
@@ -1044,7 +1060,7 @@ try {
       cjkCwd,
       plainTheme,
     );
-    assert.ok(dispatchLine.includes("▍ ▮  DISPATCH  2 WORKERS (SCOUT+IMPLEMENTER) [ASYNC]"));
+    assert.ok(dispatchLine.includes("▍ ▮ DISPATCH 2 WORKERS (SCOUT+IMPLEMENTER) [ASYNC]"));
     assert.ok(dispatchLine.includes("▮SCT ▮IMP"));
     assert.ok(dispatchLine.includes("· 300ms"));
 
@@ -1382,8 +1398,9 @@ try {
 
     const botWorking = stripAnsi(formatEditorBottomBorder(width, 0, true, borderColor, ansiTheme));
     assert.equal(tuiVisibleWidth(botWorking), width);
-    assert.equal(botWorking.indexOf("█"), 2, `botWorking █ should be at column 2, got: ${JSON.stringify(botWorking)}`);
-    assert.ok(botWorking.endsWith("[ESC] ─"), `botWorking right keycap mismatch: ${JSON.stringify(botWorking)}`);
+    assert.equal(botWorking.indexOf("▍"), 2, `botWorking ▍ should be at column 2, got: ${JSON.stringify(botWorking)}`);
+    assert.ok(botWorking.includes("▍ EXEC"), `botWorking should show ▍ EXEC, got: ${JSON.stringify(botWorking)}`);
+    assert.ok(botWorking.endsWith("ESC ─"), `botWorking right keycap mismatch: ${JSON.stringify(botWorking)}`);
 
     const footer = stripAnsi(
       formatFooterLine(
@@ -1409,12 +1426,13 @@ try {
     assert.equal(tuiVisibleWidth(footer), width);
     assert.equal(footer.indexOf("AdventureRPG"), 2, `footer folder should be at column 2, got: ${JSON.stringify(footer)}`);
     assert.ok(footer.endsWith("/hud  "), `footer should end with '/hud  ', got: ${JSON.stringify(footer)}`);
-    assert.ok(!footer.includes("[⚡"), `footer should hide worker badge when 0, got: ${JSON.stringify(footer)}`);
-    assert.ok(!footer.includes("CTX"), `footer should omit CTX label, got: ${JSON.stringify(footer)}`);
+    assert.ok(!footer.includes("● "), `footer should hide live worker indicator when 0, got: ${JSON.stringify(footer)}`);
+    assert.ok(!footer.includes("[⚡"), `footer should not use inverted [⚡ badge, got: ${JSON.stringify(footer)}`);
     assert.ok(!footer.includes("CH "), `footer should omit CH label, got: ${JSON.stringify(footer)}`);
     assert.ok(!footer.includes("HIGH"), `footer should omit duplicate thinking level, got: ${JSON.stringify(footer)}`);
-    assert.ok(footer.includes("90%"), `footer should show quiet cache pct, got: ${JSON.stringify(footer)}`);
-    assert.ok(footer.includes("45"), `footer should show live speed when working, got: ${JSON.stringify(footer)}`);
+    assert.ok(footer.includes("CTX 25%"), `footer should show labeled CTX 25%, got: ${JSON.stringify(footer)}`);
+    assert.ok(footer.includes("HIT 90%"), `footer should show labeled HIT 90%, got: ${JSON.stringify(footer)}`);
+    assert.ok(footer.includes("45 t/s"), `footer should show live speed when working, got: ${JSON.stringify(footer)}`);
 
     const footerWide = stripAnsi(
       formatFooterLine(
@@ -1422,7 +1440,8 @@ try {
           cwd: "D:/UnityProjects/AdventureRPG",
           gitBranch: "main",
           terminalId: "t3x",
-          liveWorkers: 2,
+          liveWorkers: 1,
+          queuedWorkers: 1,
           contextPercent: 25,
           contextTokens: 250000,
           contextWindow: 1000000,
@@ -1437,10 +1456,35 @@ try {
         ansiTheme,
       ),
     );
-    assert.ok(footerWide.includes("[⚡2]"), `footerWide should show [⚡2] when liveWorkers > 0, got: ${JSON.stringify(footerWide)}`);
+    assert.ok(footerWide.includes("● 1L·1Q"), `footerWide should show ● 1L·1Q when live+queued workers > 0, got: ${JSON.stringify(footerWide)}`);
+    assert.ok(!footerWide.includes("[⚡"), `footerWide must not use solid [⚡ plate, got: ${JSON.stringify(footerWide)}`);
     assert.ok(footerWide.includes("$1.23 · /hud"), `footerWide right side should show cost · /hud, got: ${JSON.stringify(footerWide)}`);
     assert.ok(!footerWide.includes("gemini-helium"), `footerWide should omit duplicate modelId, got: ${JSON.stringify(footerWide)}`);
-    assert.ok(!footerWide.includes(" 45"), `footerWide should hide live speed when idle, got: ${JSON.stringify(footerWide)}`);
+    assert.ok(!footerWide.includes("45 t/s"), `footerWide should hide live speed when idle, got: ${JSON.stringify(footerWide)}`);
+
+    const footerQueuedOnly = stripAnsi(
+      formatFooterLine(
+        {
+          cwd: "D:/UnityProjects/AdventureRPG",
+          gitBranch: "main",
+          terminalId: "t3x",
+          liveWorkers: 0,
+          queuedWorkers: 1,
+          contextPercent: 25,
+          contextTokens: 250000,
+          contextWindow: 1000000,
+          cacheHitPct: 90,
+          tokPerSec: null,
+          totalCost: 1.23,
+          modelId: "gemini-helium",
+          thinkingLevel: "high",
+          isWorking: false,
+        },
+        140,
+        ansiTheme,
+      ),
+    );
+    assert.ok(footerQueuedOnly.includes("◌ 1Q"), `footerQueuedOnly should show ◌ 1Q, got: ${JSON.stringify(footerQueuedOnly)}`);
 
     // Middle fill of formatEditorTopBorder must use calm theme border color, not highlighted borderColor
     const taggedTheme = {
@@ -2794,7 +2838,8 @@ try {
       parentCwd,
       taggedTheme,
     );
-    assert.ok(askDoneHdr.startsWith("<warning:▍> <warning:▲> [PLATE:#e68a56: ASK ]"));
+    assert.ok(askDoneHdr.startsWith("<warning:▍> <warning:▲> **<warning:ASK>**"));
+    assert.ok(!askDoneHdr.includes("[PLATE:"));
 
     const dispatchDoneHdr = formatToolCallHeader(
       "herdr_dispatch",
@@ -2803,7 +2848,8 @@ try {
       parentCwd,
       taggedTheme,
     );
-    assert.ok(dispatchDoneHdr.startsWith("<accent:▍> <success:▮> [PLATE:#df6848: DISPATCH ]"));
+    assert.ok(dispatchDoneHdr.startsWith("<accent:▍> <success:▮> **<accent:DISPATCH>**"));
+    assert.ok(!dispatchDoneHdr.includes("[PLATE:"));
 
     const srcCheckHdr = formatToolCallHeader(
       "source_check",
@@ -2821,9 +2867,25 @@ try {
       parentCwd,
       taggedTheme,
     );
-    assert.ok(dispatchSingle.includes("[PLATE:#df6848: DISPATCH ]"));
+    assert.ok(dispatchSingle.includes("**<accent:DISPATCH>**"));
+    assert.ok(!dispatchSingle.includes("[PLATE:"));
     assert.ok(dispatchSingle.includes("IMPLEMENTER · cockpit-tui-2.0 [WAIT]"));
     assert.ok(dispatchSingle.includes("<accent:▮><toolTitle:IMP>"));
+
+    const dispatchDag = formatToolCallHeader(
+      "herdr_dispatch",
+      {
+        nodes: [
+          { id: "s1", role: "scout" },
+          { id: "i1", role: "implementer", dependsOn: ["s1"] },
+        ],
+      },
+      { isRunning: true, isError: false, durationMs: undefined },
+      parentCwd,
+      taggedTheme,
+    );
+    assert.ok(dispatchDag.includes("<mdCode:▮><toolTitle:SCT>"));
+    assert.ok(dispatchDag.includes("<dim:◌><muted:IMP>"));
 
     const askHdr = formatToolCallHeader(
       "ask_user",
@@ -2832,7 +2894,8 @@ try {
       parentCwd,
       taggedTheme,
     );
-    assert.ok(askHdr.includes("[PLATE:#e68a56: ASK ]"));
+    assert.ok(askHdr.includes("**<warning:ASK>**"));
+    assert.ok(!askHdr.includes("[PLATE:"));
     assert.ok(askHdr.includes("<toolTitle:Select mode>"));
 
     const errHdr = formatToolCallHeader(
@@ -2859,6 +2922,19 @@ try {
     assert.ok(line.includes("◇ SCOUT audit (0:11)"));
     assert.ok(line.includes("▲ REVIEWER gate (1:05)"));
     assert.ok(tuiVisibleWidth(line) <= 120);
+
+    const queuedLine = formatHarnessWidgetLine(
+      [
+        { role: "implementer", termName: "impl-q", title: "stage-02", status: "working", startedAt: now - 147_000, queued: true },
+        { role: "scout", termName: "scout-1", title: "audit", status: "working", startedAt: now - 11_000 },
+      ],
+      now,
+      120,
+      plainTheme,
+    );
+    assert.ok(queuedLine.includes("◌ IMPL stage-02 (QUE)"));
+    assert.ok(!queuedLine.includes("2:27"));
+    assert.ok(queuedLine.includes("◇ SCOUT audit (0:11)"));
 
     const clamped = formatHarnessWidgetLine(workers, now, 32, plainTheme);
     assert.ok(tuiVisibleWidth(clamped) <= 32);
@@ -3010,7 +3086,8 @@ try {
     assert.deepEqual(loadCockpitUiConfig(), { enabled: true, mode: "full" });
     const fullLine = capturedFooter.render(140)[0];
     assert.ok(fullLine.includes("92%"), "full footer shows quiet cache pct");
-    assert.ok(fullLine.includes("▰"), "full footer shows 6-cell fuel gauge");
+    assert.ok(fullLine.includes("━"), "full footer shows tachometer bar");
+    assert.ok(!fullLine.includes("▰"), "full footer omits duplicate fuel gauge");
     assert.ok(!fullLine.includes("CH 92%"), "full footer omits CH abbreviation");
     assert.ok(!fullLine.includes("58 tok/s"), "full footer hides live speed when idle");
     assert.ok(!fullLine.includes("gemini-helium"), "full footer omits duplicate modelId");
@@ -3104,6 +3181,83 @@ try {
     assert.equal(planRec.cockpit, undefined);
     assert.equal(implRec.dagState, "verifying");
     assert.equal(implRec.cockpit?.activeTool?.name, "verify/merge");
+
+    // Queued node transitioning to running without explicit startedAt resets startedAt to update time;
+    // queued node transitioning directly to skipped reports durationMs = 0 (until overridden by onDispatchEnd).
+    const qStore = new HarnessStore();
+    qStore.onDispatchStart(
+      "call-dag-queued-timer",
+      {
+        nodes: [
+          { id: "plan_a", role: "scout", task: "Plan" },
+          { id: "impl_b", role: "implementer", task: "Implement", dependsOn: ["plan_a"] },
+          { id: "rev_c", role: "reviewer", task: "Review", dependsOn: ["impl_b"] },
+        ],
+      },
+      parentCwd,
+      false,
+    );
+    const qSnap = qStore.snapshot();
+    const qImpl = qSnap.find((w) => w.termName === "impl_b");
+    const qRev = qSnap.find((w) => w.termName === "rev_c");
+    assert.ok(qImpl && qRev);
+    const fakeDispatchTime = Date.now() - 120_000;
+    qImpl.startedAt = fakeDispatchTime;
+    qRev.startedAt = fakeDispatchTime;
+    assert.equal(qImpl.dagState, "queued");
+    assert.equal(qRev.dagState, "queued");
+
+    // Stay pending first
+    qStore.onDispatchUpdate("call-dag-queued-timer", {
+      details: {
+        terminals: [
+          { address: "inproc:plan_a", status: "running", turn: 1 },
+          { address: "inproc:impl_b", status: "pending" },
+          { address: "inproc:rev_c", status: "pending" },
+        ],
+      },
+    });
+    assert.equal(qImpl.startedAt, fakeDispatchTime);
+
+    // impl_b enters running without startedAt -> resets to current time
+    const beforeRun = Date.now();
+    qStore.onDispatchUpdate("call-dag-queued-timer", {
+      details: {
+        terminals: [
+          { address: "inproc:plan_a", status: "completed", finishedAt: beforeRun },
+          { address: "inproc:impl_b", status: "running", turn: 1, activity: "thinking" },
+          { address: "inproc:rev_c", status: "skipped", finishedAt: beforeRun },
+        ],
+      },
+    });
+    const afterRun = Date.now();
+    assert.equal(qImpl.dagState, undefined);
+    assert.ok(
+      qImpl.startedAt >= beforeRun && qImpl.startedAt <= afterRun,
+      `expected queued->running startedAt reset to [${beforeRun}, ${afterRun}], got ${qImpl.startedAt}`,
+    );
+    assert.equal(qRev.status, "skipped");
+    assert.equal(qRev.dagState, undefined);
+    assert.equal(qRev.durationMs, 0);
+
+    // onDispatchEnd explicit durationMs still overrides
+    qStore.onDispatchEnd(
+      "call-dag-queued-timer",
+      {
+        details: {
+          workers: [
+            { terminal: "plan_a", address: "inproc:plan_a", runtime: "inproc", status: "completed", durationMs: 500 },
+            { terminal: "impl_b", address: "inproc:impl_b", runtime: "inproc", status: "completed", durationMs: 1200 },
+            { terminal: "rev_c", address: "inproc:rev_c", runtime: "inproc", status: "skipped", durationMs: 42 },
+          ],
+        },
+      },
+      false,
+      2000,
+      parentCwd,
+      false,
+    );
+    assert.equal(qRev.durationMs, 42);
 
     // onDispatchEnd extracts report, turns, durationMs, livePane: false
     const endRes = store.onDispatchEnd(
@@ -3419,8 +3573,8 @@ try {
       { phase: "thinking", phaseElapsedMs: 420 },
     );
     assert.equal(tuiVisibleWidth(botChrono), 84);
-    assert.ok(stripAnsi(botChrono).includes("█ THINK · 0.4s"));
-    assert.ok(stripAnsi(botChrono).includes("[ESC]"));
+    assert.ok(stripAnsi(botChrono).includes("▍ THINK · 0.4s"));
+    assert.ok(stripAnsi(botChrono).includes("ESC"));
 
     const botLive = formatEditorBottomBorder(
       84,
@@ -3431,9 +3585,20 @@ try {
       { phase: "streaming", tokPerSec: 118, speedHistory: [40, 80, 110, 118] },
     );
     assert.equal(tuiVisibleWidth(botLive), 84);
-    assert.ok(stripAnsi(botLive).includes("█ STREAM · 118 t/s"));
+    assert.ok(stripAnsi(botLive).includes("▍ STREAM · 118 t/s"));
 
-    // Abbreviation-free dual-track footer with ┃ compaction pin & 6-cell fuel gauge
+    const botBlocked = formatEditorBottomBorder(
+      84,
+      0,
+      true,
+      (s) => s,
+      richTheme,
+      { phase: "blocked" },
+    );
+    assert.equal(tuiVisibleWidth(botBlocked), 84);
+    assert.ok(stripAnsi(botBlocked).includes("▲ BLOCKED"));
+
+    // Chronograph single-track footer with CTX, ┃ compaction pin, HIT 96%, and NO ▰ fuel bar
     const mirrorFooter = stripAnsi(
       formatFooterLine(
         {
@@ -3459,10 +3624,11 @@ try {
       ),
     );
     assert.equal(tuiVisibleWidth(mirrorFooter), 140);
-    assert.ok(!mirrorFooter.includes("CMP "), `expected abbreviation-free footer: ${mirrorFooter}`);
-    assert.ok(!mirrorFooter.includes("CTX "), `expected abbreviation-free footer: ${mirrorFooter}`);
+    assert.ok(!mirrorFooter.includes("CMP "), `expected no CMP in footer: ${mirrorFooter}`);
+    assert.ok(mirrorFooter.includes("CTX 9%"), `expected labeled CTX 9% in mirrorFooter: ${mirrorFooter}`);
+    assert.ok(mirrorFooter.includes("HIT 96%"), `expected labeled HIT 96% in mirrorFooter: ${mirrorFooter}`);
     assert.ok(mirrorFooter.includes("┃"), `expected compaction pin ┃ in mirrorFooter: ${mirrorFooter}`);
-    assert.ok(mirrorFooter.includes("▰"), `expected fuel cells in mirrorFooter: ${mirrorFooter}`);
+    assert.ok(!mirrorFooter.includes("▰"), `expected no second ▰ fuel bar in single-line footer: ${mirrorFooter}`);
 
     // Tool diff count estimation + header rendering
     const diff = estimateToolDiffCounts("edit", {

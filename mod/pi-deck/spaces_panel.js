@@ -1050,7 +1050,7 @@ export class DeckSpaceList {
       .relative()
       .w_full()
       .h(KEYCAP_H)
-      .px(10)
+      .px(6)
       .items_center()
       .justify_center()
       .bg("#040406")
@@ -1118,7 +1118,7 @@ export class DeckSpaceList {
         h_flex()
           .relative()
           .min_w(0)
-          .gap(6)
+          .gap(4)
           .items_center()
           .when(
             activity === "working" || activity === "blocked" || Boolean(dotCol),
@@ -1136,9 +1136,9 @@ export class DeckSpaceList {
               .relative()
               .flex_none()
               .font_family(monoFont())
-              .text_size(9.5)
+              .text_size(8.5)
               .line_height(1)
-              .text_color("#6e6d6a")
+              .text_color("#5e5d5a")
               .child(slotLabel),
           )
           .when(Boolean(tree), (el) =>
@@ -1154,7 +1154,7 @@ export class DeckSpaceList {
               .min_w(0)
               .truncate()
               .font_family(monoFont())
-              .text_size(12.5)
+              .text_size(11)
               .font_bold()
               .line_height(1)
               .text_color(on ? "#f5f2eb" : isHovered ? "#d8d5ce" : "#8c8a85")

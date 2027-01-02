@@ -878,6 +878,7 @@ export function renderOrdnanceSwitchKey({
   id,
   code,
   liveCount = 0,
+  queuedCount = 0,
   blockedCount = 0,
   settledCount = 0,
   accentCol = "#e35d3c",
@@ -890,10 +891,12 @@ export function renderOrdnanceSwitchKey({
   onHover,
 } = {}) {
   const live = Math.max(0, Number(liveCount) || 0);
+  const queued = Math.max(0, Number(queuedCount) || 0);
   const blocked = Math.max(0, Number(blockedCount) || 0);
   const settled = Math.max(0, Number(settledCount) || 0);
   const isBlocked = blocked > 0;
   const hasLive = live > 0 || isBlocked;
+  const isQueuedOnly = !hasLive && queued > 0;
   const lampCol = isBlocked ? blockedCol : accentCol;
   const isHovered = Boolean(hovered);
   const canSpin = mp ? Boolean(mp.spin) : true;
@@ -915,17 +918,21 @@ export function renderOrdnanceSwitchKey({
     ? `!${blocked}`
     : live > 0
       ? `${live} LIVE`
-      : settled > 0
-        ? String(settled)
-        : "—";
+      : queued > 0
+        ? `${queued} QUE`
+        : settled > 0
+          ? String(settled)
+          : "—";
 
   const metricCol = isBlocked
     ? blockedCol
     : live > 0
       ? lampCol
-      : settled > 0
-        ? "#f5f2eb"
-        : "#3c3b39";
+      : queued > 0
+        ? "#949ba8"
+        : settled > 0
+          ? "#f5f2eb"
+          : "#3c3b39";
 
   let el = v_flex()
     .relative()
@@ -934,7 +941,7 @@ export function renderOrdnanceSwitchKey({
     .px(10)
     .py(6)
     .justify_between()
-    .bg(hasLive ? "#0b0b0d" : "#040406")
+    .bg(hasLive ? "#0b0b0d" : isQueuedOnly ? "#07080b" : "#040406")
     .hover((h) => h.bg("#0e0e11"))
     .overflow_hidden()
     .cursor_pointer()
@@ -951,11 +958,19 @@ export function renderOrdnanceSwitchKey({
                 .flex_none()
                 .text_color(lampCol)
                 .when(canSpin, (s) => s.spin(1400))
-            : div()
-                .size(6)
-                .flex_none()
-                .rounded_full()
-                .bg(hasLive ? lampCol : withAlpha(accentCol, isHovered ? "ee" : "98")),
+            : isQueuedOnly
+              ? div()
+                  .id(`${id}-queued-ring`)
+                  .size(7)
+                  .flex_none()
+                  .rounded_full()
+                  .border_1()
+                  .border_color(isHovered ? "#b4bac6" : "#7d8592")
+              : div()
+                  .size(6)
+                  .flex_none()
+                  .rounded_full()
+                  .bg(hasLive ? lampCol : withAlpha(accentCol, isHovered ? "ee" : "98")),
         )
         .child(
           div()
@@ -964,7 +979,7 @@ export function renderOrdnanceSwitchKey({
             .text_size(9)
             .font_bold()
             .line_height(1)
-            .text_color(hasLive || isHovered ? "#c8c5be" : "#767572")
+            .text_color(hasLive || isHovered ? "#c8c5be" : isQueuedOnly ? "#9ea4b0" : "#767572")
             .child(roleEyebrow),
         ),
     )
@@ -982,6 +997,38 @@ export function renderOrdnanceSwitchKey({
             .line_height(1)
             .text_color(metricCol)
             .child(metricText),
+        )
+        .when(hasLive && queued > 0, (row) =>
+          row.child(
+            div()
+              .id(`${id}-queued-sub`)
+              .flex_none()
+              .px(3.5)
+              .py(1)
+              .rounded(2)
+              .bg("#06070a")
+              .border_1()
+              .border_color("#2a2e39")
+              .font_family(monoFont())
+              .text_size(8.5)
+              .font_bold()
+              .line_height(1)
+              .text_color("#949ba8")
+              .child(`+${queued}Q`),
+          ),
+        )
+        .when(isQueuedOnly && settled > 0, (row) =>
+          row.child(
+            div()
+              .id(`${id}-settled-sub`)
+              .flex_none()
+              .font_family(monoFont())
+              .text_size(9.5)
+              .font_bold()
+              .line_height(1)
+              .text_color("#686660")
+              .child(`${settled}D`),
+          ),
         ),
     )
     .child(
@@ -994,10 +1041,10 @@ export function renderOrdnanceSwitchKey({
         .child(
           div()
             .id(`${id}-energy-bar`)
-            .h(hasLive ? 3 : hovered ? 2.5 : 2)
-            .w(hasLive ? 84 : hovered ? 48 : 12)
+            .h(hasLive ? 3 : isQueuedOnly ? 2 : hovered ? 2.5 : 2)
+            .w(hasLive ? 84 : isQueuedOnly ? (hovered ? 52 : 28) : hovered ? 48 : 12)
             .rounded_full()
-            .bg(hasLive ? lampCol : hovered ? accentCol : "#222226")
+            .bg(hasLive ? lampCol : isQueuedOnly ? (hovered ? "#8a919e" : "#3a3f4d") : hovered ? accentCol : "#222226")
             .when(canSpring, (b) =>
               b.spring("width", { response: 210, damping: 0.8 }),
             )

@@ -11,12 +11,9 @@ import {
   window,
 } from "herdr";
 import {
-  DECK_TEXTURE,
   withAlpha,
   monoFont,
   renderGradientOverlay,
-  renderCheckerOverlay,
-  renderChamferFrame,
 } from "./chrome_primitives.js";
 import {
   isInprocWorker,
@@ -89,20 +86,30 @@ function renderChamferActionBtn({ id, label, primary = false, accentCol, t, onCl
     .text_size(9.5)
     .font_bold()
     .text_color(primary ? t.foreground : t.muted)
+    .bg("#08080a")
+    .border_1()
+    .border_color(primary ? withAlpha(accentCol, "88") : "#1f2129")
+    .rounded(3)
     .overflow_hidden()
     .flex()
     .items_center()
     .cursor_pointer()
-    .hover((s) => s.bg(withAlpha(accentCol, "18")).text_color(t.foreground))
-    .child(
-      renderChamferFrame({
-        cutX: 10,
-        cutY: 26,
-        fillFrom: primary ? withAlpha(accentCol, "32") : withAlpha(t.surface, "cc"),
-        fillTo: primary ? withAlpha(t.surface, "cc") : null,
-        borderCol: primary ? accentCol : withAlpha(t.border, "99"),
-        accentCol: primary ? accentCol : null,
-      }),
+    .hover((s) =>
+      s
+        .bg("#101116")
+        .border_color(primary ? accentCol : "#cbd5e1b0")
+        .text_color(t.foreground),
+    )
+    .when(primary, (el) =>
+      el.child(
+        div()
+          .absolute()
+          .bottom(0)
+          .left(0)
+          .right(0)
+          .h(1.5)
+          .bg(accentCol),
+      ),
     )
     .on_click(onClick)
     .child(div().relative().child(label));
@@ -227,7 +234,8 @@ export function renderWorkerModalView(deck, t) {
   const mp = resolveMotion(deck);
   const close = () => closeOverlay(props().overlay);
   const now = Date.now();
-  const isLiveStatus = w.status === "working" || w.status === "blocked";
+  const isQueuedStatus = w.dagState === "queued";
+  const isLiveStatus = (w.status === "working" && !isQueuedStatus) || w.status === "blocked";
   const elapsedMs =
     typeof w.durationMs === "number"
       ? w.durationMs
@@ -236,7 +244,7 @@ export function renderWorkerModalView(deck, t) {
         : typeof w.startedAt === "number" && typeof w.finishedAt === "number"
           ? Math.max(0, w.finishedAt - w.startedAt)
           : null;
-  const statusCol = statusBadgeColor(w.status, t);
+  const statusCol = isQueuedStatus ? t.muted : statusBadgeColor(w.status, t);
   const size = settings().font_size ?? 13;
   const filesData = deck.workerFilesData ?? { files: [], totals: { files: 0, added: 0, removed: 0 } };
   const selectedFile = deck.modalSelectedFileKey
@@ -378,9 +386,11 @@ export function renderWorkerModalView(deck, t) {
   const costText = formatCost(w.subCost);
   const startClock = formatClockTime(w.startedAt);
   const endClock = w.finishedAt ? formatClockTime(w.finishedAt) : "";
-  const clockRange = startClock
-    ? `${startClock} → ${endClock || (isLiveStatus ? "live" : "—")}`
-    : "—";
+  const clockRange = isQueuedStatus
+    ? "queued"
+    : startClock
+      ? `${startClock} → ${endClock || (isLiveStatus ? "live" : "—")}`
+      : "—";
 
   const tile = (eyebrow, rightNode, bodyNode) =>
     v_flex()
@@ -390,17 +400,19 @@ export function renderWorkerModalView(deck, t) {
       .px(10)
       .py(7)
       .gap(4)
+      .bg("#07080b")
+      .border_1()
+      .border_color("#1b1d24")
+      .rounded(3)
       .overflow_hidden()
       .child(
-        renderChamferFrame({
-          cutX: 5,
-          cutY: 18,
-          fillFrom: withAlpha(t.background, "f2"),
-          fillTo: withAlpha(t.surface, "cc"),
-          borderCol: withAlpha(t.border, "cc"),
-          accentCol: withAlpha(roleCol, "77"),
-          checkerCol: DECK_TEXTURE.SUBTLE,
-        }),
+        div()
+          .absolute()
+          .top(0)
+          .left(0)
+          .right(0)
+          .h(1.5)
+          .bg(withAlpha(roleCol, "55")),
       )
       .child(
         h_flex()
@@ -423,9 +435,12 @@ export function renderWorkerModalView(deck, t) {
     .relative()
     .size_full()
     .min_h(0)
-    .bg(t.background)
+    .bg("#040406")
+    .border_1()
+    .border_color("#1d1d20")
     .text_color(t.foreground)
     .overflow_hidden()
+    .child(div().absolute().top(0).left(0).right(0).h(2).bg(roleCol))
     .on_key_down((e, cx) => {
       if (e.key === "escape") {
         cx.stop_propagation();
@@ -478,9 +493,9 @@ export function renderWorkerModalView(deck, t) {
         .gap(8)
         .items_center()
         .border_b(1)
-        .border_color(t.border)
+        .border_color("#1d1d20")
+        .bg("#040406")
         .overflow_hidden()
-        .child(renderCheckerOverlay(DECK_TEXTURE.PANEL))
         .child(renderGradientOverlay(90, withAlpha(roleCol, "16"), withAlpha(t.background, "00")))
         .child(
           h_flex()
@@ -520,14 +535,16 @@ export function renderWorkerModalView(deck, t) {
             .font_medium()
             .text_color(statusCol)
             .child(
-              w.status === "working"
-                ? svg("mods/pi-deck/icons/spinner.svg")
-                    .size(10)
-                    .text_color(statusCol)
-                    .when(mp.spin, (s) => s.spin(900))
-                : div().size(6).rounded_full().bg(statusCol),
+              isQueuedStatus
+                ? div().size(6).rounded_full().border_1().border_color(statusCol)
+                : w.status === "working"
+                  ? svg("mods/pi-deck/icons/spinner.svg")
+                      .size(10)
+                      .text_color(statusCol)
+                      .when(mp.spin, (s) => s.spin(900))
+                  : div().size(6).rounded_full().bg(statusCol),
             )
-            .child(String(w.status || "unknown")),
+            .child(isQueuedStatus ? "queued" : String(w.status || "unknown")),
         )
         .when(Boolean(w.address), (e) =>
           e.child(
@@ -864,18 +881,18 @@ export function renderWorkerModalView(deck, t) {
               .px(12)
               .py(9)
               .gap(6)
+              .bg("#07080b")
+              .border_1()
+              .border_color(warnCol)
               .overflow_hidden()
               .child(
-                renderChamferFrame({
-                  cutX: 4,
-                  cutY: 16,
-                  fillFrom: withAlpha(warnCol, "24"),
-                  fillTo: withAlpha(t.background, "f2"),
-                  borderCol: warnCol,
-                  accentCol: warnCol,
-                  leftRailCol: warnCol,
-                  checkerCol: DECK_TEXTURE.PANEL,
-                }),
+                div()
+                  .absolute()
+                  .top(0)
+                  .bottom(0)
+                  .left(0)
+                  .w(2)
+                  .bg(warnCol),
               )
               .child(
                 h_flex()
@@ -1335,22 +1352,28 @@ export function renderWorkerModalView(deck, t) {
                   .text_size(9.5)
                   .font_bold()
                   .text_color(deck.quotedReport ? t.ansi2 : t.foreground)
+                  .bg("#08080a")
+                  .border_1()
+                  .border_color(deck.quotedReport ? t.ansi2 : withAlpha(t.accent, "88"))
+                  .rounded(3)
                   .overflow_hidden()
                   .flex()
                   .items_center()
                   .cursor_pointer()
-                  .hover((s) => s.bg(withAlpha(t.accent, "22")).text_color(t.foreground))
+                  .hover((s) =>
+                    s
+                      .bg("#101116")
+                      .border_color(deck.quotedReport ? t.ansi2 : t.accent)
+                      .text_color(t.foreground),
+                  )
                   .child(
-                    renderChamferFrame({
-                      cutX: 10,
-                      cutY: 26,
-                      fillFrom: deck.quotedReport
-                        ? withAlpha(t.ansi2, "24")
-                        : withAlpha(t.accent, "32"),
-                      fillTo: withAlpha(t.surface, "cc"),
-                      borderCol: deck.quotedReport ? t.ansi2 : t.accent,
-                      accentCol: deck.quotedReport ? t.ansi2 : t.accent,
-                    }),
+                    div()
+                      .absolute()
+                      .bottom(0)
+                      .left(0)
+                      .right(0)
+                      .h(1.5)
+                      .bg(deck.quotedReport ? t.ansi2 : t.accent),
                   )
                   .on_click((_e, cx) => deck.quoteModalReport(w, cx))
                   .child(
@@ -1597,17 +1620,19 @@ export function renderWorkerModalView(deck, t) {
                               .relative()
                               .p(16)
                               .gap(4)
+                              .bg("#07080b")
+                              .border_1()
+                              .border_color("#1b1d24")
+                              .rounded(3)
                               .overflow_hidden()
                               .child(
-                                renderChamferFrame({
-                                  cutX: 4,
-                                  cutY: 16,
-                                  fillFrom: withAlpha(t.surface, "f2"),
-                                  fillTo: withAlpha(t.background, "cc"),
-                                  borderCol: withAlpha(t.border, "cc"),
-                                  accentCol: withAlpha(t.accent, "66"),
-                                  checkerCol: DECK_TEXTURE.SUBTLE,
-                                }),
+                                div()
+                                  .absolute()
+                                  .top(0)
+                                  .left(0)
+                                  .right(0)
+                                  .h(1.5)
+                                  .bg(withAlpha(t.accent, "66")),
                               )
                               .child(
                                 div()
@@ -2035,10 +2060,10 @@ export function renderDiffModalView(deck, t) {
         .gap(8)
         .items_center()
         .border_b(1)
-        .border_color(t.border)
-        .bg(t.surface)
+        .border_color("#1d1d20")
+        .bg("#040406")
         .overflow_hidden()
-        .child(renderCheckerOverlay(DECK_TEXTURE.PANEL))
+        .child(div().absolute().top(0).left(0).right(0).h(2).bg(t.accent))
         .child(
           div()
             .relative()
@@ -2153,20 +2178,20 @@ export function renderTitleModalView(deck, t) {
     .size_full()
     .p(16)
     .gap(10)
-    .bg(t.background)
+    .bg("#040406")
+    .border_1()
+    .border_color("#1d1d20")
     .text_color(t.foreground)
     .overflow_hidden()
+    .child(div().absolute().top(0).left(0).right(0).h(2).bg(t.accent))
     .child(
-      renderChamferFrame({
-        cutX: 3.5,
-        cutY: 7,
-        fillFrom: withAlpha(t.accent, "16"),
-        fillTo: withAlpha(t.surface, "f4"),
-        borderCol: withAlpha(t.accent, "66"),
-        accentCol: t.accent,
-        leftRailCol: t.accent,
-        checkerCol: DECK_TEXTURE.PANEL,
-      }),
+      div()
+        .absolute()
+        .top(0)
+        .bottom(0)
+        .left(0)
+        .w(2)
+        .bg(t.accent),
     )
     .child(
       h_flex()
@@ -2278,20 +2303,20 @@ export function renderCommandModalView(deck, t) {
     .size_full()
     .p(16)
     .gap(10)
-    .bg(t.background)
+    .bg("#040406")
+    .border_1()
+    .border_color("#1d1d20")
     .text_color(t.foreground)
     .overflow_hidden()
+    .child(div().absolute().top(0).left(0).right(0).h(2).bg(t.accent))
     .child(
-      renderChamferFrame({
-        cutX: 3.5,
-        cutY: 7,
-        fillFrom: withAlpha(t.accent, "16"),
-        fillTo: withAlpha(t.surface, "f4"),
-        borderCol: withAlpha(t.accent, "66"),
-        accentCol: t.accent,
-        leftRailCol: t.accent,
-        checkerCol: DECK_TEXTURE.PANEL,
-      }),
+      div()
+        .absolute()
+        .top(0)
+        .bottom(0)
+        .left(0)
+        .w(2)
+        .bg(t.accent),
     )
     .child(
       h_flex()
@@ -2462,20 +2487,20 @@ export function renderDispatchModalView(deck, t) {
     .size_full()
     .p(16)
     .gap(9)
-    .bg(t.background)
+    .bg("#040406")
+    .border_1()
+    .border_color("#1d1d20")
     .text_color(t.foreground)
     .overflow_hidden()
+    .child(div().absolute().top(0).left(0).right(0).h(2).bg(roleCol))
     .child(
-      renderChamferFrame({
-        cutX: 3.5,
-        cutY: 7,
-        fillFrom: withAlpha(roleCol, "16"),
-        fillTo: withAlpha(t.surface, "f4"),
-        borderCol: withAlpha(roleCol, "66"),
-        accentCol: roleCol,
-        leftRailCol: roleCol,
-        checkerCol: DECK_TEXTURE.PANEL,
-      }),
+      div()
+        .absolute()
+        .top(0)
+        .bottom(0)
+        .left(0)
+        .w(2)
+        .bg(roleCol),
     )
     .child(
       h_flex()
@@ -2728,17 +2753,19 @@ export function renderLedgerModalView(deck, t) {
       .min_w(0)
       .p(10)
       .gap(3)
+      .bg("#07080b")
+      .border_1()
+      .border_color("#1b1d24")
+      .rounded(3)
       .overflow_hidden()
       .child(
-        renderChamferFrame({
-          cutX: 5,
-          cutY: 16,
-          fillFrom: withAlpha(t.surface, "ee"),
-          fillTo: withAlpha(t.background, "cc"),
-          borderCol: withAlpha(t.border, "aa"),
-          accentCol: withAlpha(col, "88"),
-          checkerCol: DECK_TEXTURE.PANEL,
-        }),
+        div()
+          .absolute()
+          .top(0)
+          .left(0)
+          .right(0)
+          .h(1.5)
+          .bg(withAlpha(col, "88")),
       )
       .child(
         div()
@@ -2878,10 +2905,12 @@ export function renderLedgerModalView(deck, t) {
     .size_full()
     .p(16)
     .gap(12)
-    .bg(t.background)
+    .bg("#040406")
+    .border_1()
+    .border_color("#1d1d20")
     .text_color(t.foreground)
     .overflow_hidden()
-    .child(renderCheckerOverlay(DECK_TEXTURE.CHROME))
+    .child(div().absolute().top(0).left(0).right(0).h(2).bg(t.accent))
     // Header
     .child(
       h_flex()

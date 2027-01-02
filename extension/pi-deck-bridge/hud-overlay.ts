@@ -12,7 +12,6 @@ import {
   renderBrailleOscilloscope,
   renderDiffRatioBar,
   renderDispatchMagazine,
-  renderGradientRule,
   renderSegmentedFuelGauge,
 } from "./tui-avionics.ts";
 import type { TelemetrySkillsSnapshot } from "./skill-tracker.ts";
@@ -306,15 +305,20 @@ export function renderHudOverlayLines(
     compactionEnabled: snap.compactionEnabled,
   });
 
-  // Top optical gradient ruler (borderless lens, no 4-sided box chrome)
-  const lines: string[] = [renderGradientRule(safeW, "accent", "border", theme, "━")];
+  const hairline = (bladeToken?: string): string =>
+    bladeToken
+      ? theme.fg(bladeToken, "▍") + border("─".repeat(Math.max(0, safeW - 1)))
+      : border("─".repeat(safeW));
+
+  // Top optical hairline ruler (borderless lens, no 4-sided box chrome)
+  const lines: string[] = [hairline("accent")];
 
   // Header strip
   const title =
     bold(theme, ink("PI-DECK")) +
     (snap.terminalId ? dim(` · ${snap.terminalId}`) : "");
   const thinkUpper = (snap.thinkingLevel || "off").toUpperCase();
-  const thinkPlate = thinkUpper !== "OFF" ? dim(" · ") + ink(`[${thinkUpper}]`) : "";
+  const thinkPlate = thinkUpper !== "OFF" ? dim(" · ") + muted(thinkUpper) : "";
   const rightStatus = theme.fg(phaseToken, `● ${phaseLabel}`) + thinkPlate;
   const headGap = Math.max(1, innerW - visibleWidth(title) - visibleWidth(rightStatus));
   lines.push(lensRow(title + " ".repeat(headGap) + rightStatus, "accent"));
@@ -329,7 +333,7 @@ export function renderHudOverlayLines(
         : "";
   const idGap = Math.max(1, innerW - visibleWidth(idLeft) - visibleWidth(workerMag));
   lines.push(lensRow(workerMag ? idLeft + " ".repeat(idGap) + workerMag : idLeft, "border"));
-  lines.push(renderGradientRule(safeW, "border", "border", theme));
+  lines.push(hairline());
 
   // Section 1: Dual-rate Context tachometer + 6-cell fuel gauge
   const pctStr =
@@ -376,7 +380,7 @@ export function renderHudOverlayLines(
   const fuelGap = Math.max(1, innerW - visibleWidth(fuelRowLeft) - visibleWidth(fuelRowRight));
   lines.push(lensRow(fuelRowLeft + " ".repeat(fuelGap) + fuelRowRight, fuelTone));
 
-  lines.push(renderGradientRule(safeW, "border", "border", theme));
+  lines.push(hairline());
 
   // Section 2: 3-row Braille oscilloscope waveform + compact telemetry
   const peakSpeed = snap.speedHistory.length > 0 ? Math.max(...snap.speedHistory, snap.tokPerSec ?? 0) : (snap.tokPerSec ?? 0);
@@ -399,7 +403,7 @@ export function renderHudOverlayLines(
   // Section 2b: Cognitive Phase Duty-Cycle Bar (optional, mirrors v3 sidebar Logic Analyzer)
   const duty = computePhaseDutyCycle(snap);
   if (duty) {
-    lines.push(renderGradientRule(safeW, "border", "border", theme));
+    lines.push(hairline());
     const { legendLine, barLine } = renderPhaseDutyCycle(duty, innerW, theme);
     lines.push(lensRow(legendLine, "accent"));
     lines.push(lensRow(barLine, "border"));
@@ -407,7 +411,7 @@ export function renderHudOverlayLines(
 
   // Section 2c: Loaded Skills Matrix (mirrors catalog / active status)
   if (snap.skills && (snap.skills.loaded.length > 0 || snap.skills.availableCount > 0)) {
-    lines.push(renderGradientRule(safeW, "border", "border", theme));
+    lines.push(hairline());
     const sk = snap.skills;
     const skLeft = muted("SKILLS");
     const countParts = [
@@ -466,7 +470,7 @@ export function renderHudOverlayLines(
 
   // Section 4: Barcode Touched files list
   if (snap.touchedFiles.length > 0) {
-    lines.push(renderGradientRule(safeW, "border", "border", theme));
+    lines.push(hairline());
     for (const f of snap.touchedFiles.slice(0, 4)) {
       const bar = renderDiffRatioBar(f.added, f.removed, 8, theme);
       const stats = `${theme.fg("success", `+${f.added}`)} ${theme.fg("error", `-${f.removed}`)} ${bar}`;
@@ -478,7 +482,7 @@ export function renderHudOverlayLines(
   }
 
   // Hardware keycap bottom bar
-  lines.push(renderGradientRule(safeW, "border", "accent", theme));
+  lines.push(hairline("accent"));
   const tierHints = snap.tiers
     .slice(0, 3)
     .map((t, idx) => {
@@ -490,7 +494,7 @@ export function renderHudOverlayLines(
     .filter(Boolean)
     .join("   ");
   lines.push(lensRow(actionHints, "accent"));
-  lines.push(renderGradientRule(safeW, "accent", "border", theme, "━"));
+  lines.push(hairline("accent"));
 
   return lines;
 }

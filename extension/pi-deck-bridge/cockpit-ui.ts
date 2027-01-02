@@ -18,7 +18,6 @@ import {
   renderCompactionTachBar,
   renderDiffRatioBar,
   renderDispatchMagazine,
-  renderSegmentedFuelGauge,
   renderThinkingStepGlyph,
 } from "./tui-avionics.ts";
 
@@ -109,6 +108,7 @@ export interface CockpitLiveWorker {
   title?: string;
   status: "working" | "blocked";
   startedAt: number;
+  queued?: boolean;
 }
 
 export interface CockpitHeaderInput {
@@ -131,6 +131,7 @@ export interface CockpitFooterInput {
   gitBranch?: string | null;
   terminalId: string;
   liveWorkers: number;
+  queuedWorkers?: number;
   contextPercent: number | null;
   contextTokens: number | null;
   contextWindow: number | null;
@@ -149,6 +150,7 @@ export interface CockpitFooterInput {
 export interface CockpitEditorBorderInput {
   isSubagent: boolean;
   terminalId: string;
+  modelId?: string | null;
   roleId?: string | null;
   writable?: boolean;
   thinkingLevel: string;
@@ -204,6 +206,7 @@ export interface CockpitUiTelemetrySource {
   getParentAddress(): string | null;
   getActiveTier(ctx: ExtensionContext): string | null;
   getLiveWorkerCount(): number;
+  getQueuedWorkerCount?: () => number;
   getLiveWorkers?: () => ReadonlyArray<CockpitLiveWorker>;
   getLoadedSkills?: () => ReadonlyArray<TelemetryLoadedSkill>;
   resolveSkillForReadPath?: (rawPath: string, cwd: string) => { name: string } | null;
@@ -426,26 +429,27 @@ export function formatHeaderLines(
     left =
       theme.fg(roleTone, "▍") +
       " " +
-      renderInvertedPlate(theme, `[${roleUpper} · ${modeTag}]`, roleTone, roleTone) +
-      " " +
+      boldText(theme, theme.fg(roleTone, roleUpper)) +
+      dim(`·${modeTag}`) +
+      "  " +
       toolTitle(wsName) +
       branchSeg +
       " ";
     rightBase = muted(modelLabel) + thinkStepSeg + parentSeg;
   } else {
     const cleanTier = sanitizeSingleLine(input.activeTier);
-    const tierPlate = cleanTier
-      ? "  " + renderInvertedPlate(theme, `[${cleanTier.toUpperCase()}]`, "accent", "accent")
+    const tierSeg = cleanTier
+      ? dim(" · ") + boldText(theme, accent(`/${cleanTier.toUpperCase()}`))
       : "";
     left =
-      accent("◢▍") +
+      accent("▍") +
       " " +
       boldText(theme, toolTitle(cleanDeckTitle)) +
       dim(" · ") +
       muted(wsName) +
       branchSeg +
       " ";
-    rightBase = muted(modelLabel) + thinkStepSeg + tierPlate;
+    rightBase = muted(modelLabel) + thinkStepSeg + tierSeg;
   }
 
   let skillSeg = "";
@@ -482,6 +486,7 @@ export function formatEditorTopBorder(
   if (width <= 0) return "";
   const border = (s: string) => theme.fg("border", s);
   const dim = (s: string) => theme.fg("dim", s);
+  const muted = (s: string) => theme.fg("muted", s);
 
   if (width < 12) {
     return ensureWidthExact(border("─".repeat(width)), width, "─", border);
@@ -489,6 +494,7 @@ export function formatEditorTopBorder(
 
   const hiddenSeg = hiddenLineCount > 0 ? dim(` ↑${hiddenLineCount}`) : "";
   const cleanTermId = sanitizeSingleLine(input.terminalId);
+  const cleanModel = sanitizeSingleLine(input.modelId || "").replace(/^[^/]+\//, "");
   const activeTone = phaseToneToken(input.phase ?? "thinking", Boolean(input.compacting));
   const working = Boolean(input.isWorking);
 
@@ -501,7 +507,11 @@ export function formatEditorTopBorder(
   } else if (cleanTermId) {
     const mark = working ? theme.fg(activeTone, "▍") + " " : borderColor("─ ");
     const coord = working ? theme.fg(activeTone, cleanTermId) : dim(cleanTermId);
-    left = mark + coord + hiddenSeg + " ";
+    const modelSeg =
+      cleanModel && cleanModel !== "unknown" && width >= 62
+        ? dim(" · ") + (working ? muted(cleanModel) : dim(cleanModel))
+        : "";
+    left = mark + coord + modelSeg + hiddenSeg + " ";
   } else {
     left = working
       ? theme.fg(activeTone, "▍") + hiddenSeg + " "
@@ -512,20 +522,20 @@ export function formatEditorTopBorder(
 
   const thinkingUpper = sanitizeSingleLine(input.thinkingLevel || "off").toUpperCase() || "OFF";
   const cleanTier = sanitizeSingleLine(input.activeTier);
-  const plates: string[] = [];
+  const rightItems: string[] = [];
   if (input.isBashMode) {
-    plates.push(renderInvertedPlate(theme, " ! BASH ", "mdCode", "success"));
+    rightItems.push(boldText(theme, theme.fg("success", "! BASH")));
   } else {
     if (thinkingUpper !== "OFF") {
-      const thinkStep = renderThinkingStepGlyph(thinkingUpper);
-      const thinkLabel = thinkStep ? `[${thinkStep} ${thinkingUpper}]` : `[${thinkingUpper}]`;
-      plates.push(renderInvertedPlate(theme, thinkLabel, "toolTitle", "accent"));
+      const thinkStep = renderThinkingStepGlyph(thinkingUpper, theme);
+      const thinkText = muted(thinkingUpper);
+      rightItems.push(thinkStep ? `${thinkStep} ${thinkText}` : thinkText);
     }
     if (cleanTier) {
-      plates.push(renderInvertedPlate(theme, `[/${cleanTier.toUpperCase()}]`, "accent", "accent"));
+      rightItems.push(boldText(theme, theme.fg("accent", `/${cleanTier.toUpperCase()}`)));
     }
   }
-  const rightBadge = plates.join(" ");
+  const rightBadge = rightItems.join(dim(" · "));
   const right =
     width >= 30 && rightBadge
       ? " " + rightBadge + borderColor(" ─")
@@ -569,46 +579,58 @@ export function formatEditorBottomBorder(
     return ensureWidthExact(buildFramedLine(left, right, width, border, false), width, "─", border);
   }
 
-  // Working state (Dynamic L1 Illumination): inverted phase plate + 0.1s chronometer.
+  // Working state: Engraved Inline Laser Telemetry (keep solid plate strictly for BLOCKED alert).
   const elapsedSec =
     typeof meta?.phaseElapsedMs === "number" &&
     Number.isFinite(meta.phaseElapsedMs) &&
     meta.phaseElapsedMs >= 100
       ? ` · ${(meta.phaseElapsedMs / 1000).toFixed(1)}s`
       : "";
-  let plateText = `█ EXEC${elapsedSec}`;
+  let phaseVerb = "EXEC";
+  let phaseDetail = elapsedSec;
   let plateToken = "warning";
+  let isBlocked = false;
   if (meta?.compacting) {
-    plateText = `█ COMPACT${elapsedSec}`;
+    phaseVerb = "COMPACT";
+    phaseDetail = elapsedSec;
     plateToken = "thinkingMax";
   } else if (meta?.phase && meta.phase !== "idle") {
     if (meta.phase === "thinking") {
-      plateText = `█ THINK${elapsedSec}`;
+      phaseVerb = "THINK";
+      phaseDetail = elapsedSec;
       plateToken = "accent";
     } else if (meta.phase === "streaming") {
-      const rate =
+      phaseVerb = "STREAM";
+      phaseDetail =
         typeof meta.tokPerSec === "number" && Number.isFinite(meta.tokPerSec) && meta.tokPerSec > 0
           ? ` · ${Math.round(meta.tokPerSec)} t/s`
           : elapsedSec;
-      plateText = `█ STREAM${rate}`;
       plateToken = "mdCode";
     } else if (meta.phase === "blocked") {
-      plateText = "█ BLOCKED";
+      isBlocked = true;
       plateToken = "error";
     } else if (meta.phase === "tool" || meta.phase === "waiting_sub") {
       const toolTag = meta.activeToolName
         ? ` · ${sanitizeSingleLine(meta.activeToolName).toUpperCase().slice(0, 12)}`
         : "";
-      plateText = `█ EXEC${toolTag}${elapsedSec}`;
+      phaseVerb = "EXEC";
+      phaseDetail = `${toolTag}${elapsedSec}`;
       plateToken = "warning";
     }
   }
   const flashToken = meta?.phaseFlash ? "toolTitle" : plateToken;
-  const left =
-    borderColor("─") +
-    renderInvertedPlate(theme, ` ${plateText} `, flashToken, plateToken) +
-    hiddenSeg +
-    " ";
+  const left = isBlocked
+    ? borderColor("─") +
+      renderInvertedPlate(theme, " ▲ BLOCKED ", "error", "error") +
+      hiddenSeg +
+      " "
+    : borderColor("─ ") +
+      theme.fg(flashToken, "▍") +
+      " " +
+      boldText(theme, theme.fg(plateToken, phaseVerb)) +
+      dim(phaseDetail) +
+      hiddenSeg +
+      " ";
 
   const speedSamples = meta?.speedHistory ?? [];
   const hasLiveRate = typeof meta?.tokPerSec === "number" && Number.isFinite(meta.tokPerSec) && meta.tokPerSec > 0;
@@ -625,7 +647,7 @@ export function formatEditorBottomBorder(
 
   const right =
     width >= 30
-      ? " " + sparkSeg + muted("[ESC]") + borderColor(" ─")
+      ? " " + sparkSeg + dim("ESC") + borderColor(" ─")
       : borderColor(" ─");
 
   return ensureWidthExact(buildFramedLine(left, right, width, border, false), width, "─", border);
@@ -688,42 +710,41 @@ export function formatFooterLine(
     : !isOver && ctxPct !== null && ctxPct >= 70;
   const ctxColor = isOver ? err : isNear ? warn : muted;
 
-  // Left: <folder> + inverted [⚡N] pulse badge ONLY when liveWorkers > 0
-  const wsSeg = muted(wsName);
-  const workersSeg =
-    input.liveWorkers > 0
-      ? " " + renderInvertedPlate(theme, `[⚡${input.liveWorkers}]`, "warning", "warning")
-      : "";
-  const leftFull = wsSeg + workersSeg;
+  const padOuter = width >= 44;
+  const innerWidth = padOuter ? width - 4 : width;
+  const wrapOuter = (inner: string): string => (padOuter ? "  " + inner + "  " : inner);
 
-  // Center: dual-track graphic gauges (no CTX / CMP / CH / 191k/1.0M clutter)
+  // Left: <folder> + optional branch + swarm status micro-indicator (no solid plates!)
+  const cleanBranch = sanitizeSingleLine(input.gitBranch);
+  const branchSeg = cleanBranch && innerWidth >= 88 ? dim(" · ") + dim(cleanBranch) : "";
+  const wsSeg = muted(wsName);
+  const liveW = Math.max(0, Math.floor(input.liveWorkers || 0));
+  const queuedW = Math.max(0, Math.floor(input.queuedWorkers || 0));
+  const workersSeg =
+    liveW > 0 && queuedW > 0
+      ? `  ${theme.fg("accent", "●")} ${theme.fg("accent", `${liveW}L`)}${dim("·")}${muted(`${queuedW}Q`)}`
+      : liveW > 0
+        ? `  ${theme.fg("accent", "●")} ${theme.fg("accent", `${liveW}L`)}`
+        : queuedW > 0
+          ? `  ${dim("◌")} ${muted(`${queuedW}Q`)}`
+          : "";
+  const leftFull = wsSeg + branchSeg + workersSeg;
+  const leftCompact = wsSeg + workersSeg;
+
+  // Center Chronograph Scale: single crisp slider bar + explicit micro-stencils
   const ctxBarFull =
     ctxPct !== null
-      ? `${ctxColor(`${ctxPct}%`)} ${renderCompactionTachBar(ctxPct, budget.compactAtPct, 7, theme)}`
+      ? `${dim("CTX")} ${ctxColor(`${ctxPct}%`)} ${renderCompactionTachBar(ctxPct, budget.compactAtPct, 8, theme)}`
       : "";
   const ctxBarCompact =
     ctxPct !== null
-      ? `${ctxColor(`${ctxPct}%`)} ${renderCompactionTachBar(ctxPct, budget.compactAtPct, 5, theme)}`
+      ? `${ctxColor(`${ctxPct}%`)} ${renderCompactionTachBar(ctxPct, budget.compactAtPct, 6, theme)}`
       : "";
   const ctxPctOnly = ctxPct !== null ? ctxColor(`${ctxPct}%`) : "";
 
-  const fuelPct = budget.hasCustomGate
-    ? budget.toCompactPct
-    : ctxPct !== null
-      ? Math.max(0, Math.min(100, 100 - ctxPct))
-      : null;
-  const fuelTone =
-    budget.isOverGate
-      ? "error"
-      : fuelPct !== null && fuelPct <= 22
-        ? "warning"
-        : "muted";
-  const fuelGaugeSeg =
-    fuelPct !== null ? renderSegmentedFuelGauge(fuelPct, 6, fuelTone, theme) : "";
-
   const cacheSeg =
     typeof input.cacheHitPct === "number" && Number.isFinite(input.cacheHitPct) && input.cacheHitPct > 0
-      ? dim(`${Math.round(input.cacheHitPct)}%`)
+      ? `${dim("HIT")} ${muted(`${Math.round(input.cacheHitPct)}%`)}`
       : "";
 
   const showLiveSpeed =
@@ -737,7 +758,7 @@ export function formatFooterLine(
           Array.isArray(input.speedHistory) && input.speedHistory.length > 0
             ? [...input.speedHistory, input.tokPerSec!]
             : [input.tokPerSec!];
-        return `${renderBrailleSparkline(samples, 4, "mdCode", theme)} ${boldText(theme, toolTitle(String(Math.round(input.tokPerSec!))))}`;
+        return `${renderBrailleSparkline(samples, 4, "mdCode", theme)} ${theme.fg("mdCode", `${Math.round(input.tokPerSec!)} t/s`)}`;
       })()
     : "";
 
@@ -748,33 +769,30 @@ export function formatFooterLine(
   const rightCostOnly = costSeg || hudHint;
 
   const joinPresent = (parts: string[], glue: string) => parts.filter(Boolean).join(glue);
-  const midFull = joinPresent([ctxBarFull, fuelGaugeSeg, cacheSeg, speedSeg], "  ");
-  const midNoSpeed = joinPresent([ctxBarFull, fuelGaugeSeg, cacheSeg], "  ");
-  const midDual = joinPresent([ctxBarFull, fuelGaugeSeg], " ");
-  const midCompact = joinPresent([ctxBarCompact, speedSeg], "  ");
-
-  const padOuter = width >= 44;
-  const innerWidth = padOuter ? width - 4 : width;
-  const wrapOuter = (inner: string): string => (padOuter ? "  " + inner + "  " : inner);
+  const centerSep = dim("  ·  ");
+  const midFull = joinPresent([ctxBarFull, cacheSeg, speedSeg], centerSep);
+  const midNoSpeed = joinPresent([ctxBarFull, cacheSeg], centerSep);
+  const midCompact = joinPresent([ctxBarCompact, speedSeg], centerSep);
 
   const variants: Array<{ left: string; mid: string; right: string }> = input.minimal
     ? [
-        { left: leftFull, mid: ctxBarCompact, right: rightCostOnly },
-        { left: leftFull, mid: ctxPctOnly, right: costSeg },
+        { left: leftCompact, mid: ctxBarCompact, right: rightCostOnly },
+        { left: leftCompact, mid: ctxPctOnly, right: costSeg },
         { left: wsSeg, mid: ctxPctOnly, right: costSeg },
         { left: wsSeg, mid: "", right: costSeg },
       ]
     : innerWidth >= 56
       ? [
           { left: leftFull, mid: midFull, right: rightFull },
-          { left: leftFull, mid: midNoSpeed, right: rightFull },
-          { left: leftFull, mid: midDual, right: rightFull },
-          { left: leftFull, mid: midCompact, right: rightCostOnly },
-          { left: leftFull, mid: ctxBarCompact, right: rightCostOnly },
+          { left: leftCompact, mid: midFull, right: rightFull },
+          { left: leftCompact, mid: midNoSpeed, right: rightFull },
+          { left: leftCompact, mid: ctxBarFull, right: rightFull },
+          { left: leftCompact, mid: midCompact, right: rightCostOnly },
+          { left: leftCompact, mid: ctxBarCompact, right: rightCostOnly },
           { left: wsSeg, mid: ctxPctOnly, right: costSeg },
         ]
       : [
-          { left: leftFull, mid: ctxPctOnly, right: costSeg },
+          { left: leftCompact, mid: ctxPctOnly, right: costSeg },
           { left: wsSeg, mid: ctxPctOnly, right: costSeg },
           { left: wsSeg, mid: "", right: costSeg },
         ];
@@ -978,7 +996,10 @@ export function estimateToolDiffCounts(
   return null;
 }
 
-function extractDispatchRoleItems(args: unknown): Array<{ role: string }> {
+function extractDispatchRoleItems(
+  args: unknown,
+  isRunning = false,
+): Array<{ role: string; queued?: boolean }> {
   if (!args || typeof args !== "object") return [];
   const a = args as Record<string, unknown>;
   const list = Array.isArray(a.workers)
@@ -987,11 +1008,16 @@ function extractDispatchRoleItems(args: unknown): Array<{ role: string }> {
       ? a.nodes
       : null;
   if (list && list.length > 0) {
-    const items: Array<{ role: string }> = [];
+    const items: Array<{ role: string; queued?: boolean }> = [];
     for (const w of list) {
       if (!w || typeof w !== "object") continue;
-      const r = (w as Record<string, unknown>).role;
-      items.push({ role: typeof r === "string" && sanitizeSingleLine(r) ? sanitizeSingleLine(r) : "worker" });
+      const rec = w as Record<string, unknown>;
+      const r = rec.role;
+      const hasDeps = Array.isArray(rec.dependsOn) && rec.dependsOn.length > 0;
+      items.push({
+        role: typeof r === "string" && sanitizeSingleLine(r) ? sanitizeSingleLine(r) : "worker",
+        queued: isRunning && hasDeps,
+      });
     }
     return items;
   }
@@ -1074,7 +1100,7 @@ export function formatToolCallHeader(
     // Dark Cockpit rule: silent on exit 0, illuminate red [ERR N] ONLY on non-zero exit code!
     metricSuffix = `  ${renderInvertedPlate(theme, `[ERR ${state.exitCode}]`, "error", "error")}`;
   } else if (toolName === "herdr_dispatch") {
-    const mag = renderDispatchMagazine(extractDispatchRoleItems(args), theme, 5);
+    const mag = renderDispatchMagazine(extractDispatchRoleItems(args, state.isRunning), theme, 5);
     if (mag) metricSuffix = `  ${mag}`;
   }
 
@@ -1113,11 +1139,11 @@ export function formatToolCallHeader(
 
   if (toolName === "herdr_dispatch") {
     rail = theme.fg("accent", "▍");
-    labelText = renderInvertedPlate(theme, ` ${label} `, "accent", "accent");
+    labelText = boldText(theme, theme.fg("accent", label));
     detailText = detail ? theme.fg("toolTitle", detail) : "";
   } else if (toolName === "ask_user") {
     rail = theme.fg("warning", "▍");
-    labelText = renderInvertedPlate(theme, ` ${label} `, "warning", "warning");
+    labelText = boldText(theme, theme.fg("warning", label));
     detailText = detail ? theme.fg("toolTitle", detail) : "";
   } else if (isWarm) {
     rail = theme.fg("accent", "▍");
@@ -1166,6 +1192,9 @@ export function formatHarnessWidgetLine(
     const shortRole = rawRole === "IMPLEMENTER" ? "IMPL" : rawRole;
     const rawLabel = sanitizeSingleLine(w.title || w.termName || w.role);
     const label = rawLabel.length > 28 ? `${rawLabel.slice(0, 27)}…` : rawLabel;
+    if (w.queued) {
+      return `${theme.fg("dim", "◌")} ${theme.fg("dim", shortRole)}${label ? " " + theme.fg("dim", label) : ""}${theme.fg("dim", " (QUE)")}`;
+    }
     const elapsed = formatElapsedMinSec(now - w.startedAt);
     const timePart = theme.fg("dim", ` (${elapsed})`);
 
@@ -1507,6 +1536,7 @@ export class CockpitUiController {
           getBorderInput: () => ({
             isSubagent: this.telemetry.isSubagent,
             terminalId: this.telemetry.terminalId,
+            modelId: ctx.model?.id || null,
             roleId: this.telemetry.isSubagent ? this.telemetry.getRoleId(ctx) : null,
             writable: this.telemetry.isSubagent ? this.telemetry.isRoleWritable(ctx) : false,
             thinkingLevel: ctx.thinkingLevel || "off",
@@ -1585,6 +1615,7 @@ export class CockpitUiController {
                 gitBranch,
                 terminalId: this.telemetry.terminalId,
                 liveWorkers: this.telemetry.getLiveWorkerCount(),
+                queuedWorkers: this.telemetry.getQueuedWorkerCount?.() ?? 0,
                 contextPercent,
                 contextTokens,
                 contextWindow,

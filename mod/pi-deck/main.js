@@ -41,7 +41,6 @@ import {
   renderGrainOverlay,
   renderInvertedPlate,
   renderSlashOverlay,
-  renderChamferFrame,
   renderCarbonCockpitFrame,
   renderBayArmorFrame,
   renderHazardChevronStrip,
@@ -147,6 +146,7 @@ import {
   toggleWingOverride,
   partitionAgentPods,
   summarizeTurnPhaseSpectrum,
+  isQueuedWorker,
 } from "./deck_model.js";
 import {
   statusBadgeColor,
@@ -720,6 +720,7 @@ export default class PiDeck extends View {
     this._hoveredActionKey = null;
     this._hoveredSkillChip = null;
     this._hoveredWsBar = false;
+    this._workspaceExpanded = false;
     this._skillsVmCache = null;
     this._workspaceVmCache = null;
     this.hoveredSettledKey = null;
@@ -1714,7 +1715,7 @@ export default class PiDeck extends View {
                 summary: w.taskPreview || w.reportText || "",
               };
             }
-            if (w.status === "working" || w.status === "blocked") liveWorkerCount += 1;
+            if ((w.status === "working" && !isQueuedWorker(w)) || w.status === "blocked") liveWorkerCount += 1;
             if (w.status === "blocked") blockedCount += 1;
           }
           const nextNotifySnap = targetTel
@@ -3766,7 +3767,7 @@ export default class PiDeck extends View {
               ? t.ansi5
               : (t[rv.colorKey] ?? t.accent);
       const callsign = String(rv.short || roleId).toUpperCase();
-      const stats = roleStats[roleId] ?? { live: 0, working: 0, blocked: 0, settled: 0, total: 0 };
+      const stats = roleStats[roleId] ?? { live: 0, working: 0, blocked: 0, queued: 0, settled: 0, total: 0 };
       const isHovered = this.hoveredRoleId === roleId;
       const hasLive = stats.live > 0;
       const isBlocked = stats.blocked > 0;
@@ -3792,7 +3793,7 @@ export default class PiDeck extends View {
           }
         })
         .tooltip(
-          `Dispatch to ${roleId}${hasLive ? ` · ${stats.live} active` : stats.settled > 0 ? ` · ${stats.settled} ran` : ""}`,
+          `Dispatch to ${roleId}${hasLive ? ` · ${stats.live} active` : ""}${stats.queued > 0 ? ` · ${stats.queued} queued` : !hasLive && stats.settled > 0 ? ` · ${stats.settled} ran` : ""}`,
         )
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => {
@@ -3952,6 +3953,10 @@ export default class PiDeck extends View {
       .px(8)
       .gap(6)
       .items_center()
+      .bg("#08080a")
+      .border_1()
+      .border_color(withAlpha(t.blocked, "99"))
+      .rounded(2)
       .overflow_hidden()
       .cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -3963,15 +3968,13 @@ export default class PiDeck extends View {
         }
       })
       .child(
-        renderChamferFrame({
-          cutX: 3,
-          cutY: 24,
-          fillFrom: withAlpha(t.blocked, "28"),
-          fillTo: withAlpha(t.background, "cc"),
-          borderCol: withAlpha(t.blocked, "99"),
-          accentCol: t.blocked,
-          slashCol: withAlpha(t.blocked, "20"),
-        }),
+        div()
+          .absolute()
+          .top(0)
+          .bottom(0)
+          .left(0)
+          .w(2)
+          .bg(t.blocked),
       )
       .child(
         div()
@@ -4074,24 +4077,25 @@ export default class PiDeck extends View {
       .relative()
       .w_full()
       .flex_none()
+      .bg("#08080a")
+      .border_1()
+      .border_color(withAlpha(podAccent, "66"))
+      .rounded(3)
       .overflow_hidden()
       .cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(() => this.openWorkerDossier(w, allWorkers, mainTouched))
       .child(
-        renderChamferFrame({
-          cutX: 3.4,
-          cutY: 11.5,
-          fillFrom: withAlpha(t.raised, "dd"),
-          fillTo: withAlpha(t.surface, "f2"),
-          fillAngle: 135,
-          borderCol: withAlpha(podAccent, "66"),
-          accentCol: podAccent,
-          leftRailCol: podAccent,
-          leftRailPulse: mp.ambient,
-          checkerCol: null,
-          slashCol: isBlocked ? withAlpha(t.blocked, "18") : null,
-        }),
+        div()
+          .absolute()
+          .top(0)
+          .bottom(0)
+          .left(0)
+          .w(2)
+          .bg(podAccent)
+          .when(mp.ambient, (d) =>
+            d.loop("opacity", { from: 0.45, to: 1.0, period: 1400, easing: "ease-in-out" }),
+          ),
       )
       .child(
         v_flex()
@@ -4184,7 +4188,7 @@ export default class PiDeck extends View {
                       .text_size(9)
                       .font_bold()
                       .text_color(pal.steel)
-                      .child("QUEUED")
+                      .child("WAIT")
                   : isVerifying
                     ? div()
                         .flex_none()
@@ -5150,11 +5154,16 @@ export default class PiDeck extends View {
                   div()
                     .flex_1()
                     .min_w(0)
+                    .pr(2)
                     .truncate()
                     .font_family(monoFont())
                     .text_size(10.5)
                     .text_color("#7e8390")
-                    .child(String(a.title || a.name || a.project || "").trim()),
+                    .child(
+                      String(a.title || a.name || a.project || "")
+                        .trim()
+                        .replace(/^(?:π|pi)\s*-\s*/i, ""),
+                    ),
                 ),
             ),
         )
@@ -6223,18 +6232,19 @@ export default class PiDeck extends View {
       .flex_none()
       .p(10)
       .gap(6)
+      .bg("#08080a")
+      .border_1()
+      .border_color(withAlpha(statusCol, "66"))
+      .rounded(3)
       .overflow_hidden()
       .child(
-        renderChamferFrame({
-          cutX: 4,
-          cutY: 12,
-          fillFrom: withAlpha(statusCol, "1c"),
-          fillTo: withAlpha(t.surface, "ee"),
-          borderCol: withAlpha(statusCol, "66"),
-          accentCol: statusCol,
-          checkerCol: null,
-          quiet: true,
-        }),
+        div()
+          .absolute()
+          .top(0)
+          .bottom(0)
+          .left(0)
+          .w(2)
+          .bg(statusCol),
       )
       .child(
         h_flex()
@@ -6304,19 +6314,15 @@ export default class PiDeck extends View {
               .text_size(9)
               .font_bold()
               .text_color(t.foreground)
+              .bg("#08080a")
+              .border_1()
+              .border_color(withAlpha(t.accent, "77"))
+              .rounded(2)
               .overflow_hidden()
               .flex()
               .items_center()
               .cursor_pointer()
-              .child(
-                renderChamferFrame({
-                  cutX: 12,
-                  cutY: 28,
-                  fillFrom: withAlpha(t.accent, "20"),
-                  borderCol: withAlpha(t.accent, "77"),
-                  accentCol: t.accent,
-                }),
-              )
+              .hover((s) => s.bg("#101116").border_color(t.accent))
               .on_mouse_down("left", stop)
               .on_click(() => {
                 if (a.pane) run("pane.focus", { pane: a.pane });
@@ -6449,18 +6455,19 @@ export default class PiDeck extends View {
       .relative()
       .p(12)
       .gap(4)
+      .bg("#08080a")
+      .border_1()
+      .border_color("#1d1d20")
+      .rounded(3)
       .overflow_hidden()
       .child(
-        renderChamferFrame({
-          cutX: 4,
-          cutY: 14,
-          fillFrom: withAlpha(t.surface, "ee"),
-          fillTo: withAlpha(t.background, "dd"),
-          borderCol: withAlpha(t.border, "bb"),
-          accentCol: withAlpha(t.accent, "66"),
-          checkerCol: null,
-          quiet: true,
-        }),
+        div()
+          .absolute()
+          .top(0)
+          .left(0)
+          .right(0)
+          .h(1.5)
+          .bg(withAlpha(t.accent, "66")),
       )
       .child(
         div()
@@ -6523,7 +6530,7 @@ export default class PiDeck extends View {
               ? (t.warning || t.ansi3 || t.working)
               : t.accent;
     const liveWorkerCount = Array.isArray(tel?.workers)
-      ? tel.workers.filter((w) => w && (w.status === "working" || w.status === "blocked")).length
+      ? tel.workers.filter((w) => w && ((w.status === "working" && !isQueuedWorker(w)) || w.status === "blocked")).length
       : 0;
 
     return v_flex()
@@ -7285,7 +7292,9 @@ export default class PiDeck extends View {
       Boolean(tel) &&
       (Boolean(tel?.configuredRoles?.length) || (resolvedWorkerCounts?.total ?? 0) > 0);
     const harnessAutoActive =
-      (resolvedWorkerCounts?.live ?? 0) > 0 || (resolvedWorkerCounts?.blocked ?? 0) > 0;
+      (resolvedWorkerCounts?.live ?? 0) > 0 ||
+      (resolvedWorkerCounts?.blocked ?? 0) > 0 ||
+      (resolvedWorkerCounts?.queued ?? 0) > 0;
     const harnessWingOpen = hasHarnessWing
       ? resolveWingOpenState(this.folds?.harnessWingOverride ?? null, harnessAutoActive)
       : false;
@@ -7684,6 +7693,7 @@ export default class PiDeck extends View {
                   return v_flex()
                     .id("deck-chassis-stack")
                     .w_full()
+                    .min_h_full()
                     .flex_none()
                     .gap(0)
                     .bg("#040406")
@@ -7785,11 +7795,14 @@ export default class PiDeck extends View {
                     .when(hasHarnessWing, (el) => {
                       const wingBlocked = resolvedWorkerCounts.blocked > 0;
                       const wingLive = resolvedWorkerCounts.live > 0;
+                      const wingQueued = (resolvedWorkerCounts.queued ?? 0) > 0;
                       const bayAccent = wingBlocked
                         ? t.blocked
                         : wingLive
                           ? t.working
-                          : t.accent;
+                          : wingQueued
+                            ? "#7d8592"
+                            : t.accent;
                       return el.child(
                         renderBulkheadSection({
                           id: "deck-harness-bay-shell",
@@ -7797,7 +7810,7 @@ export default class PiDeck extends View {
                           bg: "#040406",
                           leftRailCol: null,
                           leftRailPulse: false,
-                          active: wingBlocked || wingLive,
+                          active: wingBlocked || wingLive || wingQueued,
                           px: 10,
                           pt: 14,
                           pb: 16,
@@ -7994,6 +8007,12 @@ export default class PiDeck extends View {
                             cx?.notify?.();
                           }
                         })
+                        .on_mouse_down("left", stop)
+                        .on_click((_e, cx) => {
+                          cx?.stop_propagation?.();
+                          this._workspaceExpanded = !this._workspaceExpanded;
+                          cx?.notify?.();
+                        })
                         .child(
                           div()
                             .id("deck-ws-lead-dot")
@@ -8024,12 +8043,21 @@ export default class PiDeck extends View {
                         .when(filteredTouched.length > 1, (el) =>
                           el.child(
                             div()
+                              .id("deck-ws-more-files-tag")
                               .relative()
                               .flex_none()
+                              .px(4)
+                              .py(1)
+                              .rounded(2)
+                              .bg("#050608")
+                              .border_1()
+                              .border_color("#1e2028")
                               .font_family(monoFont())
-                              .text_size(10)
-                              .text_color("#4e525d")
-                              .child(`+${filteredTouched.length - 1}`),
+                              .text_size(8.5)
+                              .font_bold()
+                              .line_height(1)
+                              .text_color("#7d8390")
+                              .child(`+${filteredTouched.length - 1}F`),
                           ),
                         )
                         .child(div().flex_1().min_w(4))
@@ -8070,7 +8098,7 @@ export default class PiDeck extends View {
                             .font_family(monoFont())
                             .text_size(7.5)
                             .text_color("#484c56")
-                            .child("▸"),
+                            .child(this._workspaceExpanded ? "▾" : "▸"),
                         )
                         .child(
                           h_flex()
@@ -8092,174 +8120,167 @@ export default class PiDeck extends View {
                             ),
                         );
 
-                      const buildWorkspaceLens = () => {
-                        const topFiles = filteredTouched.slice(0, 8);
-                        const hiddenCount = Math.max(0, filteredTouched.length - topFiles.length);
-                        const lensBody = [];
-                        if (touchedActors.length > 1) {
-                          lensBody.push(
-                            h_flex()
-                              .w_full()
-                              .flex_wrap()
-                              .gap(4)
-                              .pb(2)
-                              .children(
-                                touchedActors.slice(0, 6).map((actor) => {
-                                  const on = activeActor === actor.id;
-                                  return renderKeycap({
-                                    id: `deck-touched-actor-${actor.id}`,
-                                    height: 18,
-                                    px: 5,
-                                    gap: 2,
-                                    engaged: on,
-                                    engagedBg: "#58756d",
-                                    engagedFg: "#f4f1ea",
-                                    onMouseDown: stop,
-                                    onClick: (_ev, cx) => {
-                                      cx?.stop_propagation?.();
-                                      this.touchedActorFilter = actor.id;
-                                      cx.notify();
-                                    },
-                                    child: div()
+                      const inlineListEl = this._workspaceExpanded
+                        ? v_flex()
+                            .id("deck-workspace-inline-list")
+                            .w_full()
+                            .gap(3)
+                            .pt(2)
+                            .when(touchedActors.length > 1, (el) =>
+                              el.child(
+                                h_flex()
+                                  .w_full()
+                                  .flex_wrap()
+                                  .gap(4)
+                                  .pb(2)
+                                  .children(
+                                    touchedActors.slice(0, 6).map((actor) => {
+                                      const on = activeActor === actor.id;
+                                      return renderKeycap({
+                                        id: `deck-touched-actor-${actor.id}`,
+                                        height: 18,
+                                        px: 5,
+                                        gap: 2,
+                                        engaged: on,
+                                        engagedBg: "#58756d",
+                                        engagedFg: "#f4f1ea",
+                                        onMouseDown: stop,
+                                        onClick: (_ev, cx) => {
+                                          cx?.stop_propagation?.();
+                                          this.touchedActorFilter = actor.id;
+                                          cx.notify();
+                                        },
+                                        child: div()
+                                          .font_family(monoFont())
+                                          .text_size(7.5)
+                                          .font_bold()
+                                          .text_color(on ? "#f4f1ea" : "#8c909a")
+                                          .child(`${actor.label} ${actor.count}`),
+                                      });
+                                    }),
+                                  )
+                                  .when(isFiltered, (row) =>
+                                    row.child(
+                                      renderKeycap({
+                                        id: "deck-touched-reset-filter",
+                                        height: 18,
+                                        px: 5,
+                                        gap: 2,
+                                        engaged: false,
+                                        onMouseDown: stop,
+                                        onClick: (_ev, cx) => {
+                                          cx?.stop_propagation?.();
+                                          this.touchedActorFilter = "all";
+                                          cx.notify();
+                                        },
+                                        child: div()
+                                          .font_family(monoFont())
+                                          .text_size(7.5)
+                                          .font_bold()
+                                          .text_color("#a6abb5")
+                                          .child("RESET"),
+                                      }),
+                                    ),
+                                  ),
+                              ),
+                            )
+                            .children(
+                              filteredTouched.slice(0, 6).map((f) => {
+                                const { name } = splitRelPath(f.displayLabel || f.relPath || f.basename);
+                                const markCol =
+                                  f.mark === "N"
+                                    ? "#6d8c83"
+                                    : f.mark === "D"
+                                      ? "#945856"
+                                      : "#686d7a";
+                                const fAdd = Math.max(0, Number(f.added) || 0);
+                                const fRem = Math.max(0, Number(f.removed) || 0);
+                                return h_flex()
+                                  .id(`deck-ws-inline-file-${f.key}`)
+                                  .w_full()
+                                  .h(22)
+                                  .px(7)
+                                  .gap(6)
+                                  .items_center()
+                                  .rounded(2)
+                                  .bg("#06070a")
+                                  .border_1()
+                                  .border_color("#161820")
+                                  .cursor_pointer()
+                                  .hover((s) => s.bg("#0c0e13").border_color("#343846"))
+                                  .when(Boolean(f.absPath), (r) => r.drag_paths([f.absPath]))
+                                  .on_mouse_down("left", stop)
+                                  .on_click((_ev, cx) => this.selectFileDiff(f, cx))
+                                  .child(
+                                    div()
+                                      .w(10)
+                                      .flex_none()
                                       .font_family(monoFont())
-                                      .text_size(7.5)
+                                      .text_size(8)
                                       .font_bold()
-                                      .text_color(on ? "#f4f1ea" : "#8c909a")
-                                      .child(`${actor.label} ${actor.count}`),
-                                  });
-                                }),
+                                      .text_color(markCol)
+                                      .child(f.mark || "M"),
+                                  )
+                                  .child(
+                                    div()
+                                      .flex_1()
+                                      .min_w(0)
+                                      .truncate()
+                                      .font_family(monoFont())
+                                      .text_size(8.5)
+                                      .text_color("#c2c4ca")
+                                      .child(f.relPath || name),
+                                  )
+                                  .when(fAdd > 0, (r) =>
+                                    r.child(
+                                      div()
+                                        .flex_none()
+                                        .font_family(monoFont())
+                                        .text_size(8)
+                                        .text_color("#5e7d74")
+                                        .child(`+${formatCompactNum(fAdd)}`),
+                                    ),
+                                  )
+                                  .when(fRem > 0, (r) =>
+                                    r.child(
+                                      div()
+                                        .flex_none()
+                                        .font_family(monoFont())
+                                        .text_size(8)
+                                        .text_color("#84504e")
+                                        .child(`-${formatCompactNum(fRem)}`),
+                                    ),
+                                  );
+                              }),
+                            )
+                            .when(filteredTouched.length > 6, (el) =>
+                              el.child(
+                                h_flex()
+                                  .id("deck-ws-inline-more")
+                                  .w_full()
+                                  .h(22)
+                                  .px(7)
+                                  .items_center()
+                                  .justify_center()
+                                  .rounded(2)
+                                  .bg("#050608")
+                                  .border_1()
+                                  .border_color("#1e2028")
+                                  .cursor_pointer()
+                                  .hover((s) => s.bg("#0c0e13").border_color("#343846"))
+                                  .on_mouse_down("left", stop)
+                                  .on_click((_ev, cx) => this.selectCombinedDiff(filteredTouched, cx))
+                                  .child(
+                                    div()
+                                      .font_family(monoFont())
+                                      .text_size(8)
+                                      .font_bold()
+                                      .text_color("#7d8390")
+                                      .child(`+${filteredTouched.length - 6} MORE FILES · OPEN DIFF ▸`),
+                                  ),
                               ),
-                          );
-                        }
-                        for (const f of topFiles) {
-                          const { name } = splitRelPath(f.displayLabel || f.relPath || f.basename);
-                          const markCol =
-                            f.mark === "N"
-                              ? "#6d8c83"
-                              : f.mark === "D"
-                                ? "#945856"
-                                : "#686d7a";
-                          const fAdd = Math.max(0, Number(f.added) || 0);
-                          const fRem = Math.max(0, Number(f.removed) || 0);
-                          lensBody.push(
-                            h_flex()
-                              .id(`deck-ws-lens-file-${f.key}`)
-                              .w_full()
-                              .h(18)
-                              .px(5)
-                              .gap(5)
-                              .items_center()
-                              .overflow_hidden()
-                              .bg("#06070a")
-                              .border_1()
-                              .border_color("#14161e")
-                              .cursor_pointer()
-                              .hover((s) => s.border_color("#343846").bg("#0b0d12"))
-                              .when(Boolean(f.absPath), (r) => r.drag_paths([f.absPath]))
-                              .on_mouse_down("left", stop)
-                              .on_click((_ev, cx) => this.selectFileDiff(f, cx))
-                              .child(
-                                div()
-                                  .w(10)
-                                  .flex_none()
-                                  .font_family(monoFont())
-                                  .text_size(7.5)
-                                  .font_bold()
-                                  .text_color(markCol)
-                                  .child(f.mark || "M"),
-                              )
-                              .child(
-                                div()
-                                  .flex_1()
-                                  .min_w(0)
-                                  .truncate()
-                                  .font_family(monoFont())
-                                  .text_size(8)
-                                  .text_color("#c2c4ca")
-                                  .child(f.relPath || name),
-                              )
-                              .when(fAdd > 0, (r) =>
-                                r.child(
-                                  div()
-                                    .flex_none()
-                                    .font_family(monoFont())
-                                    .text_size(7.5)
-                                    .text_color("#5e7d74")
-                                    .child(`+${formatCompactNum(fAdd)}`),
-                                ),
-                              )
-                              .when(fRem > 0, (r) =>
-                                r.child(
-                                  div()
-                                    .flex_none()
-                                    .font_family(monoFont())
-                                    .text_size(7.5)
-                                    .text_color("#84504e")
-                                    .child(`-${formatCompactNum(fRem)}`),
-                                ),
-                              ),
-                          );
-                        }
-                        if (hiddenCount > 0) {
-                          lensBody.push(
-                            div()
-                              .w_full()
-                              .pt(2)
-                              .font_family(monoFont())
-                              .text_size(7.5)
-                              .text_color("#5c606c")
-                              .child(`+${hiddenCount} more files — open ALL DIFF to inspect full list`),
-                          );
-                        }
-                        const lensFooter = [];
-                        if (isFiltered) {
-                          lensFooter.push(
-                            renderLensActionButton({
-                              id: "deck-touched-reset-filter",
-                              label: "RESET",
-                              onClick: (_ev, cx) => {
-                                cx?.stop_propagation?.();
-                                this.touchedActorFilter = "all";
-                                cx.notify();
-                              },
-                              t,
-                              pal,
-                            }),
-                          );
-                        }
-                        lensFooter.push(
-                          renderLensActionButton({
-                            id: "deck-touched-all",
-                            label: "ALL DIFF ▸",
-                            primary: true,
-                            accentCol: "#6d8c83",
-                            onClick: (_ev, cx) => this.selectCombinedDiff(filteredTouched, cx),
-                            t,
-                            pal,
-                          }),
-                        );
-                        return renderOpticalLensShell({
-                          width: 264,
-                          accentCol: "#6d8c83",
-                          eyebrow: "WORKSPACE // DIFF SUMMARY",
-                          title: isFiltered
-                            ? `${filteredTouched.length}/${touchedFiles.length} files · ${String(activeActor).toUpperCase()}`
-                            : `${filteredTouched.length} ${filteredTouched.length === 1 ? "file" : "files"} touched`,
-                          t,
-                          pal,
-                          body: lensBody,
-                          footer: lensFooter,
-                        });
-                      };
-
-                      const summaryLensEl = wrapLazyPopoverLens({
-                        owner: this,
-                        stateKey: "_activePopoverId",
-                        id: "deck-workspace-summary-popover",
-                        anchor: "bottom_left",
-                        trigger: summaryBarTrigger,
-                        buildContent: buildWorkspaceLens,
-                      });
+                            )
+                        : null;
 
                       return v_flex()
                         .w_full()
@@ -8274,7 +8295,9 @@ export default class PiDeck extends View {
                             pt: 12,
                             pb: 14,
                             gap: 8,
-                            children: [headerEl, summaryLensEl],
+                            children: inlineListEl
+                              ? [headerEl, summaryBarTrigger, inlineListEl]
+                              : [headerEl, summaryBarTrigger],
                           }),
                         )
                         .child(

@@ -2622,16 +2622,16 @@ export function renderMonolithicFcsVisor({
         .absolute()
         .bottom(8)
         .left(12)
-        .items_center()
+        .items_baseline()
         .gap(4)
-        .child(div().size(5).rounded_full().bg(compactRingCol))
+        .child(div().size(5).rounded_full().bg(compactRingCol).mb(1.5))
         .child(
           div()
             .font_family(monoFont())
             .text_size(8.5)
             .font_bold()
             .line_height(1)
-            .text_color("#6e6d6a")
+            .text_color("#666460")
             .child("TO COMPACT"),
         )
         .child(
@@ -2657,7 +2657,7 @@ export function renderMonolithicFcsVisor({
             .text_size(8.5)
             .font_bold()
             .line_height(1)
-            .text_color("#5e5d5a")
+            .text_color("#666460")
             .child("CMP AT"),
         )
         .child(

@@ -343,6 +343,7 @@ test("partitionWorkers splits live vs settled and tallies all status counts", ()
   const workers = [
     { id: "w1", status: "working" },
     { id: "w2", status: "blocked" },
+    { id: "wq", status: "working", dagState: "queued" },
     { id: "w3", status: "completed" },
     { id: "w4", status: "done" },
     { id: "w5", status: "error" },
@@ -352,21 +353,43 @@ test("partitionWorkers splits live vs settled and tallies all status counts", ()
   const res = partitionWorkers(workers);
   assert.deepEqual(
     res.live.map((w) => w.id),
-    ["w1", "w2"],
+    ["w1", "w2", "wq"],
   );
   assert.deepEqual(
     res.settled.map((w) => w.id),
     ["w3", "w4", "w5", "w6", "w7"],
   );
   assert.deepEqual(res.counts, {
-    total: 7,
+    total: 8,
     live: 2,
     working: 1,
     blocked: 1,
+    queued: 1,
     settled: 5,
     completed: 2,
     failed: 3,
   });
+});
+
+test("buildWorkerTimeline and selectSequencerWindow exclude queued workers", () => {
+  const now = 100_000;
+  const workers = [
+    { id: "r1", status: "working", startedAt: now - 5_000 },
+    { id: "q1", status: "working", dagState: "queued", startedAt: now - 4_000 },
+    { id: "s1", status: "completed", startedAt: now - 10_000, finishedAt: now - 6_000 },
+  ];
+  const tl = buildWorkerTimeline(workers, now);
+  assert.deepEqual(
+    tl.items.map((it) => it.id),
+    ["s1", "r1"],
+  );
+  assert.equal(computeSequencerPeakConcurrency(tl.items), 1);
+
+  const win = selectSequencerWindow(workers, now, true);
+  assert.deepEqual(
+    win.map((w) => w.id),
+    ["s1", "r1"],
+  );
 });
 
 test("mergeTouchedWithSubagents merges missing subagent files, updates newer edits, and recomputes totals", () => {
@@ -2159,20 +2182,21 @@ test("computeRoleGridColumns keeps 1..3 roles on a single row unless very narrow
   assert.equal(computeRoleGridColumns(5, 220), 2);
 });
 
-test("summarizeRoleWorkers aggregates live, working, blocked, and settled counts with role aliases", () => {
+test("summarizeRoleWorkers aggregates live, working, blocked, queued, and settled counts with role aliases", () => {
   const res = summarizeRoleWorkers(
     ["scout", "implementer", "implementer", "reviewer"],
     [
       { role: "scout", status: "completed" },
       { role: "impl", status: "working" },
+      { role: "impl", status: "working", dagState: "queued" },
       { role: "implementer", status: "blocked" },
       { role: "review", status: "completed" },
       { role: "reviewer", status: "error" },
     ],
   );
-  assert.deepEqual(res.scout, { roleId: "scout", live: 0, working: 0, blocked: 0, settled: 1, total: 1 });
-  assert.deepEqual(res.implementer, { roleId: "implementer", live: 2, working: 1, blocked: 1, settled: 0, total: 2 });
-  assert.deepEqual(res.reviewer, { roleId: "reviewer", live: 0, working: 0, blocked: 0, settled: 2, total: 2 });
+  assert.deepEqual(res.scout, { roleId: "scout", live: 0, working: 0, blocked: 0, queued: 0, settled: 1, total: 1 });
+  assert.deepEqual(res.implementer, { roleId: "implementer", live: 2, working: 1, blocked: 1, queued: 1, settled: 0, total: 3 });
+  assert.deepEqual(res.reviewer, { roleId: "reviewer", live: 0, working: 0, blocked: 0, queued: 0, settled: 2, total: 2 });
 });
 
 test("computeSequencerPeakConcurrency handles contiguous, overlapping, and zero-duration spans", () => {
@@ -4054,6 +4078,71 @@ test("MK-XI // SOLAR ECLIPSE primitives: bulkheads, dogleg seam, pure obsidian c
       "live ordnance switch must render w(84) 3px rounded_full energy bar with spring('width') and 1200ms opacity loop",
     );
 
+    // Mixed live + queued switch key
+    painted.length = 0;
+    const swMixed = shapesMod.renderOrdnanceSwitchKey({
+      id: "sw-imp-mix",
+      code: "IMP",
+      liveCount: 1,
+      queuedCount: 1,
+      accentCol: "#e35d3c",
+    });
+    assert.ok(hasText(swMixed, "1 LIVE"), "mixed switch must render '1 LIVE'");
+    assert.ok(
+      findAll(swMixed, (n) => hasCall(n, "id", "sw-imp-mix-queued-sub") && hasText(n, "+1Q")).length === 1,
+      "mixed switch must render #sw-imp-mix-queued-sub with '+1Q'",
+    );
+    assert.ok(
+      findAll(swMixed, (n) =>
+        n.kind === "svg" &&
+        n.arg === "mods/pi-deck/icons/eclipse/role-micro-orbit.svg" &&
+        hasCall(n, "id", "sw-imp-mix-live-orbit") &&
+        hasCall(n, "spin", 1400),
+      ).length === 1,
+      "mixed switch must keep spinning role-micro-orbit.svg",
+    );
+    assert.ok(
+      findAll(swMixed, (n) =>
+        hasCall(n, "id", "sw-imp-mix-energy-bar") &&
+        hasCall(n, "w", 84) &&
+        n?.calls?.some(([name, prop]) => name === "loop" && prop === "opacity"),
+      ).length === 1,
+      "mixed switch must keep pulsing w(84) energy bar",
+    );
+
+    // Pure-queued switch key (standby mode)
+    painted.length = 0;
+    const swQueued = shapesMod.renderOrdnanceSwitchKey({
+      id: "sw-q",
+      code: "REV",
+      liveCount: 0,
+      queuedCount: 2,
+      settledCount: 1,
+    });
+    assert.ok(hasCall(swQueued, "bg", "#07080b"), "pure-queued switch must use #07080b standby bg");
+    assert.ok(
+      findAll(swQueued, (n) => hasCall(n, "id", "sw-q-queued-ring")).length === 1,
+      "pure-queued switch must render #sw-q-queued-ring hollow ring",
+    );
+    assert.equal(
+      findAll(swQueued, (n) => n.kind === "svg" && n.arg === "mods/pi-deck/icons/eclipse/role-micro-orbit.svg").length,
+      0,
+      "pure-queued switch must NOT render role-micro-orbit.svg",
+    );
+    assert.ok(hasText(swQueued, "2 QUE"), "pure-queued switch must render '2 QUE' metric");
+    assert.ok(
+      findAll(swQueued, (n) => hasCall(n, "id", "sw-q-settled-sub") && hasText(n, "1D")).length === 1,
+      "pure-queued switch with settled workers must render #sw-q-settled-sub with '1D'",
+    );
+    assert.ok(
+      findAll(swQueued, (n) =>
+        hasCall(n, "id", "sw-q-energy-bar") &&
+        hasCall(n, "w", 28) &&
+        !n?.calls?.some(([name, prop]) => name === "loop" && prop === "opacity"),
+      ).length === 1,
+      "pure-queued switch must render static w(28) bar without opacity loop",
+    );
+
     painted.length = 0;
     const swBlocked = shapesMod.renderOrdnanceSwitchKey({ id: "sw-rev", code: "REV", blockedCount: 1 });
     assert.equal(painted.length, 0, "swBlocked must emit ZERO paint_path calls");
@@ -4624,6 +4713,136 @@ test("renderHarnessOpticalBay mounts active tool strip above #deck-bay02-header 
     findAll(idleTree.kids[0], (n) => hasCall(n, "id", "deck-bay02-header")).length > 0,
     "idle bay first child must be #deck-bay02-header",
   );
+
+  // Mixed live + queued + completed state
+  const mixedWorkers = [
+    { id: "imp1", role: "implementer", status: "working", dagStage: 0, startedAt: now - 3000, taskPreview: "Edit core" },
+    { id: "imp2", role: "implementer", status: "working", dagState: "queued", dagStage: 1, dependsOn: ["imp1"], startedAt: now - 1000, taskPreview: "Follow up" },
+    { id: "sct1", role: "scout", status: "completed", startedAt: now - 9000, finishedAt: now - 5000, durationMs: 4000 },
+    { id: "sct2", role: "scout", status: "completed", startedAt: now - 8000, finishedAt: now - 4000, durationMs: 4000 },
+  ];
+  const mixedTree = harnessMod.renderHarnessOpticalBay({
+    ...baseProps,
+    tel: { status: "working", configuredRoles: ["scout", "implementer"] },
+    workers: mixedWorkers,
+    liveWorkers: mixedWorkers.slice(0, 2),
+    settledWorkers: mixedWorkers.slice(2),
+    resolvedWorkerCounts: { total: 4, live: 1, working: 1, blocked: 0, queued: 1, settled: 2, completed: 2, failed: 0 },
+  });
+  const mixedPill = findAll(mixedTree, (n) => hasCall(n, "id", "deck-harness-status-pill"));
+  assert.equal(mixedPill.length, 1, "mixed bay must render #deck-harness-status-pill");
+  assert.ok(hasText(mixedPill[0], "1 LIVE"), "status pill must contain '1 LIVE'");
+  assert.ok(hasText(mixedPill[0], "1 QUE"), "status pill must contain '1 QUE'");
+  assert.ok(hasText(mixedTree, "1L · 1Q · 2D"), "header sub-tag must show '1L · 1Q · 2D'");
+
+  const queuedPod = findAll(mixedTree, (n) => hasCall(n, "id", "deck-worker-imp2"));
+  assert.equal(queuedPod.length, 1, "queued worker pod must be rendered");
+  assert.equal(
+    findAll(queuedPod[0], (n) => hasCall(n, "id", "deck-worker-queued-imp2")).length,
+    1,
+    "queued pod must render static ring #deck-worker-queued-imp2",
+  );
+  assert.equal(
+    findAll(queuedPod[0], (n) => n.kind === "svg" && n.arg === "mods/pi-deck/icons/eclipse/role-micro-orbit.svg").length,
+    0,
+    "queued pod must NOT render role-micro-orbit.svg",
+  );
+  assert.equal(hasText(queuedPod[0], "QUEUED"), false, "queued pod must NOT render duplicate 'QUEUED' text alongside 'QUE'");
+  assert.equal(
+    findAll(queuedPod[0], (n) => hasCall(n, "id", "deck-worker-ctx-imp2")).length,
+    0,
+    "queued pod must omit bottom progress bar",
+  );
+
+  // Pure-queued state
+  const pureQueuedWorkers = [
+    { id: "impq", role: "implementer", status: "working", dagState: "queued", dagStage: 0, startedAt: now - 1000, taskPreview: "Waiting" },
+  ];
+  const pureQueuedTree = harnessMod.renderHarnessOpticalBay({
+    ...baseProps,
+    tel: { status: "idle", configuredRoles: ["implementer"] },
+    workers: pureQueuedWorkers,
+    liveWorkers: pureQueuedWorkers,
+    settledWorkers: [],
+    resolvedWorkerCounts: { total: 1, live: 0, working: 0, blocked: 0, queued: 1, settled: 0, completed: 0, failed: 0 },
+  });
+  const purePill = findAll(pureQueuedTree, (n) => hasCall(n, "id", "deck-harness-status-pill"));
+  assert.equal(purePill.length, 1, "pure-queued bay must render #deck-harness-status-pill");
+  assert.equal(
+    findAll(purePill[0], (n) => hasCall(n, "id", "deck-harness-status-queued-ring")).length,
+    1,
+    "pure-queued status pill must render #deck-harness-status-queued-ring",
+  );
+  assert.ok(hasText(purePill[0], "1 QUE"), "pure-queued status pill must show '1 QUE'");
+  assert.equal(hasText(purePill[0], "LIVE"), false, "pure-queued status pill must NOT show 'LIVE'");
+});
+
+test("Track 2: Obsidian monolith modals and main.js eliminate renderChamferFrame, renderCheckerOverlay, and DECK_TEXTURE", async () => {
+  const fs = await import("node:fs");
+  const deckModalsSrc = fs.readFileSync(new URL("../mod/pi-deck/deck_modals.js", import.meta.url), "utf8");
+  const mainSrc = fs.readFileSync(new URL("../mod/pi-deck/main.js", import.meta.url), "utf8");
+
+  for (const [name, src] of [
+    ["deck_modals.js", deckModalsSrc],
+    ["main.js", mainSrc],
+  ]) {
+    assert.equal(
+      src.includes("renderChamferFrame"),
+      false,
+      `${name} must not contain any renderChamferFrame import or call`,
+    );
+    assert.equal(
+      src.includes("renderCheckerOverlay"),
+      false,
+      `${name} must not contain any renderCheckerOverlay import or call`,
+    );
+    assert.equal(
+      src.includes("DECK_TEXTURE"),
+      false,
+      `${name} must not contain any DECK_TEXTURE import or reference`,
+    );
+  }
+});
+
+test("Track 2: fcs_visor.js aligns TO COMPACT and CMP AT bottom readouts with items_baseline and #666460", async () => {
+  const fs = await import("node:fs");
+  const visorSrc = fs.readFileSync(new URL("../mod/pi-deck/fcs_visor.js", import.meta.url), "utf8");
+  const toCompactIdx = visorSrc.indexOf('"TO COMPACT"');
+  const cmpAtIdx = visorSrc.indexOf('"CMP AT"');
+  assert.ok(toCompactIdx > 0, "fcs_visor.js must render TO COMPACT label");
+  assert.ok(cmpAtIdx > toCompactIdx, "fcs_visor.js must render CMP AT label after TO COMPACT");
+
+  const toCompactBlock = visorSrc.slice(Math.max(0, toCompactIdx - 420), toCompactIdx + 40);
+  const cmpAtBlock = visorSrc.slice(Math.max(0, cmpAtIdx - 420), cmpAtIdx + 40);
+
+  assert.ok(toCompactBlock.includes(".items_baseline()"), "TO COMPACT container must use .items_baseline()");
+  assert.ok(toCompactBlock.includes('text_color("#666460")'), "TO COMPACT label must use #666460");
+  assert.ok(cmpAtBlock.includes(".items_baseline()"), "CMP AT container must use .items_baseline()");
+  assert.ok(cmpAtBlock.includes('text_color("#666460")'), "CMP AT label must use #666460");
+});
+
+test("Track 2: main.js #deck-chassis-stack mounts min_h_full and #deck-workspace-summary-bar uses +NF tag and toggles #deck-workspace-inline-list", async () => {
+  const fs = await import("node:fs");
+  const mainSrc = fs.readFileSync(new URL("../mod/pi-deck/main.js", import.meta.url), "utf8");
+
+  const stackIdx = mainSrc.indexOf('.id("deck-chassis-stack")');
+  assert.ok(stackIdx > 0, "main.js must define #deck-chassis-stack");
+  const stackBlock = mainSrc.slice(stackIdx, stackIdx + 200);
+  assert.ok(stackBlock.includes(".min_h_full()"), "#deck-chassis-stack must mount .min_h_full()");
+
+  const wsBarIdx = mainSrc.indexOf('.id("deck-workspace-summary-bar")');
+  assert.ok(wsBarIdx > 0, "main.js must define #deck-workspace-summary-bar");
+  const wsSection = mainSrc.slice(wsBarIdx, wsBarIdx + 4000);
+  assert.ok(wsSection.includes('this._workspaceExpanded = !this._workspaceExpanded'), "summary bar must toggle _workspaceExpanded on click");
+  assert.ok(wsSection.includes('.id("deck-ws-more-files-tag")'), "summary bar must render #deck-ws-more-files-tag");
+  assert.ok(wsSection.includes("+${filteredTouched.length - 1}F"), "more-files tag must format count with F suffix");
+
+  const inlineListIdx = mainSrc.indexOf('.id("deck-workspace-inline-list")');
+  assert.ok(inlineListIdx > 0, "main.js must render #deck-workspace-inline-list when expanded");
+  const inlineBlock = mainSrc.slice(inlineListIdx, inlineListIdx + 9500);
+  assert.ok(inlineBlock.includes('deck-ws-inline-file-'), "inline list must render clickable file rows");
+  assert.ok(inlineBlock.includes('"deck-ws-inline-more"'), "inline list must render overflow footer row when >6 files");
+  assert.ok(inlineBlock.includes("this.selectCombinedDiff(filteredTouched, cx)"), "inline overflow footer must open combined diff");
 });
 
 

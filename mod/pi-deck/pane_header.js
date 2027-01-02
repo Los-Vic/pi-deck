@@ -109,19 +109,29 @@ export class DeckPaneHeader {
       .overflow_hidden()
       .when(!background, (el) => el.bg(base.background || "#040406"))
       .border_b(1)
-      .border_color(p.focused ? "#1d1d20" : "#16171d")
+      .border_color(p.focused ? "#262832" : "#14151a")
       .font_family(monoFont())
       .text_size(11)
       .when(p.focused && !background, (el) =>
-        el.child(
-          div()
-            .absolute()
-            .top(0)
-            .bottom(0)
-            .left(0)
-            .w(2)
-            .bg(accentBar),
-        ),
+        el
+          .child(
+            div()
+              .absolute()
+              .top(0)
+              .bottom(0)
+              .left(0)
+              .w(2)
+              .bg(accentBar),
+          )
+          .child(
+            div()
+              .absolute()
+              .top(0)
+              .left(0)
+              .right(0)
+              .h(1)
+              .bg(withAlpha(accentBar, "40")),
+          ),
       )
       .on_hover((hovered, cx) => {
         if (this.hovered !== hovered) {

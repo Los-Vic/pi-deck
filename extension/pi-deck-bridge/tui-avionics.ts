@@ -657,7 +657,7 @@ export function isReadOnlyRoleName(role: string): boolean {
  * Compact magazine-style role blocks (`▮SCT ▮IMP ▮REV`) aligned with Monolith v2 sidebar.
  */
 export function renderDispatchMagazine(
-  items: ReadonlyArray<{ role: string; status?: string }>,
+  items: ReadonlyArray<{ role: string; status?: string; queued?: boolean; dependsOn?: readonly unknown[] }>,
   theme: AvionicsThemeLike,
   maxItems = 6,
 ): string {
@@ -665,14 +665,19 @@ export function renderDispatchMagazine(
   const shown = items.slice(0, Math.max(1, maxItems)).map((w) => {
     const code = shortRoleCode(w.role);
     const st = String(w.status || "").toLowerCase();
-    const isErr = st === "error" || st === "timeout" || st === "aborted";
-    const isBlocked = st === "blocked";
-    const tone = isErr || isBlocked
-      ? "error"
-      : isReadOnlyRoleName(w.role)
-        ? "mdCode"
-        : "accent";
-    return `${theme.fg(tone, "▮")}${theme.fg(isErr || isBlocked ? "error" : "toolTitle", code)}`;
+    if (st === "error" || st === "timeout" || st === "aborted" || st === "blocked") {
+      return `${theme.fg("error", "▮")}${theme.fg("error", code)}`;
+    }
+    if (w.queued || st === "queued" || st === "pending") {
+      return `${theme.fg("dim", "◌")}${theme.fg("muted", code)}`;
+    }
+    if (code === "REV") {
+      return `${theme.fg("toolTitle", "▮")}${theme.fg("toolTitle", code)}`;
+    }
+    if (isReadOnlyRoleName(w.role)) {
+      return `${theme.fg("mdCode", "▮")}${theme.fg("toolTitle", code)}`;
+    }
+    return `${theme.fg("accent", "▮")}${theme.fg("toolTitle", code)}`;
   });
   const extra = items.length > shown.length ? ` ${theme.fg("dim", `+${items.length - shown.length}`)}` : "";
   return shown.join(" ") + extra;
@@ -708,7 +713,7 @@ export function renderCompactionTachBar(
   const endCol = useTruecolor
     ? resolveThemeColor(theme, isOver ? "error" : isWarn ? "warning" : "mdCode")
     : null;
-  const emptyCol = useTruecolor ? resolveThemeColor(theme, "border") : null;
+  const emptyCol = useTruecolor ? getCachedHexColor("#2a2d38") : null;
 
   let out = "";
   for (let i = 0; i < n; i++) {
@@ -811,7 +816,8 @@ export function formatCompactionCardLines(
   const beforeBar = renderSegmentedFuelGauge(beforePct, 6, "warning", theme);
   const afterBar = renderSegmentedFuelGauge(afterPct, 6, "mdCode", theme);
 
-  const topRule = renderGradientRule(safeW, "warning", "border", theme);
+  const railToken = "warning";
+  const topRule = theme.fg(railToken, "▍") + theme.fg("border", "─".repeat(Math.max(0, safeW - 1)));
   const headGap = Math.max(1, innerW - visibleWidth(titleLeft) - visibleWidth(statsRight));
   const headLine = rail + truncateToWidth(
     visibleWidth(titleLeft) + visibleWidth(statsRight) + 1 <= innerW
@@ -825,7 +831,7 @@ export function formatCompactionCardLines(
     innerW,
     "…",
   );
-  const botRule = renderGradientRule(safeW, "border", "warning", theme);
+  const botRule = theme.fg(railToken, "▍") + theme.fg("border", "─".repeat(Math.max(0, safeW - 1)));
 
   return [topRule, headLine, gaugeLine, botRule];
 }
@@ -874,7 +880,7 @@ export function formatWaveSettlementCardLines(
       : theme.fg("success", `${doneCount}/${workers.length}`)) +
     theme.fg("dim", durStr);
 
-  const topRule = renderGradientRule(safeW, railToken, "border", theme);
+  const topRule = theme.fg(railToken, "▍") + theme.fg("border", "─".repeat(Math.max(0, safeW - 1)));
   const headGap = Math.max(1, innerW - visibleWidth(titleLeft) - visibleWidth(statusRight));
   const headLine = rail + truncateToWidth(
     visibleWidth(titleLeft) + visibleWidth(statusRight) + 1 <= innerW
@@ -909,6 +915,6 @@ export function formatWaveSettlementCardLines(
         ),
     );
   }
-  const botRule = renderGradientRule(safeW, "border", railToken, theme);
+  const botRule = theme.fg(railToken, "▍") + theme.fg("border", "─".repeat(Math.max(0, safeW - 1)));
   return [topRule, headLine, ...lanes.map((l) => truncateToWidth(l, safeW, "…")), botRule];
 }
