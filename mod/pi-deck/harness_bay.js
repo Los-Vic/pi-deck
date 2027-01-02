@@ -40,6 +40,10 @@ import {
 import { contextBarColor } from "./avionics_viz.js";
 import { renderOrdnanceSwitchKey } from "./mecha_shapes.js";
 
+function canPulseMotion(mp) {
+  return Boolean(mp?.pulse ?? (mp?.ambient || mp?.enabled));
+}
+
 function resolveRoleColor(roleId, t, pal) {
   const norm = String(roleId ?? "").trim().toLowerCase();
   if (norm === "scout") return "#84aca0";
@@ -1565,11 +1569,92 @@ export function renderHarnessOpticalBay({
         )
     : null;
 
+  const isWorking = tel?.status === "working";
+  const activeTool = isWorking ? (tel?.cockpit?.activeTool ?? null) : null;
+  const activeToolElapsedMs =
+    activeTool && typeof activeTool.startedAt === "number"
+      ? Math.max(0, now - activeTool.startedAt)
+      : null;
+  const activeToolElapsedText =
+    activeToolElapsedMs !== null ? formatDuration(activeToolElapsedMs) : null;
+
+  let activeToolStrip = null;
+  if (activeTool) {
+    let strip = h_flex()
+      .id("deck-harness-active-tool")
+      .relative()
+      .w_full()
+      .h(28)
+      .px(10)
+      .gap(7)
+      .items_center()
+      .bg("#08080a")
+      .border_1()
+      .border_color("#1a1a1d")
+      .rounded(3)
+      .overflow_hidden()
+      .child(
+        div()
+          .id("deck-harness-tool-dot")
+          .size(6)
+          .flex_none()
+          .rounded_full()
+          .bg("#84aca0")
+          .when(canPulseMotion(mp), (d) =>
+            d.loop("opacity", {
+              from: 0.22,
+              to: 1.0,
+              period: 950,
+              easing: "ease-in-out",
+            }),
+          ),
+      )
+      .child(
+        div()
+          .flex_none()
+          .font_family(monoFont())
+          .text_size(10)
+          .font_bold()
+          .line_height(1)
+          .text_color("#84aca0")
+          .child(String(activeTool.name || "TOOL").toUpperCase()),
+      )
+      .child(
+        div()
+          .relative()
+          .flex_1()
+          .min_w(0)
+          .truncate()
+          .font_family(monoFont())
+          .text_size(10.5)
+          .text_color("#dcd9d2")
+          .child(String(activeTool.target ?? "")),
+      );
+    if (
+      activeToolElapsedText !== null &&
+      activeToolElapsedText !== undefined &&
+      activeToolElapsedText !== ""
+    ) {
+      strip = strip.child(
+        div()
+          .relative()
+          .flex_none()
+          .font_family(monoFont())
+          .text_size(10)
+          .font_bold()
+          .text_color("#84aca0")
+          .child(String(activeToolElapsedText)),
+      );
+    }
+    activeToolStrip = strip;
+  }
+
   return v_flex()
     .id("deck-harness-visor")
     .relative()
     .w_full()
     .gap(10)
+    .when(Boolean(activeToolStrip), (el) => el.child(activeToolStrip))
     // MK-VII Industrial Bulkhead Label Row
     .child(
       renderBulkheadLabelRow({

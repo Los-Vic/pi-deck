@@ -2961,8 +2961,6 @@ export default class PiDeck extends View {
       isCompacting,
       pendingAsk,
       tacticalAlert,
-      activeTool,
-      activeToolElapsedText,
       turnElapsedText:
         isWorking && cockpit?.turnStartedAt && now >= cockpit.turnStartedAt
           ? formatDuration(now - cockpit.turnStartedAt)

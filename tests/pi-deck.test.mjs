@@ -3751,8 +3751,17 @@ test("MK-XI // SOLAR ECLIPSE primitives: bulkheads, dogleg seam, pure obsidian c
     assert.ok(!painted.some((e) => e.paint?.type === "linear_gradient"), "active hood must paint ZERO linear_gradient wash");
     assert.ok(!painted.some((e) => e.paint?.type === "pattern_slash"), "active hood must NOT paint pattern_slash");
     assert.ok(hasCall(bankStd, "bg", "#040406"));
-    assert.equal(bankStd.kids.length, 2, "standard bank should render main hood + active tool strip");
+    assert.equal(bankStd.kids.length, 1, "standard bank must only render 44px main hood with no active tool strip");
     assert.ok(hasCall(bankStd.kids[0], "h", 44), "MK-XI annunciator main hood must be h(44)");
+    assert.equal(
+      findAll(bankStd, (n) => hasCall(n, "id", "deck-master-annunciator-tool-dot")).length,
+      0,
+      "annunciator bank must not render active tool pulsing dot",
+    );
+    assert.ok(
+      !hasText(bankStd, "foo.js"),
+      "annunciator bank must not render active tool target",
+    );
     assert.ok(
       findAll(bankStd, (n) => hasCall(n, "size", 8) && hasCall(n, "rounded_full") && hasCall(n, "bg", "#e35d3c")).length === 1,
       "active bank must render filled 8px rounded_full lens circle",
@@ -4442,6 +4451,178 @@ test("MK-XII Triple Solar Eclipse SVGs and renderMonolithicFcsVisor triple-orbit
   assert.ok(
     criticalNodes.some((n) => n.kind === "image" && n.arg === "mods/pi-deck/textures/eclipse-corona-critical.png"),
     "critical visor (pct >= 85) must switch to eclipse-corona-critical.png",
+  );
+});
+
+test("renderHarnessOpticalBay mounts active tool strip above #deck-bay02-header when working", async () => {
+  const { registerHooks } = await import("node:module");
+  const mkStub = () =>
+    "data:text/javascript," +
+    encodeURIComponent(
+      `const mk = (kind, arg) => {
+        const node = {
+          kind,
+          arg,
+          calls: [],
+          kids: [],
+          when(cond, fn) { if (cond) fn(proxy); return proxy; },
+          child(c) { if (c !== undefined && c !== null && c !== false) node.kids.push(c); return proxy; },
+          children(arr) { if (Array.isArray(arr)) for (const c of arr) if (c !== undefined && c !== null && c !== false) node.kids.push(c); return proxy; },
+        };
+        const proxy = new Proxy(node, {
+          get(t, prop) {
+            if (prop in t) return t[prop];
+            return (...args) => { t.calls.push([String(prop), ...args]); return proxy; };
+          },
+        });
+        return proxy;
+      };
+      export const div = (a) => mk("div", a);
+      export const svg = (a) => mk("svg", a);
+      export const image = (a) => mk("image", a);
+      export const PathBuilder = class { move_to() { return this; } line_to() { return this; } arc_to() { return this; } close() { return this; } build() { return {}; } };
+      export const Background = { linear: () => ({}), solid: () => ({}), pattern_slash: () => ({}) };
+      export const h_flex = () => mk("h_flex");
+      export const v_flex = () => mk("v_flex");
+      export const HoverCard = {};
+      export const Popover = { new: (id) => mk("Popover").id(id) };
+      export const layout = {};
+      export const layoutOptions = {};
+      export const run = () => {};
+      export const setShared = () => {};
+      export const shared = () => null;
+      export const settings = () => ({ font_family: "Mono" });
+      export const window = () => ({});`,
+    );
+  const stubUrl = mkStub();
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "gpui-kit" || specifier === "gpui-base" || specifier === "herdr") {
+        return { url: stubUrl, shortCircuit: true };
+      }
+      if (specifier === "./chrome_primitives.js") {
+        return {
+          url: new URL("../mod/pi-deck/chrome_primitives.js?active-tool-test", import.meta.url).href,
+          shortCircuit: true,
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  let harnessMod;
+  try {
+    harnessMod = await import(new URL("../mod/pi-deck/harness_bay.js?active-tool-test", import.meta.url).href);
+  } finally {
+    hooks.deregister();
+  }
+
+  const hasCall = (node, name, ...args) =>
+    node?.calls?.some(([n, ...a]) => n === name && a.length === args.length && a.every((v, i) => v === args[i]));
+  const findAll = (node, pred, out = []) => {
+    if (!node || typeof node !== "object") return out;
+    if (pred(node)) out.push(node);
+    if (Array.isArray(node.kids)) {
+      for (const c of node.kids) findAll(c, pred, out);
+    }
+    return out;
+  };
+  const hasText = (root, text) =>
+    findAll(root, (n) => Array.isArray(n.kids) && n.kids.includes(text)).length > 0;
+
+  const now = 1_700_000_000_000;
+  const baseProps = {
+    deck: {
+      cockpitWidth: 280,
+      panelWidth: 286,
+      harnessViewMode: "pods",
+      _mp: { enabled: true, pulse: true, ambient: true, frames: true, spring: true },
+    },
+    workers: [],
+    liveWorkers: [],
+    settledWorkers: [],
+    resolvedWorkerCounts: { blocked: 0, live: 0, settled: 0 },
+    harnessWingOpen: false,
+    harnessAutoActive: false,
+    now,
+    t: {
+      accent: "#e35d3c",
+      working: "#e08b58",
+      blocked: "#c95956",
+      surface: "#0c0c0e",
+      muted: "#646873",
+      border: "#1d1d20",
+      text: "#e5e3dc",
+      textMuted: "#8d929c",
+    },
+  };
+
+  const workingTree = harnessMod.renderHarnessOpticalBay({
+    ...baseProps,
+    tel: {
+      status: "working",
+      cockpit: {
+        activeTool: {
+          name: "bash",
+          target: "npm test",
+          startedAt: now - 2300,
+        },
+      },
+    },
+  });
+
+  assert.ok(hasCall(workingTree, "id", "deck-harness-visor"));
+  assert.ok(workingTree.kids.length >= 2, "visor must contain tool strip and header row");
+  const firstChild = workingTree.kids[0];
+  assert.ok(
+    hasCall(firstChild, "id", "deck-harness-active-tool"),
+    "first child of #deck-harness-visor must be #deck-harness-active-tool",
+  );
+  assert.ok(hasText(firstChild, "BASH"), "active tool strip must show uppercase tool name");
+  assert.ok(hasText(firstChild, "npm test"), "active tool strip must show tool target");
+  assert.ok(hasText(firstChild, formatDuration(2300)), "active tool strip must show formatted elapsed duration");
+  assert.ok(
+    findAll(
+      firstChild,
+      (n) =>
+        hasCall(n, "id", "deck-harness-tool-dot") &&
+        n.calls?.some(
+          ([name, prop, opts]) =>
+            name === "loop" &&
+            prop === "opacity" &&
+            opts?.from === 0.22 &&
+            opts?.to === 1.0 &&
+            opts?.period === 950,
+        ),
+    ).length === 1,
+    "active tool strip must render #deck-harness-tool-dot with 950ms opacity loop",
+  );
+
+  // Active tool strip must precede #deck-bay02-header
+  const stripIdx = workingTree.kids.findIndex((c) => hasCall(c, "id", "deck-harness-active-tool"));
+  const headerIdx = workingTree.kids.findIndex((c) =>
+    findAll(c, (n) => hasCall(n, "id", "deck-bay02-header")).length > 0,
+  );
+  assert.equal(stripIdx, 0, "strip must be at index 0");
+  assert.ok(headerIdx > stripIdx, "#deck-bay02-header must follow #deck-harness-active-tool");
+
+  // Idle / no activeTool renders no strip
+  const idleTree = harnessMod.renderHarnessOpticalBay({
+    ...baseProps,
+    tel: { status: "idle", cockpit: { activeTool: { name: "bash", target: "npm test", startedAt: now - 1000 } } },
+  });
+  assert.equal(
+    findAll(idleTree, (n) => hasCall(n, "id", "deck-harness-active-tool")).length,
+    0,
+    "idle bay must not render #deck-harness-active-tool",
+  );
+  assert.equal(
+    findAll(idleTree, (n) => hasCall(n, "id", "deck-harness-tool-dot")).length,
+    0,
+    "idle bay must not render #deck-harness-tool-dot",
+  );
+  assert.ok(
+    findAll(idleTree.kids[0], (n) => hasCall(n, "id", "deck-bay02-header")).length > 0,
+    "idle bay first child must be #deck-bay02-header",
   );
 });
 
