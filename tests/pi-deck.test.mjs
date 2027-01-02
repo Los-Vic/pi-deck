@@ -4127,6 +4127,7 @@ test("MK-XII Triple Solar Eclipse SVGs and renderMonolithicFcsVisor triple-orbit
       };
       export const div = () => mk("div");
       export const svg = (p) => mk("svg", p);
+      export const image = (p) => mk("image", p);
       export const PathBuilder = class { move_to() { return this; } line_to() { return this; } build() { return {}; } };
       export const Background = { LinearGradient: () => ({}), Color: (c) => c };
     `);
@@ -4346,6 +4347,101 @@ test("MK-XII Triple Solar Eclipse SVGs and renderMonolithicFcsVisor triple-orbit
   assert.ok(
     fs.readFileSync(path.join(eclipseDir, "corona-48.svg"), "utf8").includes('fill="#ffffff"'),
     "corona-48.svg must use filled tapered ribbon path",
+  );
+
+  // MK-XIV: Event Horizon Cosmic Solar Eclipse textures & vector layers
+  const texturesDir = path.join(path.dirname(eclipseDir), "..", "textures");
+  for (const texFile of [
+    "eclipse-cosmos-field.png",
+    "eclipse-corona-standby.png",
+    "eclipse-corona-solar.png",
+    "eclipse-corona-critical.png",
+    "eclipse-umbra-core.png",
+  ]) {
+    assert.ok(
+      fs.existsSync(path.join(texturesDir, texFile)),
+      `missing MK-XIV cosmic texture: ${texFile}`,
+    );
+  }
+  for (const svgFile of [
+    "starfield-far.svg",
+    "starfield-near.svg",
+    "celestial-astrolabe.svg",
+    "celestial-nodes.svg",
+  ]) {
+    assert.ok(
+      fs.existsSync(path.join(eclipseDir, svgFile)),
+      `missing MK-XIV cosmic SVG: ${svgFile}`,
+    );
+  }
+
+  assert.ok(
+    standbyNodes.some((n) => n.kind === "image" && n.arg === "mods/pi-deck/textures/eclipse-cosmos-field.png"),
+    "standby visor must mount eclipse-cosmos-field.png",
+  );
+  assert.ok(
+    standbyNodes.some((n) => n.kind === "image" && n.arg === "mods/pi-deck/textures/eclipse-corona-standby.png"),
+    "standby visor must mount eclipse-corona-standby.png",
+  );
+  assert.ok(
+    standbyNodes.some((n) => n.kind === "image" && n.arg === "mods/pi-deck/textures/eclipse-umbra-core.png"),
+    "standby visor must mount eclipse-umbra-core.png",
+  );
+  assert.ok(
+    standbyNodes.some((n) => n.kind === "svg" && n.arg === "mods/pi-deck/icons/eclipse/starfield-far.svg"),
+    "standby visor must mount starfield-far.svg",
+  );
+  assert.ok(
+    standbyNodes.some((n) => n.kind === "svg" && n.arg === "mods/pi-deck/icons/eclipse/starfield-near.svg"),
+    "standby visor must mount starfield-near.svg",
+  );
+  assert.ok(
+    standbyNodes.some(
+      (n) =>
+        n.kind === "svg" &&
+        n.arg === "mods/pi-deck/icons/eclipse/celestial-astrolabe.svg" &&
+        hasCall(n, "spin", 58000),
+    ),
+    "standby visor must mount celestial-astrolabe.svg spinning at 58000ms",
+  );
+  assert.ok(
+    standbyNodes.some(
+      (n) =>
+        n.kind === "svg" &&
+        n.arg === "mods/pi-deck/icons/eclipse/celestial-nodes.svg" &&
+        hasCall(n, "spin", 29000),
+    ),
+    "standby visor must mount celestial-nodes.svg spinning at 29000ms",
+  );
+  // Tilted horizontal/diagonal satellite orbit layers must not be mounted
+  for (const removedPath of [
+    "mods/pi-deck/textures/eclipse-accretion-disc.png",
+    "mods/pi-deck/icons/eclipse/ecliptic-plane-back.svg",
+    "mods/pi-deck/icons/eclipse/ecliptic-plane-front.svg",
+  ]) {
+    assert.ok(
+      !standbyNodes.some((n) => n.arg === removedPath),
+      `removed ecliptic/accretion layer must not be mounted: ${removedPath}`,
+    );
+  }
+
+  // Working / Solar ignition switches volumetric corona texture
+  assert.ok(
+    workingNodes.some((n) => n.kind === "image" && n.arg === "mods/pi-deck/textures/eclipse-corona-solar.png"),
+    "working visor must switch to eclipse-corona-solar.png",
+  );
+
+  // Critical / Overdrive switches volumetric corona texture
+  const criticalTree = visorMod.renderMonolithicFcsVisor({
+    ...baseProps,
+    tel: { context: { percent: 90, tokens: 180000, contextWindow: 200000 } },
+    isWorking: false,
+    cockpit: { phase: "idle" },
+  });
+  const criticalNodes = walk(criticalTree);
+  assert.ok(
+    criticalNodes.some((n) => n.kind === "image" && n.arg === "mods/pi-deck/textures/eclipse-corona-critical.png"),
+    "critical visor (pct >= 85) must switch to eclipse-corona-critical.png",
   );
 });
 

@@ -21,11 +21,15 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 - **Bauhaus Chronograph `Square + Circle` Grid & Magnetic Light-Beams (`fcs_visor.js` + `harness_bay.js` + `spaces_panel.js`)**:
   - Zero jagged `PathBuilder` polygons on UI buttons: flush orthogonal hairline-partitioned architectural grids (`PLAN | DEEP | EXEC`, `THK | EXE | STR`, `SCOUT | IMPLEMENT | REVIEW`, `COST | TTFT | TOOLS`, `S01 | S02 | +`) paired with `rounded_full()` precision circles and shared spring-animated magnetic sliding capsule beams.
   - `HALT` flips into a bold solid `#d94e47` inverted monolith block with `#040406` etched ink while armed.
-- **Triple Solar Eclipse Anti-Aliased `<svg>` Reactor (`mod/pi-deck/icons/eclipse/`, `fcs_visor.js`)**:
-  - 100% supersampled `<svg>` + analytic SDF circles (zero `PathBuilder` jaggies, decorative oscilloscope removed):
-    - **Orbit 1**: outer continuous `280°` context corona (`R=166`, `corona-01..48.svg`) using a **non-uniform logarithmic gravity-well scale** (`contextPctToOrbitRatio`, `K=14`): `0–40%` context occupies ~70% of the arc (`20%` at 12:00, `30%` at 1:00, `40%` at 1:50), paired with a **progressive eclipse taper** (`8.5px` full width tapering smoothly to `3.0px` past the 68% arc), three-stage chromatic rhythm (`#e35d3c` → `#e2744a` → `#e08b58` → `#c95956`), a diameter-synced tip pearl (`7px → 4.5px`), and `vernier-gravity-ticks.svg` radial vernier ticks whose spacing compresses with the scale.
+- **MK-XIV // Event Horizon Cosmic Solar Eclipse Reactor (`mod/pi-deck/icons/eclipse/`, `mod/pi-deck/textures/`, `fcs_visor.js`)**:
+  - Full-chamber deep-space nebula veil (`eclipse-cosmos-field.png`, `-23.5°` abyssal sapphire-teal + warm dust pockets, zero border seams) + dual-depth twinkling astronomical 4-point diffraction starfields (`starfield-far.svg` / `starfield-near.svg`, out-of-phase `5.4s` / `7.1s` breathing).
+  - Volumetric asymmetric Solar Eclipse corona (`eclipse-corona-standby.png` pearl-jade Diamond Ring at `-132°`, `eclipse-corona-solar.png` bone-gold/amber/vermilion when active/gate, `eclipse-corona-critical.png` rose-ivory/crimson/garnet when `>=85%` or blocked) paired with concave spherical obsidian umbra occluder (`eclipse-umbra-core.png`) and razor-thin Einstein photon ring.
+  - Three concentric orbits + harmonic multi-period celestial precession (no tilted/horizontal ecliptic or accretion-disc orbit):
+    - **Orbit 1**: outer continuous `280°` context corona (`R=166`, `corona-01..48.svg`) using a **non-uniform logarithmic gravity-well scale** (`contextPctToOrbitRatio`, `K=14`): `0–40%` context occupies ~70% of the arc (`20%` at 12:00, `30%` at 1:00, `40%` at 1:50), paired with a **progressive eclipse taper** (`8.5px` full width tapering smoothly to `3.0px` past the 68% arc), three-stage chromatic rhythm (`#e35d3c` → `#e2744a` → `#e08b58` → `#c95956`), a diameter-synced tip pearl (`7px → 4.5px`), and `vernier-gravity-ticks.svg` radial vernier ticks.
     - **Orbit 2**: middle `TO COMPACT` remaining headroom ring (`R=143`, `compact-01..48.svg`, mineral jade `#84aca0` turning tungsten below 22% remaining, paired with `TO COMPACT` legend).
-    - **Orbit 3**: inner motion orbit (`R=118`, `standby-moonlet.svg` `6.8s/rev` clockwise celestial moonlet + antipodal counter-arc in standby, switching to `comet-orbit.svg` `1.8s/rev` high-energy comet on ignition; comet hue tracks live phase: thinking vermilion, tool jade, streaming amber, compacting bone, blocked crimson).
+    - **Orbit 3**: inner motion orbit (`R=118`, `standby-moonlet.svg` `6.8s/rev` clockwise celestial moonlet + antipodal counter-arc in standby, switching to `comet-orbit.svg` `1.8s/rev` high-energy comet on ignition; comet hue tracks live phase).
+    - **Outer & mid-gap celestial layers**: outer astrolabe (`celestial-astrolabe.svg`, `R=189`, `58s/rev`) and mid-gap dotted dust track & micro-satellites (`celestial-nodes.svg`, `R=154.5`, `29s/rev`).
+  - Reproducible procedural asset generator: `scripts/generate-cosmic-reactor-assets.py` (`numpy` + `PIL` float64 with `±0.5/255` triangular dithering).
   - Four Leica viewfinder corner readouts (`TX`, `CACHE`, `TO COMPACT`, `CMP AT`) and a 3-column telemetry triad (`COST | TTFT | TOOLS`).
 - **Harmonic Breathing, Capacitive Hover & Telemetry Kinetics (`MK-XIII`)**:
   - `sRGB` gamma-calibrated standby breathing (`opacity: 0.14 ↔ 1.0`, `2.8s–3.0s`) on the reactor breath bar/aura/arc pearls, brand & host dots, `STANDBY` mineral-jade lens, active magnetic beams, and loaded skill dots.
@@ -48,11 +52,15 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 - **包豪斯计时码表「方+圆」网格与磁吸光束（`fcs_visor.js` + `harness_bay.js` + `spaces_panel.js`）**：
   - UI 按键彻底告别锯齿 `PathBuilder` 多边形：采用齐平正交细线建筑网格（`PLAN | DEEP | EXEC`、`THK | EXE | STR`、`SCOUT | IMPLEMENT | REVIEW`、`COST | TTFT | TOOLS`、`S01 | S02 | +`），搭配 `rounded_full()` 精密圆形与共享弹簧磁吸滑动胶囊光束。
   - `HALT` 在就绪态翻转为醒目的 `#d94e47` 反白实心块配 `#040406` 镂刻文字。
-- **三重日蚀抗锯齿 `<svg>` 反应堆（`mod/pi-deck/icons/eclipse/`、`fcs_visor.js`）**：
-  - 100% 超采样 `<svg>` + 解析 SDF 圆弧（零 `PathBuilder` 锯齿，已移除装饰性示波器）：
-    - **Orbit 1**：外圈连续 `280°` 上下文日冕环（`R=166`，`corona-01..48.svg`），采用**非均匀对数引力刻度**（`contextPctToOrbitRatio`，`K=14`）：`0–40%` 上下文占据约 `70%` 弧长（`20%` 位于 `12:00` 顶死点、`30%` 位于 `1:00`、`40%` 位于 `1:50`），叠加**星蚀渐细尾翼**（前 `68%` 弧长保持 `8.5px` 饱满电晕，之后平滑收束至 `3.0px`）、三阶色温节奏（`#e35d3c` → `#e2744a` → `#e08b58` → `#c95956`）、随渐细同步收束的流光珠（`7px → 4.5px`），以及外缘 `vernier-gravity-ticks.svg` 游标引力刻度（间距随对数刻度自然压缩）。
+- **MK-XIV // 视界深空日全食反应堆（`mod/pi-deck/icons/eclipse/`、`mod/pi-deck/textures/`、`fcs_visor.js`）**：
+  - 全腔深空星云帷幕（`eclipse-cosmos-field.png`，`-23.5°` 深渊蓝青叠加暖尘袋，零边界接缝）+ 双层异相闪烁天文四角衍射星场（`starfield-far.svg` / `starfield-near.svg`，`5.4s` / `7.1s` 呼吸周期）。
+  - 体积感非对称日全食日冕（`eclipse-corona-standby.png` `-132°` 珍珠玉绿钻石环、`eclipse-corona-solar.png` 运行/门控态骨金-琥珀-朱红、`eclipse-corona-critical.png` `>=85%` 或阻塞态玫白-绯红-石榴红），叠加凹球面黑曜石本影遮挡盘（`eclipse-umbra-core.png`）与发丝级爱因斯坦光子环。
+  - 三重同心轨道 + 谐波多周期天体进动（按设计精简已移除倾斜/水平黄道或吸积盘轨道）：
+    - **Orbit 1**：外圈连续 `280°` 上下文日冕环（`R=166`，`corona-01..48.svg`），采用**非均匀对数引力刻度**（`contextPctToOrbitRatio`，`K=14`）：`0–40%` 上下文占据约 `70%` 弧长（`20%` 位于 `12:00` 顶死点、`30%` 位于 `1:00`、`40%` 位于 `1:50`），叠加**星蚀渐细尾翼**（前 `68%` 弧长保持 `8.5px` 饱满电晕，之后平滑收束至 `3.0px`）、三阶色温节奏（`#e35d3c` → `#e2744a` → `#e08b58` → `#c95956`）、随渐细同步收束的流光珠（`7px → 4.5px`），以及外缘 `vernier-gravity-ticks.svg` 游标引力刻度。
     - **Orbit 2**：中圈 `TO COMPACT` 剩余裕量环（`R=143`，`compact-01..48.svg`，矿物玉绿 `#84aca0`，剩余低于 22% 时转钨丝琥珀，配 `TO COMPACT` 图例）。
-    - **Orbit 3**：内圈运动轨道（`R=118`，待机运行 `standby-moonlet.svg` `6.8s/圈` 顺时针天体小月与对径反弧；点火时切换为 `comet-orbit.svg` `1.8s/圈` 高能彗星；彗星色相实时映射当前执行阶段：思考朱红、工具青灰、流式琥珀、压缩象牙白、阻塞暗红）。
+    - **Orbit 3**：内圈运动轨道（`R=118`，待机运行 `standby-moonlet.svg` `6.8s/圈` 顺时针天体小月与对径反弧；点火时切换为 `comet-orbit.svg` `1.8s/圈` 高能彗星；彗星色相实时映射当前执行阶段）。
+    - **外层与中缝天体层**：外圈星盘（`celestial-astrolabe.svg`，`R=189`，`58s/圈`）与中缝点状星尘轨及微卫星（`celestial-nodes.svg`，`R=154.5`，`29s/圈`）。
+  - 可复现程序化资产生成脚本：`scripts/generate-cosmic-reactor-assets.py`（`numpy` + `PIL` float64 浮点管线 + `±0.5/255` 三角抖动）。
   - 四角徕卡取景器读数（`TX`、`CACHE`、`TO COMPACT`、`CMP AT`）与三列遥测读数条（`COST | TTFT | TOOLS`）。
 - **谐波呼吸、电容悬停与遥测动效（`MK-XIII`）**：
   - 反应堆呼吸条/光晕/弧珠、品牌与主机圆点、`STANDBY` 玉绿指示镜片、激活磁吸光束及已加载技能点均采用 `sRGB` 伽马校准待机呼吸（`opacity: 0.14 ↔ 1.0`，`2.8s–3.0s`）。
@@ -74,7 +82,9 @@ A sidebar cockpit mod for [Herdr](https://github.com/herdr-dev/herdr-app) paired
 
 ```text
 pi-deck/
-├── mod/pi-deck/                 # Herdr GPUI mod (main, chrome_primitives, fcs_visor, harness_bay, mecha_shapes, lens_primitives, spaces_panel, sidebar_chrome, icons/)
+├── mod/pi-deck/                 # Herdr GPUI mod (main, chrome_primitives, fcs_visor, harness_bay, mecha_shapes, lens_primitives, spaces_panel, sidebar_chrome)
+│   ├── icons/eclipse/           # Eclipse corona/compact arcs, celestial-astrolabe.svg, celestial-nodes.svg, starfield-far/near.svg, standby-moonlet.svg, comet-orbit.svg, vernier-gravity-ticks.svg
+│   └── textures/                # eclipse-cosmos-field.png, eclipse-corona-{standby,solar,critical}.png, eclipse-umbra-core.png
 ├── extension/pi-deck-bridge/    # Pi TUI v3, skill-tracker, /hud overlay, telemetry & command bridge
 ├── themes/
 │   ├── grays-vermilion.json       # Pi 1.12 dark theme (Matte Carbon & Vermilion)
@@ -87,6 +97,7 @@ pi-deck/
 │   ├── pi-deck.test.mjs         # Pure model unit tests
 │   └── pi-deck-bridge.test.mjs  # Bridge & touched-store unit tests
 ├── scripts/
+│   ├── generate-cosmic-reactor-assets.py # Procedural MK-XIV nebula, corona & umbra texture generator
 │   ├── install.sh               # macOS / Linux installer (--link for symlink)
 │   └── install.ps1              # Windows PowerShell installer (-Link for symlink)
 └── assets/

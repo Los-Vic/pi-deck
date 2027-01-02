@@ -1,4 +1,4 @@
-import { div, svg, PathBuilder, Background } from "gpui-kit";
+import { div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import {
   withAlpha,
@@ -1842,6 +1842,19 @@ export function renderMonolithicFcsVisor({
   const canPulse = Boolean(motion.pulse ?? (motion.ambient || motion.enabled));
   const isDialHovered = Boolean(deck?._visorDialHovered);
 
+  // MK-XIV // Event Horizon Cosmic Solar Eclipse geometry & dynamic palette
+  const cosmosSize = Math.round(dialSize * 1.28);
+  const cosmosOffset = Math.round((dialSize - cosmosSize) * 0.5);
+  const umbraSize = Math.round(dialSize * 0.54);
+  const umbraOffset = Math.round((dialSize - umbraSize) * 0.5);
+  const isCriticalCorona = Boolean(clampedPct >= 85 || isBlocked);
+  const isSolarCorona = Boolean(isPhaseLocked || isCompactActive || isNearGate);
+  const coronaTexturePath = isCriticalCorona
+    ? "mods/pi-deck/textures/eclipse-corona-critical.png"
+    : isSolarCorona
+      ? "mods/pi-deck/textures/eclipse-corona-solar.png"
+      : "mods/pi-deck/textures/eclipse-corona-standby.png";
+
   const txCalloutTrigger = v_flex()
     .id("deck-scope-tx-trigger")
     .gap(2)
@@ -1946,6 +1959,49 @@ export function renderMonolithicFcsVisor({
         cx?.notify?.();
       }
     })
+    // Full-Chamber Deep-Space Abyssal Field & Dual-Depth Twinkling Starfields
+    .child(
+      image("mods/pi-deck/textures/eclipse-cosmos-field.png")
+        .id("deck-eclipse-cosmos-field")
+        .absolute()
+        .inset_0()
+        .size_full()
+        .opacity(isDialHovered ? 1.0 : 0.92),
+    )
+    .child(
+      svg("mods/pi-deck/icons/eclipse/starfield-far.svg")
+        .id("deck-eclipse-stars-far")
+        .absolute()
+        .inset_0()
+        .size_full()
+        .text_color("#c8dcd8")
+        .opacity(0.45)
+        .when(canPulse, (s) =>
+          s.loop("opacity", {
+            from: 0.22,
+            to: 0.62,
+            period: 5400,
+            easing: "ease-in-out",
+          }),
+        ),
+    )
+    .child(
+      svg("mods/pi-deck/icons/eclipse/starfield-near.svg")
+        .id("deck-eclipse-stars-near")
+        .absolute()
+        .inset_0()
+        .size_full()
+        .text_color("#e5dfd2")
+        .opacity(0.36)
+        .when(canPulse, (s) =>
+          s.loop("opacity", {
+            from: 0.14,
+            to: 0.54,
+            period: 7100,
+            easing: "ease-in-out",
+          }),
+        ),
+    )
     // Centered Triple Solar Eclipse Chamber
     .child(
       div()
@@ -1965,13 +2021,54 @@ export function renderMonolithicFcsVisor({
                 cx?.notify?.();
               }
             })
+            // Volumetric Eclipse Corona (dynamic standby / solar / critical spectrum)
+            .child(
+              image(coronaTexturePath)
+                .id("deck-eclipse-volumetric-corona")
+                .absolute()
+                .left(cosmosOffset)
+                .top(cosmosOffset)
+                .size(cosmosSize)
+                .opacity(isDialHovered ? 0.98 : isPhaseLocked ? 0.9 : 0.82)
+                .when(canPulse, (el) =>
+                  el.loop(
+                    "opacity",
+                    isPhaseLocked
+                      ? {
+                          from: 0.68,
+                          to: 1.0,
+                          period: 1900,
+                          easing: "ease-in-out",
+                        }
+                      : {
+                          from: 0.54,
+                          to: 0.94,
+                          period: 4200,
+                          easing: "ease-in-out",
+                        },
+                  ),
+                ),
+            )
+            // Outer Precessing Celestial Astrolabe (R = 189)
+            .child(
+              svg("mods/pi-deck/icons/eclipse/celestial-astrolabe.svg")
+                .id("deck-eclipse-astrolabe-svg")
+                .absolute()
+                .inset_0()
+                .size(dialSize)
+                .text_color(
+                  isPhaseLocked ? withAlpha(phaseChromaticCol, "bb") : "#7a9791",
+                )
+                .opacity(isDialHovered ? 0.62 : 0.42)
+                .when(Boolean(motion.spin), (s) => s.spin(58000)),
+            )
             // Outer Vernier Gravity Ticks (non-linear K=14 landmarks)
             .child(
               svg("mods/pi-deck/icons/eclipse/vernier-gravity-ticks.svg")
                 .absolute()
                 .inset_0()
                 .size(dialSize)
-                .text_color("#5c5a56"),
+                .text_color("#6c6c6a"),
             )
             // Orbit 1: Outer Total Context Corona Track (R = 166)
             .child(
@@ -1979,7 +2076,26 @@ export function renderMonolithicFcsVisor({
                 .absolute()
                 .inset_0()
                 .size(dialSize)
-                .text_color("#161619"),
+                .text_color("#171a20"),
+            )
+            // Orbit 1: Compaction Gate Beacon Soft Double Halo
+            .child(
+              div()
+                .absolute()
+                .left(Math.round(gateX - 7.5))
+                .top(Math.round(gateY - 7.5))
+                .size(15)
+                .rounded_full()
+                .bg(withAlpha(isNearGate ? "#e08b58" : "#8a8a86", "22")),
+            )
+            .child(
+              div()
+                .absolute()
+                .left(Math.round(gateX - 4.5))
+                .top(Math.round(gateY - 4.5))
+                .size(9)
+                .rounded_full()
+                .bg(withAlpha(isNearGate ? "#e08b58" : "#8a8a86", "30")),
             )
             // Orbit 1: Compaction Gate Hairline Bead
             .child(
@@ -2002,6 +2118,71 @@ export function renderMonolithicFcsVisor({
                   .inset_0()
                   .size(dialSize)
                   .text_color(ctxRingCol),
+              ),
+            )
+            // Orbit 1: Leading Corona Tip Pearl Soft Double Halo
+            .when(coronaStep > 0, (el) =>
+              el.child(
+                div()
+                  .absolute()
+                  .left(Math.round(tipX - 9))
+                  .top(Math.round(tipY - 9))
+                  .size(18)
+                  .rounded_full()
+                  .bg(withAlpha(ctxRingCol, "22"))
+                  .when(Boolean(motion.spring), (p) =>
+                    p
+                      .spring("left", { response: 220, damping: 0.84 })
+                      .spring("top", { response: 220, damping: 0.84 }),
+                  )
+                  .when(!isPhaseLocked && canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.22,
+                      to: 1.0,
+                      period: 2800,
+                      easing: "ease-in-out",
+                    }),
+                  )
+                  .when(isPhaseLocked && canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.45,
+                      to: 1.0,
+                      period: 1100,
+                      easing: "ease-in-out",
+                    }),
+                  ),
+              ),
+            )
+            .when(coronaStep > 0, (el) =>
+              el.child(
+                div()
+                  .absolute()
+                  .left(Math.round(tipX - 5.5))
+                  .top(Math.round(tipY - 5.5))
+                  .size(11)
+                  .rounded_full()
+                  .bg(withAlpha(ctxRingCol, "30"))
+                  .when(Boolean(motion.spring), (p) =>
+                    p
+                      .spring("left", { response: 220, damping: 0.84 })
+                      .spring("top", { response: 220, damping: 0.84 }),
+                  )
+                  .when(!isPhaseLocked && canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.22,
+                      to: 1.0,
+                      period: 2800,
+                      easing: "ease-in-out",
+                    }),
+                  )
+                  .when(isPhaseLocked && canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.45,
+                      to: 1.0,
+                      period: 1100,
+                      easing: "ease-in-out",
+                    }),
+                  ),
               ),
             )
             // Orbit 1: Leading Corona Tip Pearl
@@ -2038,13 +2219,24 @@ export function renderMonolithicFcsVisor({
                   ),
               ),
             )
+            // Mid-Gap Precessing Celestial Nodes (R = 154.5)
+            .child(
+              svg("mods/pi-deck/icons/eclipse/celestial-nodes.svg")
+                .id("deck-eclipse-nodes-svg")
+                .absolute()
+                .inset_0()
+                .size(dialSize)
+                .text_color(isPhaseLocked ? phaseChromaticCol : "#90c4b6")
+                .opacity(isDialHovered ? 0.72 : 0.52)
+                .when(Boolean(motion.spin), (s) => s.spin(29000)),
+            )
             // Orbit 2: Middle COMPACT Remaining Headroom Track (R = 143)
             .child(
               svg("mods/pi-deck/icons/eclipse/compact-track.svg")
                 .absolute()
                 .inset_0()
                 .size(dialSize)
-                .text_color("#131316"),
+                .text_color("#14171c"),
             )
             // Orbit 2: Middle COMPACT Remaining Active Arc
             .when(compactStep > 0, (el) =>
@@ -2056,6 +2248,55 @@ export function renderMonolithicFcsVisor({
                   .inset_0()
                   .size(dialSize)
                   .text_color(compactRingCol),
+              ),
+            )
+            // Orbit 2: Leading Compact Remaining Tip Pearl Soft Double Halo
+            .when(compactStep > 0, (el) =>
+              el.child(
+                div()
+                  .absolute()
+                  .left(Math.round(cmpTipX - 8))
+                  .top(Math.round(cmpTipY - 8))
+                  .size(16)
+                  .rounded_full()
+                  .bg(withAlpha(compactRingCol, "22"))
+                  .when(Boolean(motion.spring), (p) =>
+                    p
+                      .spring("left", { response: 220, damping: 0.84 })
+                      .spring("top", { response: 220, damping: 0.84 }),
+                  )
+                  .when(!isPhaseLocked && canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.20,
+                      to: 1.0,
+                      period: 2800,
+                      easing: "ease-in-out",
+                    }),
+                  ),
+              ),
+            )
+            .when(compactStep > 0, (el) =>
+              el.child(
+                div()
+                  .absolute()
+                  .left(Math.round(cmpTipX - 5))
+                  .top(Math.round(cmpTipY - 5))
+                  .size(10)
+                  .rounded_full()
+                  .bg(withAlpha(compactRingCol, "30"))
+                  .when(Boolean(motion.spring), (p) =>
+                    p
+                      .spring("left", { response: 220, damping: 0.84 })
+                      .spring("top", { response: 220, damping: 0.84 }),
+                  )
+                  .when(!isPhaseLocked && canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.20,
+                      to: 1.0,
+                      period: 2800,
+                      easing: "ease-in-out",
+                    }),
+                  ),
               ),
             )
             // Orbit 2: Leading Compact Remaining Tip Pearl
@@ -2084,7 +2325,45 @@ export function renderMonolithicFcsVisor({
                   ),
               ),
             )
-            // Orbit 2: Depleted / Overdrive Warning Origin Pearl at 130°
+            // Orbit 2: Depleted / Overdrive Warning Origin Pearl Soft Double Halo & Bead at 130°
+            .when(compactStep === 0 && hasPct, (el) =>
+              el.child(
+                div()
+                  .absolute()
+                  .left(Math.round(cmpOriginX - 8))
+                  .top(Math.round(cmpOriginY - 8))
+                  .size(16)
+                  .rounded_full()
+                  .bg(withAlpha("#d95450", "22"))
+                  .when(canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.35,
+                      to: 1.0,
+                      period: 1200,
+                      easing: "ease-in-out",
+                    }),
+                  ),
+              ),
+            )
+            .when(compactStep === 0 && hasPct, (el) =>
+              el.child(
+                div()
+                  .absolute()
+                  .left(Math.round(cmpOriginX - 5))
+                  .top(Math.round(cmpOriginY - 5))
+                  .size(10)
+                  .rounded_full()
+                  .bg(withAlpha("#d95450", "30"))
+                  .when(canPulse, (p) =>
+                    p.loop("opacity", {
+                      from: 0.35,
+                      to: 1.0,
+                      period: 1200,
+                      easing: "ease-in-out",
+                    }),
+                  ),
+              ),
+            )
             .when(compactStep === 0 && hasPct, (el) =>
               el.child(
                 div()
@@ -2142,6 +2421,15 @@ export function renderMonolithicFcsVisor({
                   ),
               ),
             )
+            // Event Horizon Umbra Occluder (physically masks inner rear geometry)
+            .child(
+              image("mods/pi-deck/textures/eclipse-umbra-core.png")
+                .id("deck-eclipse-umbra-core")
+                .absolute()
+                .left(umbraOffset)
+                .top(umbraOffset)
+                .size(umbraSize),
+            )
             // Subtle Breathing Inner Aura Rim
             .child(
               div()
@@ -2157,8 +2445,8 @@ export function renderMonolithicFcsVisor({
                   isPhaseLocked
                     ? withAlpha(phaseChromaticCol, isDialHovered ? "99" : "58")
                     : isDialHovered
-                      ? "#9ad4c5cc"
-                      : "#84aca088",
+                      ? "#b6e4d8aa"
+                      : "#96cfc066",
                 )
                 .when(!isPhaseLocked && canPulse, (r) =>
                   r.loop("opacity", {
